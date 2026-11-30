@@ -137,6 +137,7 @@ class DoctorTests(unittest.TestCase):
             local_codex = codex_home / 'plugins/cache/gnho-labs/ace/7.0.0'
             local_ag = ag_home / 'plugins/ace'
             hooks = {event: [{'hooks': ['test']}] for event in doctor.HOOK_EVENTS | {'UserPromptSubmit'}}
+            codex_hooks = {event: [{'hooks': [{'type': 'command', 'command': 'fixture'}]}] for event in hooks}
             ag_hooks = {event: [{'hooks': ['test']}] for event in doctor.HOOK_EVENTS | {'PreInvocation'}}
             for name in doctor.HOST_MANIFESTS.values():
                 write(repo, name, {'version': '7.0.0'})
@@ -146,8 +147,11 @@ class DoctorTests(unittest.TestCase):
             write(claude_home, 'settings.json', {'enabledPlugins': {doctor.ID: True}})
             write(local_claude, 'hooks/hooks.json', {'hooks': hooks})
             write(local_codex, doctor.HOST_MANIFESTS['codex'], {'version': '7.0.0', 'hooks': './hooks/codex-hooks.json'})
-            write(codex_home, 'config.toml', '[plugins."ace@gnho-labs"]\nenabled = true\n')
-            write(local_codex, 'hooks/codex-hooks.json', {'hooks': hooks})
+            write(local_codex, 'hooks/codex-hooks.json', {'hooks': codex_hooks})
+            trust = ''.join(f'[hooks.state."{key}"]\ntrusted_hash = "{digest}"\n'
+                            for key, digest in doctor.codex_declarations(local_codex, 'hooks/codex-hooks.json'))
+            write(codex_home, 'config.toml', '[plugins."ace@gnho-labs"]\nenabled = true\n'
+                  '[features]\ncodex_hooks = true\n' + trust)
             write(ag_home, 'config.json', {'plugins': {'ace': {'enabled': False}}})
             write(local_ag, doctor.HOST_MANIFESTS['antigravity'], {'version': '7.0.0'})
             write(local_ag, 'hooks.json', {'ace-synthetic': ag_hooks})
@@ -156,6 +160,9 @@ class DoctorTests(unittest.TestCase):
             result = doctor.inspect(repo, home)
             self.assertFalse(result['hosts']['claude']['matches_repo'])
             self.assertTrue(result['hosts']['codex']['hooks_registered'])
+            self.assertEqual(result['hosts']['codex']['recorded_trust_entries'], len(codex_hooks))
+            self.assertIn('host activation was not observed', result['hosts']['codex']['detail'])
+            self.assertEqual(result['registration_scope'], 'static configuration, not runtime')
             self.assertFalse(result['hosts']['antigravity']['hooks_registered'])
             self.assertTrue(result['profile_present'])
             self.assertTrue(result['lessons_present'])

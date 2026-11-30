@@ -8,7 +8,7 @@ metadata:
 # ACE dbhub
 
 Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits.
-One local hub (`127.0.0.1:<port>`, default 8765) serves `mssql_<NAME>` to Claude Code, Codex, and Antigravity, keeping ACE live-DB guard (`~/.claude/ace/config.json` `protected_db`) active across all three hosts.
+One local hub (`127.0.0.1:<port>`, default 8765) serves `mssql_<NAME>` to Claude Code, Codex, and Antigravity. The hub independently enforces `protected_db` in `~/.claude/ace/config.json`, even for direct HTTP calls.
 
 Script: `python -B <ACE>/skills/dbhub/scripts/dbhub.py <command>`.
 Runtime folder (never in the repo): `$ACE_DBHUB_DIR` or `~/.claude/ace/dbhub` (`connections.json`, `hub.log`, `backup/`).
@@ -37,5 +37,7 @@ Runtime folder (never in the repo): `$ACE_DBHUB_DIR` or `~/.claude/ace/dbhub` (`
 ## Rules
 
 - Never print, log, or commit a password (`connections.json` stays in the runtime folder only).
+- Protected writes require approval in the real root user message naming the database and objects, and any intended keys (for example, `ID=7`). The hub consumes a statement-specific approval within five minutes. Read-only calls do not need approval. For update or delete without a verifiable filter, require the user's explicit “전체”, “모두” or “all”. If the target, caller ancestry or SQL scope cannot be proven, the protected write is refused.
+- Hooks and the hub are safeguards, not a substitute for read-only SQL credentials. Direct connections outside a recognized hook or the hub, and processes with access to the user's local policy files, are outside the hub's enforcement boundary.
 - `NAME`: letters, digits, `_`. Keep existing user names (without `mssql_` prefix).
 - Never hand-edit `mssql_*` entries in client configs; use `sync`. Rollback: restore `backup/` files and run `stop`.

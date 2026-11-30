@@ -34,11 +34,11 @@ Follow target siblings for structure and alignment, keep unspecified sizes and p
 
 - Change only requested members; keep existing properties, events, and user edits (`Width`, order, `Font`, `Visible`). [coding-style](references/coding-style.md#priority-of-requirements)
 - Target `u_…` UserControl first, DevExpress otherwise, never plain WinForms. [designer](references/designer.md#choosing-a-control)
-- Follow target siblings for `GroupControl` containers, `SplitterControl`, and alignment; place beside a group ("옆에 두라"), never inside it; never shrink unspecified control sizes. [designer](references/designer.md#structural-review)
-- Verify every property/member exists in the target library, and re-check after every Designer regeneration. [designer](references/designer.md#structural-review)
+- (c) Follow target siblings for `GroupControl` containers, `SplitterControl`, and alignment; place beside a group ("옆에 두라"), never inside it; preserve existing control parents, group boundaries, and unspecified sizes. [designer](references/designer.md#structural-review)
+- (c) Verify every property/member exists in the target library (no phantom members absent from original and same-type siblings), and re-check after every Designer regeneration. [designer](references/designer.md#structural-review)
 - (c) No Designer default names (`uxLabel17`, `gridColumn3`); `grdList`/`gvwList`/`colList_…`; HTML defaults; no column `Font`/alignment/formats. [grid](references/grid.md)
 - (c) Numeric columns `rpsSpin…`, code columns `rpscbo…`; add a `…건` Count footer on the first non-editable column only for record grids when the same-role sibling grid has one (leave it out on statistics/aggregate grids or when the sibling has none). [grid](references/grid.md#footer)
-- (c) Layout in Designer; named `+=` handlers in constructor; braces on multi-line blocks; no `MessageBox`, own DB, `CloseEditor`, `P_*`, `FilterInfo`. [coding-style](references/coding-style.md#not-used)
+- (c) Layout in Designer; named `+=` handlers in constructor; no `MessageBox`, own DB, `CloseEditor`, `P_*`, `FilterInfo` (braced and brace-less one-statement bodies are both allowed; not checked). [coding-style](references/coding-style.md#not-used)
 - Screen + SP change: follow sql skill and verify arguments (null defaults), `TableName`, row states, result order, `FieldName`. [verify](references/verify.md#contract-table)
 
 | Excuse | Reality |
@@ -53,7 +53,7 @@ Follow target siblings for structure and alignment, keep unspecified sizes and p
 Run `check_designer.py` yourself every time (host hooks may skip); fix `[실패]`, rerun, paste `ACE-CHECK: PASS …`, and judge `[확인]`:
 
 ```
-python <ACE>/skills/csharp/scripts/check_designer.py <X.Designer.cs> --original <orig> --sibling <sibling.Designer.cs>
+python <ACE>/skills/csharp/scripts/check_designer.py <X.Designer.cs> --original <orig> --sibling <sibling.Designer.cs> [--request "<request>"]
 python <ACE>/skills/csharp/scripts/check_designer.py <X.cs> --original <orig>
 ```
 

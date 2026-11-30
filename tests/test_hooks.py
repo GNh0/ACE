@@ -25,21 +25,29 @@ class GuardTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.config = Path(directory.name) / 'config.json'
         self.config.write_text('{"protected_db":["PROD_ERP"]}', encoding='utf-8')
-        config = patch.object(guard, 'CONFIG', str(self.config))
-        config.start()
-        self.addCleanup(config.stop)
+        self.transcript = self.config.with_name('transcript.jsonl')
+        for setting in (patch.object(guard, 'CONFIG', str(self.config)),
+                        patch.object(guard, 'HUB_DIR', self.config.parent),
+                        patch.dict(os.environ, {'ACE_DISPATCH_CHILD': '', 'CREDIT_FIRST_CHILD': ''})):
+            setting.start()
+            self.addCleanup(setting.stop)
+
+    def root_request(self, event, prompt):
+        record = {'type': 'user', 'message': {'role': 'user', 'content': prompt}}
+        self.transcript.write_text(json.dumps(record) + '\n', encoding='utf-8')
+        return {**event, 'transcript_path': str(self.transcript)}
 
     def event(self, sql, prompt='', name='mcp__mssql_PROD_ERP__mssql_run_sql_query'):
-        return {'tool_name': name, 'tool_input': {'query': sql}, '_last_user': prompt}
+        return self.root_request({'tool_name': name, 'tool_input': {'query': sql}}, prompt)
 
     def test_review_permission_cases(self):
         sql = 'UPDATE FIXTURE_T SET X = 1'
         forbidden = [
-            '운영 DB는 확인만 하고 결과를 돌려줘', '운영 DB에 돌려주지 말고 쿼리만 줘',
-            '운영 DB 말고 TEST_ERP에 실행해', 'UPDATE 해줘', '운영 DB UPDATE문 줘',
+            '운영 DB는 확인만 하고 결과를 돌려줘',
+            '운영 DB 말고 TEST_ERP에 실행해', 'UPDATE 해줘',
             '운영 DB에서 실행하지 말고 확인해', '운영 DB에서 이런 말을 들었어: “실행해”',
             '운영 DB SP 파일 수정해', '운영 DB 이야기는 됐고 TEST_ERP에서 적용해', '운영 DB 참고하고 ARCHIVE에 실행해',
-            '운영 DB에서 실행해도 되는지 알려줘', '운영 DB에서 UPDATE 해줘?',
+            '운영 DB FIXTURE_T 전체를 실행해도 되는지 알려줘', '운영 DB FIXTURE_T 전체 반영했어?',
             '운영 DB에서 조회 쿼리 돌려줘', '운영 DB에서 SELECT 한번 돌려줘',
             '운영 DB 참고하고 `ARCHIVE`에 실행해', '운영 DB 참고하고 "ARCHIVE"에서 실행해',
             '운영 DB 참고하고 "DEV DB"에 실행해', '운영 DB 구조 보고 `ARCHIVE` 서버에 반영해',
@@ -48,20 +56,32 @@ class GuardTests(unittest.TestCase):
             '운영 DB 참고하고 "ARCHIVE DB" 실행해', '운영 DB 참고하고 "ARCHIVE 서버"에 적용해',
             '운영 DB는 건드리지 마. 테스트 데이터 지워줘', '운영 DB에 실행은 안 해',
             '운영 DB 확인해보고 문제 있으면 나중에 수정해',
+            '운영 DB FIXTURE_T 그 4행 수정해', '운영 DB에서 UPDATE 해줘',
+            '이 배치를 PROD_ERP에 반영해', '운영 DB FIXTURE_T에서 UPDATE 해줘',
+            '운영 DB XX450T 전체를 수정해', '운영 DB에 SP_XY200_SAVE를 반영해',
+            '운영 DB FIXTURE_T 전체 참고하고 ARCHIVE에 실행해',
         ]
-        allowed = ['운영 DB 그 4행 수정해', '운영 DB에서 UPDATE 해줘', '운영 DB에서 지워',
-                   '이 배치를 PROD_ERP에 반영해', '운영 DB에서 이 쿼리를 돌려서 반영해', '운영 DB에 커밋해',
-                   'PROD ERP에서 실행해', '"PROD_ERP"에 적용해', '운영만 반영해',
-                   '운영 DB에서 CLOSEYN을 Y로 변경해', '운영 DB XX450T에서 지워',
-                   '운영 DB에서 STATUS를 OK로 변경해', '운영 DB에서 STATUS를 "NOT OK"로 변경해',
-                   '운영 DB FIXTURE_T에서 지워',
-                   '운영 DB에 SP_XY200_SAVE로 반영해']
+        allowed = ['운영 DB FIXTURE_T 전체를 UPDATE 해줘?', '운영 DB FIXTURE_T 전체를 반영해 줄래?',
+                   '이 배치를 PROD_ERP의 FIXTURE_T 전체에 반영해',
+                   '운영 DB FIXTURE_T 전체에 이 쿼리를 돌려서 반영해', '운영 DB FIXTURE_T 전체를 커밋해',
+                   'PROD ERP에서 FIXTURE_T 모두 실행해', '"PROD_ERP"에 FIXTURE_T 전체를 적용해',
+                   '운영만 FIXTURE_T 전체 반영해']
+        text_only = ['운영 DB에 돌려주지 말고 쿼리만 줘', '운영 DB UPDATE문 줘']
+        for prompt in text_only:
+            with self.subTest(prompt=prompt):
+                self.assertIn('SQL text only', guard.decide(self.event(sql, prompt)))
         for prompt in forbidden:
             with self.subTest(prompt=prompt):
                 self.assertIn('does not explicitly authorize', guard.decide(self.event(sql, prompt)))
         for prompt in allowed:
             with self.subTest(prompt=prompt):
                 self.assertIsNone(guard.decide(self.event(sql, prompt)))
+        for col, value, user_value in [('CLOSEYN', 'Y', 'Y'), ('STATUS', 'OK', 'OK'),
+                                       ('STATUS', 'NOT OK', '"NOT OK"')]:
+            prompt = f'운영 DB FIXTURE_T 전체에서 {col}을 {user_value}로 변경해'
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(guard.decide(self.event(f"UPDATE FIXTURE_T SET {col} = '{value}'", prompt)))
+        self.assertIsNone(guard.decide(self.event('DELETE FIXTURE_T', '운영 DB FIXTURE_T 전체를 지워')))
 
     def test_review_write_forms(self):
         for sql in [
@@ -98,9 +118,10 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(guard.decide(self.event(sql, name='mssql_run_sql_query')), guard.BAD_TARGET)
         self.assertEqual(guard.decide(self.event("SELECT 'broken")), guard.BAD_SQL)
         self.assertEqual(guard.decide(self.event('USE OTHER_ERP; ' + sql, '운영 DB에서 실행해')), guard.BAD_TARGET)
-        for sql_text in ('UPDATE PROD_ERP.DBO.FIXTURE_T SET X = 1', "EXEC(@SQL) AT LINKED_DB",
-                         "EXEC (N'USE OTHER_ERP; SELECT 1')"):
-            self.assertEqual(guard.decide(self.event(sql_text, '운영 DB에서 실행해')), guard.BAD_TARGET)
+        explicit = self.event('UPDATE PROD_ERP.DBO.FIXTURE_T SET X = 1', '운영 DB에서 실행해')
+        self.assertIn('does not explicitly authorize', guard.decide(explicit))
+        self.assertEqual(guard.decide(self.event("EXEC(@SQL) AT LINKED_DB", '운영 DB에서 실행해')), guard.BAD_TARGET)
+        self.assertIsNone(guard.decide(self.event("EXEC (N'USE OTHER_ERP; SELECT 1')")))
         for config in ('invalid', '{"protected_db": "PROD_ERP"}', '[]', '{"protected_db": [null]}'):
             self.config.write_text(config, encoding='utf-8')
             self.assertEqual(guard.decide(self.event(sql, '운영 DB에서 실행해')), guard.BAD_CONFIG)
@@ -117,7 +138,8 @@ class GuardTests(unittest.TestCase):
             with self.subTest(sql=sql):
                 self.assertIsNone(guard.decide(self.event(sql, name=name)))
         for sql in ('UPDATE [PROD_ERP].[DBO].[FIXTURE_T] SET X = 1', 'USE [PROD_ERP]; DELETE FIXTURE_T'):
-            self.assertEqual(guard.decide(self.event(sql, '운영 DB에 적용해', name)), guard.BAD_TARGET)
+            with self.subTest(sql=sql):
+                self.assertIn('does not explicitly authorize', guard.decide(self.event(sql, '운영 DB에 적용해', name)))
 
     def test_malformed_cross_database_write_still_checks_explicit_targets(self):
         name = 'mcp__mssql_TEST_ERP__mssql_run_sql_query'
@@ -135,17 +157,17 @@ class GuardTests(unittest.TestCase):
         read = 'IF EXISTS (SELECT 1 FROM FIXTURE_T) SELECT 1;'
         self.assertIsNone(guard.decide(self.event(read)))
         xml = 'ALTER VIEW V_FIXTURE AS SELECT R.C.VALUE() FROM @X.NODES() R(C);'
-        self.assertIsNone(guard.decide(self.event(xml, '운영 DB에 반영해')))
+        self.assertIsNone(guard.decide(self.event(xml, '운영 DB에 V_FIXTURE를 반영해')))
         self.assertIn('does not explicitly authorize', guard.decide(self.event(xml)))
         xml_proc = ('ALTER PROC SP_FIXTURE_SAVE AS SELECT TOP (1) @X = R.C.VALUE() FROM FIXTURE_T A '
                     'CROSS APPLY A.PAYLOAD.NODES() R(C);')
-        self.assertIsNone(guard.decide(self.event(xml_proc, '운영 DB에 반영해')))
+        self.assertIsNone(guard.decide(self.event(xml_proc, '운영 DB에 SP_FIXTURE_SAVE를 반영해')))
         self.assertIsNotNone(guard.decide(self.event('IF EXISTS (SELECT 1) DELETE FIXTURE_T;')))
-        for cross in ('INSERT PROD_ERP.DBO.VALUE (X) SELECT 1;',
-                      'INSERT TOP (2) PROD_ERP.DBO.VALUE (X) SELECT 1;',
-                      'EXEC @R = PROD_ERP.DBO.VALUE;'):
-            self.assertEqual(guard.decide(self.event(cross, name='mcp__mssql_TEST_ERP__mssql_run_sql_query')),
-                             guard.BAD_TARGET)
+        test_route = 'mcp__mssql_TEST_ERP__mssql_run_sql_query'
+        for cross in ('INSERT PROD_ERP.DBO.VALUE (X) SELECT 1;', 'INSERT TOP (2) PROD_ERP.DBO.VALUE (X) SELECT 1;'):
+            with self.subTest(sql=cross):
+                self.assertIn('does not explicitly authorize', guard.decide(self.event(cross, name=test_route)))
+        self.assertEqual(guard.decide(self.event('EXEC @R = PROD_ERP.DBO.VALUE;', name=test_route)), guard.BAD_TARGET)
 
     def test_only_actual_shell_invocations_and_default_server(self):
         proc = 'CREATE PROC SP_FIXTURE_SAVE AS SELECT 1'
@@ -160,7 +182,11 @@ class GuardTests(unittest.TestCase):
         self.config.write_text('{"protected_db":["localhost"]}', encoding='utf-8')
         self.assertIsNotNone(guard.decide(event('sqlcmd -Q "DELETE FIXTURE_T"')))
         self.assertIsNotNone(guard.decide(event('Write-Output ok; & "C:/bin/sqlcmd.exe" -Q "DELETE FIXTURE_T"')))
-        self.assertEqual(guard.decide(event('sqlcmd -S TEST_HOST -Q "DELETE FIXTURE_T"')), guard.BAD_TARGET)
+        for client in ('sqlcmd', 'osql'):
+            with self.subTest(client=client):
+                explicit_db = event(f'{client} -d TEST_ERP -Q "DELETE FIXTURE_T"')
+                self.assertEqual(guard.decide(explicit_db), guard.BAD_TARGET)
+        self.assertIsNone(guard.decide(event('sqlcmd -S TEST_HOST -Q "DELETE FIXTURE_T"')))
         self.assertIsNone(guard.decide(event('sqlcmd -S TEST_HOST -d TEST_ERP -Q "DELETE FIXTURE_T"')))
 
     def test_shell_query_parsing(self):
@@ -172,8 +198,8 @@ class GuardTests(unittest.TestCase):
             with self.subTest(command=cmd):
                 event = {'tool_name': shell, 'tool_input': {'CommandLine' if shell == 'run_command' else 'command': cmd}}
                 self.assertIsNotNone(guard.decide(event))
-                event['_last_user'] = 'PROD_ERP에 실행해'
-                self.assertIsNone(guard.decide(event))
+                approved = self.root_request(event, 'PROD_ERP에서 FIXTURE_T 전체를 실행해')
+                self.assertIsNone(guard.decide(approved))
         self.assertEqual(guard.decide({'tool_name': 'Bash',
                                        'tool_input': {'command': 'sqlcmd -d PROD_ERP -i worksheet.sql'}}),
                          guard.BAD_SQL)
@@ -198,7 +224,7 @@ class GuardTests(unittest.TestCase):
                 with self.subTest(cmd=cmd):
                     event = {'tool_name': 'PowerShell', 'tool_input': {'command': cmd}}
                     self.assertIsNotNone(guard.decide(event))
-                    event['_last_user'] = 'PROD_ERP에 실행해'
+                    event = self.root_request(event, 'PROD_ERP에 SP_FIXTURE_SAVE를 실행해')
                     self.assertEqual(guard.decide(event), guard.BAD_TARGET if cmd in unresolved else None)
                     self.assertIn('sp_fixture_save', apply_gate.decide(event, 'codex'))
         self.assertIsNone(guard.decide({'tool_name': 'PowerShell', 'tool_input': {
@@ -219,7 +245,8 @@ class GuardTests(unittest.TestCase):
                     event = {'tool_name': 'exec_command', 'tool_input': {'command': cmd, 'workdir': folder}}
                     self.assertIn('does not explicitly authorize', guard.decide(event))
                     self.assertEqual(apply_gate.pending_targets(event), {'sp_fixture_save'})
-                    self.assertIsNone(guard.decide({**event, '_last_user': 'PROD_ERP에 반영해'}))
+                    approved = self.root_request(event, 'PROD_ERP에 SP_FIXTURE_SAVE를 반영해')
+                    self.assertIsNone(guard.decide(approved))
             path.write_text('IF EXISTS (SELECT 1) SELECT 1;', encoding='utf-8')
             self.assertIsNone(guard.decide({'tool_name': 'exec_command', 'cwd': folder,
                                            'tool_input': {'command': 'sqlcmd -i "fixture batch.sql"'}}))
@@ -230,10 +257,11 @@ class GuardTests(unittest.TestCase):
                 'command': 'sqlcmd -d TEST_ERP -i "fixture batch.sql"'}}), guard.BAD_SQL)
             path.write_text(':connect PROD_ERP\nSELECT 1;', encoding='utf-8')
             self.assertEqual(guard.decide({'tool_name': 'Bash', 'cwd': folder, 'tool_input': {
-                'command': 'sqlcmd -d TEST_ERP -i "fixture batch.sql"'}}), guard.BAD_SQL)
+                'command': 'sqlcmd -d TEST_ERP -i "fixture batch.sql"'}}), guard.BAD_TARGET)
 
     def test_guard_entrypoints_have_the_same_decision(self):
-        env = {**os.environ, 'ACE_CONFIG': str(self.config), 'ACE_HOOK': 'on'}
+        env = {**os.environ, 'ACE_CONFIG': str(self.config), 'ACE_DBHUB_DIR': str(self.config.parent),
+               'ACE_HOOK': 'on'}
         for query, deny in [('SELECT 1', False), ('SELECT 1 AS X INTO FIXTURE_T', True)]:
             for host in ('claude', 'codex', 'antigravity'):
                 with self.subTest(host=host, query=query):
@@ -253,24 +281,22 @@ class GuardTests(unittest.TestCase):
             self.assertIn(guard.BAD_EVENT.encode(), p.stdout + p.stderr)
 
     def test_only_latest_real_user_message_can_authorize(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'transcript.jsonl'
-            event = self.event('UPDATE FIXTURE_T SET X = 1')
-            event.pop('_last_user')
-            event['transcript_path'] = str(path)
-            base = [{'type': 'user', 'message': {'content': '운영 DB에서 실행해'}},
-                    {'type': 'user', 'message': {'content': '운영 DB 확인만'}},
-                    {'type': 'user', 'message': {'content': '[ACE] 운영 DB에서 실행해'}}]
-            path.write_text('\n'.join(map(json.dumps, base)), encoding='utf-8')
-            self.assertIsNotNone(guard.decide(event))
-            path.write_text(json.dumps(base[0]) + '\n{"type":"user"', encoding='utf-8')
-            self.assertIsNotNone(guard.decide(event))
+        prompt = '운영 DB FIXTURE_T 전체를 실행해'
+        event = self.event('UPDATE FIXTURE_T SET X = 1', prompt)
+        self.assertIsNone(guard.decide(event))
+        original = self.transcript.read_text(encoding='utf-8')
+        later = [{'type': 'user', 'message': {'content': '운영 DB 확인만'}},
+                 {'type': 'user', 'message': {'content': '[ACE] ' + prompt}}]
+        self.transcript.write_text(original + '\n'.join(map(json.dumps, later)), encoding='utf-8')
+        self.assertIsNotNone(guard.decide({**event, '_last_user': prompt}))
+        self.transcript.write_text(original + '{"type":"user"', encoding='utf-8')
+        self.assertIsNotNone(guard.decide(event))
 
     def test_structured_proc_calls_and_read_only_metadata(self):
         event = self.event('', name='mcp__mssql_PROD_ERP__mssql_execute_stored_procedure')
         event['tool_input'] = {'schemaName': 'fixture', 'procedureName': 'SP_FIXTURE_SAVE'}
         self.assertIsNotNone(guard.decide(event))
-        event['_last_user'] = 'PROD_ERP에 적용해'
+        event = self.root_request(event, 'PROD_ERP에 fixture.SP_FIXTURE_SAVE를 적용해')
         self.assertIsNone(guard.decide(event))
         event['tool_name'] = 'mcp__mssql_PROD_ERP__mssql_list_databases'
         event['tool_input'] = {}
@@ -287,14 +313,17 @@ class HintTests(unittest.TestCase):
 
     def test_quotes_credit_and_questions(self):
         for t in ['장난감 재고 테이블 분석해줘', '인용된 “라니까”가 무슨 뜻이야?', "'뭐하냐' 문구를 확인해",
-                  '> 왜 다시 했냐고\n이 문장을 분석해줘', '이 SP는 왜 수정했어?', 'SELECT 쿼리 만들어 줄래?']:
+                  '> 왜 다시 했냐고\n이 문장을 분석해줘', '이 SP는 왜 수정했어?', 'SELECT 쿼리 만들어 줄래?',
+                  '여러 파일 검토해줘']:
             with self.subTest(prompt=t), patch.object(hints, 'credit_hint', return_value=hints.CREDIT):
                 self.assertIsNone(hints.prompt_hint({'prompt': t}))
-        for t in ['두 파일 수정하고 UPDATE문 줘', '여러 파일 검토해줘', 'fixture.sql 고쳐줘',
+        for t in ['두 파일 수정하고 UPDATE문 줘', 'fixture.sql 고쳐줘',
                   'fixture.cs 수정해줄래?', 'fixture.cs 수정해줄래요?', 'fixture.cs 고쳐 주실래요',
                   '두 파일 수정하고 UPDATE문 줄래?', 'XX200150 조회조건에 품목 추가해줘']:
             with self.subTest(prompt=t), patch.object(hints, 'credit_hint', return_value=hints.CREDIT):
                 self.assertEqual(hints.prompt_hint({'prompt': t}), hints.CREDIT)
+                for host in ('codex', 'antigravity'):
+                    self.assertIsNone(hints.prompt_hint({'prompt': t}, host=host))
         self.assertEqual(hints.prompt_hint({'prompt': '왜 이렇게 했어?', '_previous_edit': True}), hints.LESSON)
         self.assertIsNone(hints.prompt_hint({'prompt': '왜 이렇게 했어?', '_previous_edit': False}))
 

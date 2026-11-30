@@ -9,7 +9,7 @@ When the user asks: screen `<ID>_BAK` (.cs/.Designer.cs/.resx, csproj registrati
 ## Where files go
 
 - Work files (drafts, copies, exports, tests, logs) go to a task folder in `%TEMP%`, never the source.
-- `.sql` files never go inside the solution folder: use `SQL\<YYYYMMDD>\` in the `.sln` folder's parent (`…\<customer>\SQL\20261120\`). Never an `SQL` folder inside it; propose moving one you find. No `.sln` above the target, or more than one candidate: ask once.
+- For a new `.sql` file without a named destination, walk upward from the target file's folder and use the nearest `.sln`; at the same level pick the first filename in alphabetical order (the destination is the same). Save to `SQL\<YYYYMMDD>\` under that solution folder's parent (`…\<customer>\SQL\20261120\`), never inside the solution folder. If no `.sln` is found, use the task folder in `%TEMP%`. Do not ask; report the chosen solution or the fallback and the saved path.
 - Write only the final deliverables to the source folder, and only to the path you were given.
 
 ## Cleanup

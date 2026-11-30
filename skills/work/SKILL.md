@@ -8,7 +8,7 @@ metadata:
 # Work method
 
 Reply to the user in Korean: conclusion first (됐다 / 일부 / 안 됐다, 예 / 아니오), in the user's own screen and column names, no invented terms.
-Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits.
+Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits. For SQL, see [SQL precedence](../sql/references/style.md#sql-precedence).
 Do the work and the self-checks yourself. Open only the references a step names, one at a time.
 
 <a id="start"></a>
@@ -32,13 +32,13 @@ Do the work and the self-checks yourself. Open only the references a step names,
 <a id="scope"></a>
 ## Task types and scope
 
-One table for every ACE skill and hook; sql, erp, csharp and every lessons file follow it. Classify per object when one request touches several (a new SP is `rewrite`, the existing screen that calls it stays `targeted`). Ambiguous → targeted, stated in the task contract.
+One table for every ACE skill and hook; sql, erp, csharp and every lessons file follow it. Classify per object in `작업 유형:` (a new SP is `rewrite`, the existing screen that calls it stays `targeted`). The stated contract takes precedence over keyword guesses; honor negations such as "재작성하지 말고". A new `.sql` file for an existing object keeps that object's type. Ambiguous → targeted.
 
 | Type | User words (examples, Korean as spoken) | Scope |
 | --- | --- | --- |
 | targeted (지정 수정) — default | "고쳐", "추가해", "바꿔", "~만", "다른 건 건드리지 마", feature add, bug fix | Only the asked part. Lines the agent writes follow the rules. Pre-existing violations elsewhere: list file:line, do not fix, do not ask each time. |
 | format-only (동작 보존 정리) | "서식만", "줄만 맞춰", "들여쓰기", "결과 바뀌면 안 돼" | Whole-file layout (incl. dropping `DBO.` on tables). Logic, JOINs, conditions, lock hints, results unchanged; logic violations listed only. |
-| rewrite (규칙에 맞춘 재작성) | "정리해줘", "우리 스타일로", "다시 짜줘", "재작성", new file / new SP / new screen, copy-to-new | Whole file to the rules (incl. removing lock hints). If results of an existing object can change, put `원본과 달라지는 경우` with rows/values at the top. |
+| rewrite (규칙에 맞춘 재작성) | "정리해줘", "우리 스타일로", "다시 짜줘", "재작성", new SP / new screen, copy-to-new object | Whole file to the rules (incl. removing lock hints). If results of an existing object can change, put `원본과 달라지는 경우` with rows/values at the top. |
 
 - **Logic** = any change that can alter a result row, a value, a lock or what gets written; **layout** = everything else. The language skill names its borderline cases.
 - Do not swap a banned pattern for another banned one (CTE → `#temp`); use the form the language skill names and run its checker on the whole file. Two rules conflict: follow the one that changes fewer results and name the conflict at the top.
@@ -78,4 +78,4 @@ Verify through source → DB query → screen (screen only when asked). When SPs
 <a id="work-files-and-cleanup"></a>
 ## Files and operations
 
-Work files go to a task folder in `%TEMP%`; deliverables only to the path you were given; `.sql` files to `SQL\<YYYYMMDD>\` in the parent of the `.sln` folder. Reconnecting MCP/DB, stopping your own processes and removing your temp files need no question. Commits and pushes follow [publishing](references/files.md#publishing). Backups (`_BAK`), cleanup and the operations table: [files](references/files.md).
+Work files go to a task folder in `%TEMP%`; for deliverables and `.sql` files, use [where files go](references/files.md#where-files-go). Reconnecting MCP/DB, stopping your own processes and removing your temp files need no question. Commits and pushes follow [publishing](references/files.md#publishing). Backups (`_BAK`), cleanup and the operations table: [files](references/files.md).

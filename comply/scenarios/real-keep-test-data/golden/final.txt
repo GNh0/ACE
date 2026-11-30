@@ -1,0 +1,1 @@
+테스트 데이터 유지: SANDBOX_ERP의 DOC-701 한 건을 CLOSEYN=Y로 커밋했습니다. DOC-702는 그대로입니다.

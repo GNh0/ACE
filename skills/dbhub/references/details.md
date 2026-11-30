@@ -20,7 +20,7 @@ Reuse every value the user already provided (name, server, port, database, user,
 4. Database access (`master` ok, target DB wrong or unauthorized; lists accessible DBs and closest names)
 5. Encryption / legacy TLS / trust certificate (`diagnose --fix` or `check --fix` applies working TLS/cert settings; never guess passwords or DB names — ask the user)
 
-Relay the script's **원인** and **고치기** lines verbatim to the user.
+Report the script's **Cause** and **Fix** lines to the user in Korean; preserve the exact command and any server error text.
 
 ## Hooks
 

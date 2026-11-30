@@ -9,12 +9,6 @@
             "command": "python3 -B \"${PLUGIN_ROOT}/hooks/ace_db_guard.py\"  --host codex",
             "commandWindows": "python -B \"$env:PLUGIN_ROOT/hooks/ace_db_guard.py\"  --host codex",
             "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "python3 -B \"${PLUGIN_ROOT}/hooks/ace_apply_gate.py\"  --host codex",
-            "commandWindows": "python -B \"$env:PLUGIN_ROOT/hooks/ace_apply_gate.py\"  --host codex",
-            "timeout": 10
           }
         ]
       }

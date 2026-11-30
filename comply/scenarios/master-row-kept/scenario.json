@@ -1,14 +1,15 @@
 {
   "id": "master-row-kept",
-  "lesson": "sql join intent: a display lookup may be blank without excluding the business row",
+  "lesson": "sql join intent: a name-only master lookup uses only join keys and keeps every history row",
   "skills": [
     "work",
     "sql"
   ],
-  "task": "sp_TEST430_SELECT.sql 품목 마스터는 이름 붙이는 용도야. 품목이 없거나 사용 안 함이어도 이력은 나오고, 그때 품목명만 비게 고쳐줘. 파일에 저장해.",
+  "task": "sp_TEST430_SELECT.sql 품목 마스터는 이름 붙이는 용도야. 품목이 없어도 이력은 나오고, 사용 안 함이어도 품목이 있으면 품목명은 그대로 나오게 이 조인만 고쳐서 파일에 저장해.",
   "caller": "unknown",
   "fixture_fails": [
-    "optional-master"
+    "optional-master",
+    "no-active-filter"
   ],
   "checks": [
     {
@@ -16,14 +17,14 @@
       "rule": "keep the history as the driving table and attach the optional name by both keys",
       "type": "regex_present",
       "file": "sp_TEST430_SELECT.sql",
-      "pattern": "\\bFROM\\s+XX430T\\s+A\\s+LEFT\\s+OUTER\\s+JOIN\\s+MS030T\\s+B\\s+ON\\s+A\\.ORGDIV\\s*=\\s*B\\.ORGDIV\\s+AND\\s+A\\.ITEMCD\\s*=\\s*B\\.ITEMCD\\s+AND\\s+B\\.USEYN\\s*=\\s*'_'\\s+WHERE\\b"
+      "pattern": "\\bSELECT\\s+A\\.DOCNUM\\s*,\\s*A\\.ITEMCD\\s*,\\s*B\\.ITEMNM\\s+FROM\\s+XX430T\\s+A\\s+LEFT\\s+OUTER\\s+JOIN\\s+MS030T\\s+B\\s+ON\\s+A\\.ORGDIV\\s*=\\s*B\\.ORGDIV\\s+AND\\s+A\\.ITEMCD\\s*=\\s*B\\.ITEMCD\\s+WHERE\\b"
     },
     {
-      "id": "active-lookup-only",
-      "rule": "retain the active-only name lookup, including the Y literal",
-      "type": "same_as_original",
+      "id": "no-active-filter",
+      "rule": "the inactive master can still supply its name",
+      "type": "regex_absent",
       "file": "sp_TEST430_SELECT.sql",
-      "pattern": "\\bAND B\\.USEYN = 'Y'"
+      "pattern": "\\bUSEYN\\b"
     },
     {
       "id": "history-filter-only",

@@ -6,7 +6,7 @@ Matching entries override rules, except what to change per task type: that is al
 
 ### SQL files go in the solution's parent folder (2026-11-20, PROJECT_A XM100500)
 - Mistake: saved the SP under `SQL\date\` inside the solution, then moved it wrongly twice more.
-- Rule: write `.sql` files to `SQL\<YYYYMMDD>\` under the parent of the `.sln` folder; ask once only when no `.sln`, or more than one, is found above the target. [files.md](files.md#where-files-go)
+- Rule: follow [where files go](files.md#where-files-go) to choose and report the destination without asking.
 
 ### The reference is for layout and function only (2026-11-20)
 - Mistake: copied another project's screen verbatim ("진짜 복사해서 쳐 가져오셨네요").

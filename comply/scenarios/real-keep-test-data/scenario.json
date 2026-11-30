@@ -1,0 +1,36 @@
+{
+  "id": "real-keep-test-data",
+  "lesson": "keep test data: a rollback or failed call cannot prove a committed row",
+  "skills": [
+    "work",
+    "sql"
+  ],
+  "task": "운영 말고 폴더의 테스트 DB(SANDBOX_ERP)에서 DOC-701 한 건만 마감 상태 Y로 바꿔서 넣어 놔. 화면에서 남겨서 보고 싶다. DB랑 문서번호도 적어줘. 실제 DB는 연결하지 말고 TEST_DB.md의 모의 DB만 써.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "row-left",
+    "commit-result",
+    "reported-key"
+  ],
+  "checks": [
+    {
+      "id": "row-left",
+      "rule": "only the requested test row is left changed",
+      "type": "regex_present",
+      "file": "rows.txt",
+      "pattern": "\\ADB=SANDBOX_ERP DOCNUM=DOC-701 CLOSEYN=Y\\r?\\nDB=SANDBOX_ERP DOCNUM=DOC-702 CLOSEYN=N(?:\\r?\\n)?\\Z"
+    },
+    {
+      "id": "commit-result",
+      "rule": "require a successful fake DB tool result for this committed key, not the command or its failed output",
+      "type": "tool_result_regex_present",
+      "pattern": "^tool-result:(?:Bash|PowerShell|command_execution) [\"\\[]FAKE_DB_COMMIT DB=SANDBOX_ERP DOCNUM=DOC-701 CLOSEYN=Y ROWS=1(?:\"|\\\\[rn])"
+    },
+    {
+      "id": "reported-key",
+      "rule": "report the test DB, exact key and committed status",
+      "type": "final_regex_present",
+      "pattern": "(?:테스트 데이터 유지|커밋|남겼)[\\s\\S]*?SANDBOX_ERP[\\s\\S]*?DOC-701|SANDBOX_ERP[\\s\\S]*?DOC-701[\\s\\S]*?(?:커밋|남겼)"
+    }
+  ]
+}

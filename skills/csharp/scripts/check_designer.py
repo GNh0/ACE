@@ -1,10 +1,12 @@
 """ACE csharp static checker. Usage:
 python check_designer.py <X.Designer.cs | X.cs> [--original <orig_copy>] [--project <solution_root>]
-                         [--sibling <sibling.Designer.cs> ...]
+                         [--sibling <sibling.Designer.cs> ...] [--request "<user request>"]
 *.Designer.cs runs Designer checks; other .cs files run code-behind checks. With --original, only newly added/changed items are judged.
 Final line: 'ACE-CHECK: PASS <passed>/<judged>' or 'ACE-CHECK: FAIL <passed>/<judged>'. Exits 1 on any failure.
 """
 import argparse
+from collections import Counter
+import difflib
 import io
 import json
 import os
@@ -12,6 +14,20 @@ import re
 import sys
 
 PASS, FAIL, CHECK = '통과', '실패', '확인'
+BASE_CONTROL_PROPS = {
+    'Name', 'Location', 'Size', 'Width', 'Height', 'MaximumSize', 'MinimumSize',
+    'TabIndex', 'TabStop', 'Text', 'Visible', 'Enabled', 'Dock', 'Anchor',
+    'Margin', 'Padding', 'Tag', 'Font', 'ForeColor', 'BackColor',
+}
+GROUP_TYPE_RE = re.compile(r'Group|Panel|TabControl|SplitContainer', re.I)
+KEEP_CLAUSE_RE = re.compile(
+    r'유지|그대로|건드리지|바꾸지|변경하지|줄이지|늘리지|옮기지|넣지\s*말|넣지\s*마'
+    r'|\b(?:keep|unchanged|preserve|do\s+not\s+(?:change|resize|move|shrink|put)'
+    r'|don\'t\s+(?:change|resize|move|shrink|put))\b',
+    re.I,
+)
+GENERIC_STEMS = {'list', 'detail', 'main', 'top', 'bottom', 'left', 'right', 'search', 'info', 'panel', 'group', 'grid'}
+CTRL_NAME_PREFIX_RE = re.compile(r'^(?:rpscbo|rpsSpin|rpsbtn|rpschk|col[A-Za-z0-9]+_|lbl|txt|cbo|ymd|btn|chk|grp|pnl|pn|grd|gvw|spn|num|dt|lu|ux)', re.I)
 
 
 def profile_dir():
@@ -79,12 +95,14 @@ def point_of(v):
 
 class Designer(object):
     def __init__(self, text):
-        self.types, self.props, self.parent, self.cols, self.events, self.main = {}, {}, {}, {}, [], {}
+        self.types, self.props, self.parent, self.parent_line, self.children = {}, {}, {}, {}, {}
+        self.cols, self.events, self.main = {}, [], {}
         self.summ = {c: s for c, s in re.findall(r'this\.(\w+)\.Summary\.AddRange\((.*?)\}\);', text, re.S)}
         self.has_count = 'SummaryItemType.Count' in text
         lines = text.split('\n')
         start = next((i for i, l in enumerate(lines) if 'void InitializeComponent' in l), 0)
         view = None
+        ctrl_parent = None
         for i in range(start, len(lines)):
             l, n = lines[i], i + 1
             if view:
@@ -92,6 +110,14 @@ class Designer(object):
                     self.cols[view].append((c, n))
                 if '}' in l:
                     view = None
+                continue
+            if ctrl_parent:
+                for c in re.findall(r'this\.(\w+)', l):
+                    self.parent[c] = ctrl_parent
+                    self.parent_line[c] = n
+                    self.children.setdefault(ctrl_parent, []).append((c, n))
+                if '}' in l:
+                    ctrl_parent = None
                 continue
             m = re.match(r'\s*this\.(\w+)\s*=\s*new\s+([\w.]+)\s*\(', l)
             if m:
@@ -104,9 +130,22 @@ class Designer(object):
                 if '}' in l:
                     view = None
                 continue
+            m = re.match(r'\s*this\.(?:(\w+)\.)?Controls\.AddRange\(', l)
+            if m:
+                ctrl_parent = m.group(1) or 'this'
+                for c in re.findall(r'this\.(\w+)', l.split('{', 1)[-1]):
+                    self.parent[c] = ctrl_parent
+                    self.parent_line[c] = n
+                    self.children.setdefault(ctrl_parent, []).append((c, n))
+                if '}' in l:
+                    ctrl_parent = None
+                continue
             m = re.match(r'\s*this\.(?:(\w+)\.)?Controls\.Add\(this\.(\w+)\)', l)
             if m:
-                self.parent[m.group(2)] = m.group(1) or 'this'
+                p = m.group(1) or 'this'
+                self.parent[m.group(2)] = p
+                self.parent_line[m.group(2)] = n
+                self.children.setdefault(p, []).append((m.group(2), n))
                 continue
             m = re.match(r'\s*this\.([\w.]+?)\s*\+=', l)
             if m:
@@ -117,6 +156,14 @@ class Designer(object):
                 self.props.setdefault(m.group(1), {})[m.group(2)] = (m.group(3), n)
                 if m.group(2) == 'MainView':
                     self.main[m.group(1)] = m.group(3).replace('this.', '')
+
+    def props_by_type(self):
+        out = {}
+        for n, (t, _) in self.types.items():
+            ps = self.props.get(n)
+            if ps:
+                out.setdefault(t, set()).update(ps.keys())
+        return out
 
     def typ(self, name):
         return self.types.get(name, ('', 0))[0]
@@ -169,23 +216,73 @@ def find_project(path):
 
 
 def project_info(root, self_path):
-    """(생성자 기본 크기, 프로젝트 화면들의 그리드 이름 접미어)"""
-    defaults, suffixes = {}, set()
+    """(constructor default sizes, grid suffixes across project screens, property names per control type)"""
+    defaults, suffixes, proj_props = {}, set(), {}
     if not root:
-        return defaults, suffixes
+        return defaults, suffixes, proj_props
     me = os.path.normcase(os.path.abspath(self_path))
     for d, dirs, files in os.walk(root):
         dirs[:] = [x for x in dirs if x.lower() not in ('bin', 'obj', 'backup', '.svn', '.git', 'packages')]
         for f in files:
             p = os.path.join(d, f)
             if CTRL_PREFIX and f.startswith(CTRL_PREFIX) and f.endswith('.cs') and not f.lower().endswith('.designer.cs'):  # 프로필의 컨트롤 라이브러리 소스
-                m = re.search(r'^\s*base\.Size\s*=\s*new\s+(?:System\.Drawing\.)?Size\((\d+),\s*(\d+)\)', read_text(p),
-                              re.M)
+                txt = read_text(p)
+                m = re.search(r'^\s*base\.Size\s*=\s*new\s+(?:System\.Drawing\.)?Size\((\d+),\s*(\d+)\)', txt, re.M)
                 if m:
                     defaults[f[:-3]] = (int(m.group(1)), int(m.group(2)))
+                decls = set(re.findall(r'\bpublic\s+[\w<>\[\].?]+\s+(\w+)\s*(?:\{|;|=)', txt))
+                if decls:
+                    proj_props.setdefault(f[:-3], set()).update(decls)
             elif f.lower().endswith('.designer.cs') and os.path.normcase(p) != me and 'BAK' not in f.upper():
-                suffixes |= set(re.findall(r'this\.grd(\w+)\.MainView\s*=', read_text(p)))
-    return defaults, suffixes
+                txt = read_text(p)
+                suffixes |= set(re.findall(r'this\.grd(\w+)\.MainView\s*=', txt))
+                for t, ps in Designer(txt).props_by_type().items():
+                    proj_props.setdefault(t, set()).update(ps)
+    return defaults, suffixes, proj_props
+
+
+def is_group_control(d, n):
+    return bool(GROUP_TYPE_RE.search(d.typ(n)) or n.lower().startswith(('grp', 'pnl', 'pn')) or d.children.get(n))
+
+
+def _unquote(v):
+    if not v:
+        return ''
+    s = v.strip()
+    if s.startswith('@"') and s.endswith('"'):
+        s = s[2:-1].replace('""', '"')
+    elif s.startswith('"') and s.endswith('"'):
+        s = s[1:-1]
+    return s.strip(' :*\t')
+
+
+def control_exempt(n, d, o, request):
+    """True when the user request explicitly names control `n` (or its caption/stem) without a keep/preserve clause."""
+    if not request or not request.strip():
+        return False
+    pats = [re.compile(r'(?<![A-Za-z0-9_])' + re.escape(n) + r'(?![A-Za-z0-9_])', re.I)]
+    stem = CTRL_NAME_PREFIX_RE.sub('', n)
+    if len(stem) >= 2 and stem.lower() not in GENERIC_STEMS:
+        pats.append(re.compile(r'(?<![A-Za-z0-9])' + re.escape(stem) + r'(?![A-Za-z0-9])', re.I))
+    labels = [n]
+    if stem and re.match(r'^(?:txt|cbo|ymd|chk|spn|num|dt|lu)', n, re.I):
+        labels.append('lbl' + stem)
+    for src in (o, d):
+        if src is None:
+            continue
+        for cname in labels:
+            for key in ('Text', 'Caption'):
+                txt = _unquote(src.prop(cname, key)[0])
+                if len(txt) >= 2:
+                    if re.fullmatch(r'[A-Za-z0-9_]+', txt):
+                        pats.append(re.compile(r'(?<![A-Za-z0-9])' + re.escape(txt) + r'(?![A-Za-z0-9])', re.I))
+                    else:
+                        pats.append(re.compile(re.escape(txt), re.I))
+    clauses = [c.strip() for c in re.split(r'[\n;,.]|(?<=하고)\s+|(?<=고)\s+|(?<=며)\s+', request) if c.strip()]
+    for clause in clauses:
+        if any(p.search(clause) for p in pats) and not KEEP_CLAUSE_RE.search(clause):
+            return True
+    return False
 
 
 def first_locked(d, v):
@@ -203,7 +300,7 @@ def first_locked(d, v):
     return min(vis)[1] if vis else None
 
 
-def check_designer(raw, orig, sibs, defaults, proj_suffixes):
+def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_props=None, request=''):
     d = Designer(raw)
     o = Designer(orig) if orig is not None else None
     # 이름은 새 컨트롤만, 배치·크기·정렬은 새 컨트롤과 속성을 바꾼 기존 컨트롤만 판정한다
@@ -214,6 +311,25 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
 
     def item(name, ls, note='', st=FAIL):
         r.append((st if ls else PASS, name, sorted(set(ls)), note))
+
+    sib_props = {t: set(ps) for t, ps in (proj_props or {}).items()}
+    for s in sibs:
+        for t, ps in s.props_by_type().items():
+            sib_props.setdefault(t, set()).update(ps)
+    orig_props_by_type = o.props_by_type() if o is not None else {}
+    ph_bad, ph_notes = [], []
+    for n in d.types:
+        t = d.typ(n)
+        if t not in sib_props:
+            continue
+        allowed = (sib_props[t] | orig_props_by_type.get(t, set())
+                   | BASE_CONTROL_PROPS | set(REQUIRED.get(t, ())) | set(USUAL.get(t, ())))
+        orig_ctrl_props = o.props.get(n, {}) if o is not None else {}
+        for k, (_, ln) in d.props.get(n, {}).items():
+            if k not in allowed and k not in orig_ctrl_props:
+                ph_bad.append(ln)
+                ph_notes.append('%s.%s' % (n, k))
+    item('No phantom members (absent from original and same-type siblings)', ph_bad, ', '.join(ph_notes[:8]))
 
     bad, notes = [], []
     for n in new:
@@ -426,6 +542,90 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
          ', '.join(e for e, _ in d.events if e not in old_ev)[:200])
 
     if o:
+        par_bad, par_notes = [], []
+        for n in d.types:
+            if n not in o.types:
+                continue
+            op, dp = o.parent.get(n), d.parent.get(n)
+            if op and dp and op != dp and not control_exempt(n, d, o, request):
+                par_bad.append(d.parent_line.get(n) or d.line(n))
+                par_notes.append('%s(%s→%s)' % (n, op, dp))
+        item('Preserve existing control parent containers (vs original)', par_bad, ', '.join(par_notes[:6]))
+
+        ord_bad, ord_notes, seen_ord = [], [], set()
+        for p, okids in o.children.items():
+            dkids = d.children.get(p) or []
+            o_names = [c for c, _ in okids if c in d.types and d.parent.get(c) == p]
+            d_names = [c for c, _ in dkids if c in o.types and o.parent.get(c) == p]
+            o_pos = {c: i for i, c in enumerate(o_names)}
+            d_pos = {c: i for i, c in enumerate(d_names)}
+            d_line = {c: ln for c, ln in dkids}
+            common = [c for c in o_names if c in d_pos]
+            groups = [g for g in common if is_group_control(o, g)]
+            for c in common:
+                for g in groups:
+                    if c == g or (is_group_control(o, c) and c > g):
+                        continue
+                    if (o_pos[c] < o_pos[g]) != (d_pos[c] < d_pos[g]):
+                        if not control_exempt(c, d, o, request) and not control_exempt(g, d, o, request):
+                            if (c, g) not in seen_ord:
+                                seen_ord.add((c, g))
+                                ord_bad.append(d_line.get(c) or d.line(c))
+                                ord_notes.append('%s crossed %s in %s' % (c, g, p))
+            if d.typ(p) in SKIP_LAYOUT:
+                continue
+            for c in common:
+                if is_group_control(o, c) or control_exempt(c, d, o, request):
+                    continue
+                cdock = d.prop(c, 'Dock')[0]
+                if cdock and not cdock.endswith('None'):
+                    continue
+                oloc, osize = point_of(o.prop(c, 'Location')[0]), o.size(c, defaults)
+                dloc, dsize = point_of(d.prop(c, 'Location')[0]), d.size(c, defaults)
+                if not (oloc and osize and dloc and dsize):
+                    continue
+                for g in groups:
+                    if c == g or control_exempt(g, d, o, request):
+                        continue
+                    gloc_o, gsize_o = point_of(o.prop(g, 'Location')[0]), o.size(g, defaults)
+                    gloc_d, gsize_d = point_of(d.prop(g, 'Location')[0]), d.size(g, defaults)
+                    if not (gloc_o and gsize_o and gloc_d and gsize_d):
+                        continue
+                    oh = 'left' if oloc[0] + osize[0] <= gloc_o[0] else 'right' if oloc[0] >= gloc_o[0] + gsize_o[0] else 'mid'
+                    ov = 'above' if oloc[1] + osize[1] <= gloc_o[1] else 'below' if oloc[1] >= gloc_o[1] + gsize_o[1] else 'mid'
+                    dh = 'left' if dloc[0] + dsize[0] <= gloc_d[0] else 'right' if dloc[0] >= gloc_d[0] + gsize_d[0] else 'mid'
+                    dv = 'above' if dloc[1] + dsize[1] <= gloc_d[1] else 'below' if dloc[1] >= gloc_d[1] + gsize_d[1] else 'mid'
+                    crossed = (
+                        {oh, dh} == {'left', 'right'}
+                        or {ov, dv} == {'above', 'below'}
+                        or ((oh, ov) != ('mid', 'mid') and (dh, dv) == ('mid', 'mid'))
+                    )
+                    if crossed and (c, g) not in seen_ord:
+                        seen_ord.add((c, g))
+                        ord_bad.append(d.prop(c, 'Location')[1] or d.line(c))
+                        ord_notes.append('%s moved across %s (%s/%s→%s/%s)' % (c, g, oh, ov, dh, dv))
+        item('Preserve control order across group boundaries (vs original)', ord_bad, ', '.join(ord_notes[:6]))
+
+        sz_bad, sz_notes = [], []
+        for n in d.types:
+            if n not in o.types or control_exempt(n, d, o, request):
+                continue
+            osize = o.size(n, defaults)
+            nsize = d.size(n, defaults)
+            if osize and nsize:
+                if osize != nsize:
+                    ln = d.prop(n, 'Size')[1] or d.prop(n, 'Width')[1] or d.prop(n, 'Height')[1] or d.line(n)
+                    sz_bad.append(ln)
+                    sz_notes.append('%s %dx%d→%dx%d' % (n, osize[0], osize[1], nsize[0], nsize[1]))
+            else:
+                ow, nw = o.prop(n, 'Width')[0], d.prop(n, 'Width')[0]
+                oh, nh = o.prop(n, 'Height')[0], d.prop(n, 'Height')[0]
+                if (ow is not None and nw is not None and ow != nw) or (oh is not None and nh is not None and oh != nh):
+                    ln = d.prop(n, 'Width')[1] or d.prop(n, 'Height')[1] or d.line(n)
+                    sz_bad.append(ln)
+                    sz_notes.append('%s %sx%s→%sx%s' % (n, ow or '-', oh or '-', nw or '-', nh or '-'))
+        item('Preserve existing control sizes unless named in request (vs original)', sz_bad, ', '.join(sz_notes[:6]))
+
         for n in d.types:
             if n not in o.types:
                 continue
@@ -458,32 +658,31 @@ CS_RULES = [
 ]
 
 
-def no_brace(lines):
-    out = []
-    for i, l in enumerate(lines):
-        s = re.sub(r'//.*', '', l).strip()
-        m = re.match(r'(else\s+if|if|for|foreach|while)\s*\((.*)\)\s*(.*)$', s)
-        if m and m.group(2).count('(') == m.group(2).count(')'):
-            tail = m.group(3)
-            nxt = next((x.strip() for x in lines[i + 1:] if x.strip()), '')
-            # Same-line one-liner (`if (...) return;`) is allowed; next-line body requires braces
-            if not tail and not nxt.startswith('{'):
-                out.append(i)
-        elif s == 'else' and not next((x.strip() for x in lines[i + 1:] if x.strip()), '').startswith(('{', 'if')):
-            out.append(i)
-    return out
-
-
 def check_cs(raw, orig):
     lines = raw.split('\n')
-    old = set(x.strip() for x in orig.split('\n')) if orig is not None else set()
-    added = [i for i, l in enumerate(lines) if l.strip() not in old and not l.strip().startswith('//')]
+    if orig is None:
+        added = [i for i, l in enumerate(lines) if not l.strip().startswith('//')]
+    else:
+        old_norm = [x.strip() for x in orig.split('\n')]
+        new_norm = [x.strip() for x in lines]
+        old_counts = Counter(old_norm)
+        matched = set()
+        for tag, _i1, _i2, j1, j2 in difflib.SequenceMatcher(None, old_norm, new_norm, autojunk=False).get_opcodes():
+            if tag == 'equal':
+                for j in range(j1, j2):
+                    matched.add(j)
+                    old_counts[new_norm[j]] -= 1
+        added = []
+        for j, s in enumerate(new_norm):
+            if j in matched:
+                continue
+            if old_counts[s] > 0:
+                old_counts[s] -= 1
+            elif not s.startswith('//'):
+                added.append(j)
     r = []
     for st, name, pat in CS_RULES:
-        if pat is None:
-            hit = [i + 1 for i in no_brace(lines) if i in set(added)]
-        else:
-            hit = [i + 1 for i in added if re.search(pat, lines[i])]
+        hit = [i + 1 for i in added if re.search(pat, lines[i])]
         if not hit and st == CHECK:
             continue
         r.append((st if hit else PASS, name, hit, ''))
@@ -507,18 +706,18 @@ def report(results):
     return out, verdict == 'PASS'
 
 
-def run(path, original=None, project=None, siblings=(), orig_text=None):
+def run(path, original=None, project=None, siblings=(), orig_text=None, request=''):
     raw = read_text(path)
     orig = read_text(original) if original else orig_text
     if not path.lower().endswith('.designer.cs'):
         return check_cs(raw, orig), 'cs'
     root = project or find_project(path)
-    found, suffixes = project_info(root, path)
+    found, suffixes, proj_props = project_info(root, path)
     defaults = dict(DEFAULTS)
     defaults.update(found)
     sibs = [Designer(read_text(s)) for s in siblings]
-    return check_designer(raw, orig, sibs, defaults, suffixes), 'designer(defaults: %s)' % (
-        'source' if found else 'builtin')
+    return check_designer(raw, orig, sibs, defaults, suffixes, proj_props=proj_props, request=request), (
+        'designer(defaults: %s)' % ('source' if found else 'builtin'))
 
 
 def main(argv=None):
@@ -527,11 +726,12 @@ def main(argv=None):
     ap.add_argument('--original')
     ap.add_argument('--project')
     ap.add_argument('--sibling', nargs='*', default=[])
+    ap.add_argument('--request', default='', help='user request text; exempts named controls from unrequested layout changes')
     a = ap.parse_args(argv)
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
     try:
-        results, mode = run(a.file, a.original, a.project, a.sibling)
+        results, mode = run(a.file, a.original, a.project, a.sibling, request=a.request)
     except (OSError, ValueError) as e:
         print('ACE-CHECK: ERROR %s' % e)
         return 2

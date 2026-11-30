@@ -2,58 +2,91 @@
 
   python -B ace_apply_gate.py [--host claude|codex|antigravity|auto]
 
-Stops the first attempt in a turn to CREATE/ALTER a real stored procedure (not a #temp proc) unless the
+Stops attempts to CREATE/ALTER a real stored procedure (not a #temp proc) unless the
 current DB definition was checked first: an earlier query in this turn read its hash or definition
 (HASHBYTES / OBJECT_DEFINITION / sp_helptext / sql_modules naming the SP), or the apply batch itself is
 guarded (HASHBYTES compared in an IF that RETURNs, RAISERRORs or THROWs). The user edits the same SPs from
-other tools, so an unchecked ALTER can overwrite their work. A second attempt for the same SP in the same
-turn passes, so the gate never deadlocks. Blocks with exit code 2 + stderr (understood by both hosts).
+other tools, so an unchecked ALTER can overwrite their work. Retrying does not waive the check.
+Blocks with exit code 2 + stderr (understood by both hosts).
 ACE_HOOK=off turns it off; never blocks on its own errors.
 """
-import hashlib
 import json
 import os
 import re
 import sys
-import tempfile
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import ace_hosts  # noqa: E402
-from ace_db_guard import sql_calls  # noqa: E402
+from ace_db_guard import NAME, dynamic_sql, sql_calls, sql_effect, tokens  # noqa: E402
 
-APPLY = re.compile(r'\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?PROC(?:EDURE)?\s+(?!#)([\w\[\]\.]+)', re.I)
-DYNAMIC = re.compile(r"N?'ALTER'", re.I)
-OBJ = re.compile(r"OBJECT_ID\s*\(\s*N?'([^']+)'", re.I)
+APPLY = re.compile(r'\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?PROC(?:EDURE)?\s+(' + NAME + ')', re.I)
+OBJ = re.compile(r"(?:OBJECT_ID\s*\(\s*|\bEXEC(?:UTE)?\s+(?:(?:SYS|DBO)\s*\.\s*)?SP_HELPTEXT\s+)"
+                 r"N?'([\w.\[\]]+)'", re.I)
 READ_DEF = re.compile(r'HASHBYTES|OBJECT_DEFINITION|sp_helptext|sql_modules', re.I)
-GUARD = re.compile(r'\bIF\b[^;]*?<>[\s\S]{0,400}?\b(RETURN|RAISERROR|THROW)\b', re.I)
+GUARD = re.compile(r"IF ISNULL \( HASHBYTES \( N?'SHA2_256' , OBJECT_DEFINITION \( OBJECT_ID "
+                   r"\( N?'([\w.\[\]]+)' \) \) \) , 0x[0-9a-f]* \) < > 0x[0-9a-f]{64} "
+                   r"(?:RETURN|THROW \d+ , N?'(?:''|[^'])*' , \d+) ; ", re.I)
 
 
 def short(name):
-    return name.replace('[', '').replace(']', '').split('.')[-1].lower()
+    return name.split('.')[-1].strip(' []"').lower()
 
 
 def targets(q):
     """SP names this batch creates or alters (empty when it does not apply a real SP)."""
-    names = {short(m.group(1)) for m in APPLY.finditer(q)}
-    if not names and DYNAMIC.search(q) and re.search(r'\bEXEC(UTE)?\s*\(', q, re.I):
-        names = {short(n) for n in OBJ.findall(q)}
-    return {n for n in names if n and not n.startswith('#')}
+    return {short(name) for name in qualified_targets(q)}
+
+
+def qualified_targets(q):
+    parts = tokens(q, strict=False)
+    safe = ' '.join('?' if k == 'string' else v for k, v in parts)
+    names = {m[1] for m in APPLY.finditer(safe)}
+    for i, (kind, word) in enumerate(parts):
+        if kind != 'word' or word.upper() not in ('EXEC', 'EXECUTE'):
+            continue
+        tail = parts[i:]
+        end = next((i for i, p in enumerate(tail) if p == ('symbol', ';')), len(tail))
+        nested = dynamic_sql(' '.join(v for _, v in tail[:end]))
+        if nested:
+            ddl = ' '.join('?' if k == 'string' else v for k, v in tokens(nested, strict=False))
+            names.update(n[1] for n in APPLY.finditer(ddl))
+    return {n for n in names if short(n) and not short(n).startswith('#')}
 
 
 def checked_before(name, queries):
-    return any(READ_DEF.search(q) and re.search(re.escape(name), q, re.I) for q in queries)
+    for q in queries:
+        try:
+            if sql_effect(q) != 'read':
+                continue
+        except ValueError:
+            continue
+        part = tokens(q)
+        source = ' '.join(v for _, v in part)
+        safe = ' '.join('?' if k == 'string' else v for k, v in part)
+        if READ_DEF.search(safe) and (any(short(obj) == name for obj in OBJ.findall(source)) or
+                                      re.search(r'\b(?:sys\s*\.\s*)?sql_modules\b', source, re.I)
+                                      and re.search(r"'\[?(?:\w+\.)?" + re.escape(name) + r"\]?'", source, re.I)):
+            return True
+    return False
 
 
 def guarded(q):
-    return bool(re.search(r'HASHBYTES', q, re.I) and GUARD.search(q))
+    source = ' '.join(v for _, v in tokens(q, strict=False))
+    match = GUARD.match(source)
+    if not match:
+        return False
+    tail = source[match.end():].removesuffix(' ;')
+    nested = dynamic_sql(tail)
+    if not nested:
+        return False
 
+    def normalize(name):
+        return re.sub(r'[\s\[\]"]', '', name).casefold()
 
-def marker(transcript, name, turn_key):
-    key = hashlib.sha1(('%s|%s|%s' % (transcript, name, turn_key)).encode('utf-8')).hexdigest()[:16]
-    return os.path.join(tempfile.gettempdir(), 'ace-apply-gate', key)
+    return {normalize(n) for n in qualified_targets(nested)} == {normalize(match[1])}
 
 
 def decide(data, host):
@@ -65,13 +98,9 @@ def decide(data, host):
     if host == 'auto':
         host = ace_hosts.detect_host(records) if records else 'claude'
     turn = (ace_hosts.codex_turn if host == 'codex' else ace_hosts.claude_turn)(records, data) if records else None
-    queries = turn.db if turn else []
-    todo = [n for n in sorted(names) if not checked_before(n, queries)]
-    if not todo:
-        return None
-    turn_key = data.get('turn_id') or len(records)
-    first = first_attempts(todo, lambda n: marker(path, n, turn_key if host == 'codex' else _claude_turn_start(records)))
-    return message(first) if first else None
+    queries = [r['query'] for r in getattr(turn, 'db_runs', ()) if r.get('ok') is True]
+    todo = first_attempts([n for n in sorted(names) if not checked_before(n, queries)], None)
+    return message(todo) if todo else None
 
 
 def message(first):
@@ -84,15 +113,9 @@ def pending_targets(data):
     return set().union(*(targets(q) for q, _, _ in sql_calls(data) if isinstance(q, str) and not guarded(q)))
 
 
-def first_attempts(todo, key_of):
-    first = []
-    for n in todo:
-        m = key_of(n)
-        if not os.path.exists(m):
-            os.makedirs(os.path.dirname(m), exist_ok=True)
-            open(m, 'w').close()
-            first.append(n)
-    return first
+def first_attempts(todo, key_of=None):
+    """Retain compatibility with callers that supplied an attempt-marker callback."""
+    return todo
 
 
 def decide_antigravity(event):
@@ -102,19 +125,12 @@ def decide_antigravity(event):
     names = pending_targets(ace_antigravity.ag_guard_event(event))
     if not names:
         return None
-    todo = [n for n in sorted(names) if not checked_before(n, state.get('db') or [])]
-    conv = str(event.get('conversationId') or '')
-    first = first_attempts(todo, lambda n: marker(conv, n, state.get('turn', '')))
-    return message(first) if first else None
-
-
-def _claude_turn_start(records):
-    """Index of the last real user message: one gate per SP per user turn."""
-    idx = 0
-    for i, d in enumerate(records):
-        if d.get('type') == 'user' and isinstance(d.get('message'), dict) and ace_hosts._claude_real_user(d):
-            idx = i
-    return idx
+    runs = state.get('db_runs')
+    queries = ([r['query'] for r in runs if r.get('ok') is True] if isinstance(runs, list)
+               else state.get('db') or [])
+    todo = [n for n in sorted(names) if not checked_before(n, queries)]
+    todo = first_attempts(todo, None)
+    return message(todo) if todo else None
 
 
 def main(argv):

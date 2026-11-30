@@ -52,11 +52,16 @@ export async function connectPool(config) {
     pending.set(name, p);
     await p;
 }
+function sameRoute(a, b) {
+    return a && a.server === b.server && (a.database ?? "") === (b.database ?? "") &&
+        (a.port ?? 1433) === (b.port ?? 1433);
+}
 // 허브가 tools/call 전에 부른다: 이미 연결돼 있으면 그대로, 연결 중이면 기다리고, 없으면 연다.
 export async function ensurePool(config) {
     const name = key();
-    if (pools.get(name)?.pool?.connected) return;
-    if (pending.has(name)) return pending.get(name);
+    if (pending.has(name)) await pending.get(name);
+    const entry = pools.get(name);
+    if (entry?.pool?.connected && sameRoute(entry.config, config)) return;
     return connectPool(config);
 }
 export async function disconnectPool() {
@@ -79,6 +84,10 @@ export function getPool() {
 }
 export function requirePool() {
     const pool = getPool();
+    const expected = globalThis.__dbhub?.currentConfig();
+    if (pool && expected && !sameRoute(pools.get(key())?.config, expected)) {
+        throw new Error("Database route changed; retry after the hub reloads its registry.");
+    }
     if (!pool?.connected) {
         const why = lastError.get(key());
         throw new Error(why

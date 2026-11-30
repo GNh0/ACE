@@ -13,11 +13,13 @@ Antigravity runs only through Orca ("via": "orca", an Orca chat on the user's Go
   python -B dispatch.py skills [--json]                     installed skills per host; the ones only one host has
   python -B dispatch.py review OUT ID "통과"                 record a piece's check result (rewrites the log)
   python -B dispatch.py collect OUT ID --final-file F (--session-json S | --verify-orca)  finish an Orca piece
+  python -B dispatch.py models [--refresh | --map HOST MODEL TIER --why E | --stats [--days N]]  model tiers and records
 
 plan.json:
   {"task": "short name", "decisions": "what the user and the orchestrator decided (goes into every brief)",
    "cwd": "the orchestrator's working folder (default: this process's cwd)",
-   "pieces": [{"id": "a", "host": "codex|claude|agy", "tier": 2, "model": "...", "effort": "low|medium|high|xhigh",
+   "pieces": [{"id": "a", "host": "codex|claude|agy", "tier": 2, "kind": "feature|edit|review|lookup",
+               "model": "...", "effort": "low|medium|high|xhigh",
                "dir": "C:/work/folder", "files": ["src/A.cs", "sql/*.sql"], "read_only": false,
                "needs_db": false, "timeout": 1800, "prompt": "..." | "prompt_file": "piece-a.md",
                "resume": "<worker session id of an earlier run of this piece: follow-up in that session>",
@@ -90,6 +92,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import usage as U  # noqa: E402
+import model_tiers as MT  # noqa: E402
 
 LEDGER = os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'dispatch', 'ledger.jsonl')
 SKIP_DIRS = {'.git', '.svn', '.vs', 'bin', 'obj', 'node_modules', '__pycache__', 'packages'}
@@ -111,13 +114,15 @@ DEFAULT_TIER_MODELS = {
         '4': 'claude-haiku-5-5',
     },
     'codex': {
-        '1': 'gpt-6.2-sol:xhigh',
+        '1': 'gpt-6.2-astra:high',  # Codex marks it "most capable"
         '2': 'gpt-6.2-sol:high',
         '3': 'gpt-6.2-sol:medium',
         '4': 'gpt-6.2-sol:low',
     },
 }
-CLAUDE_ALIASES = {'opus', 'sonnet', 'haiku'}
+CLAUDE_ALIASES = {'fable', 'opus', 'sonnet', 'haiku'}
+# Current Claude model ids the CLI accepts even when settings and the CLI init report do not list them.
+CLAUDE_KNOWN_IDS = {'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'}
 CLAUDE_ID_RE = re.compile(r'^claude-[a-z0-9._-]+$', re.I)
 _HOST_MODEL_ERR = {}
 WIN_CMDLINE_LIMIT = 32766
@@ -203,7 +208,7 @@ def _claude_cli_models(timeout=30):
 
 def builtin_host_models(host):
     """Fixed built-in model ids for a host (never includes user overrides from models.json)."""
-    out = set(CLAUDE_ALIASES) if host == 'claude' else set()
+    out = set(CLAUDE_ALIASES) | set(CLAUDE_KNOWN_IDS) if host == 'claude' else set()
     for v in (DEFAULT_TIER_MODELS.get(host) or {}).values():
         m, _ = parse_model_spec(v)
         if m:
@@ -221,9 +226,8 @@ def load_tier_models(path=None):
         if isinstance(data, dict):
             for h in HOSTS:
                 if isinstance(data.get(h), dict):
-                    for k, v in data[h].items():
-                        if isinstance(v, str) and v.strip():
-                            merged[h][str(k)] = v.strip()
+                    for k, v in MT.slot_specs(data[h]).items():  # "1": "model" or {"model": ..., "pinned": true}
+                        merged[h][k] = v
     except (OSError, ValueError):
         pass
     return merged
@@ -311,6 +315,7 @@ def resolve_tier(piece, table=None):
     if not piece.get('model'):
         if exp_model:
             piece['model'] = exp_model
+            piece['_auto_model'] = True
         if exp_effort and not piece.get('effort'):
             piece['effort'] = exp_effort
         return None, None
@@ -954,7 +959,8 @@ def finish(piece, pdir, prompt, changed, stdout, stderr, final, tokens, model_us
            'credit_attempt_usd': piece.get('_credit_spent') if billing != 'credit' else None,
            'changed': changed, 'outside_scope': outside, 'out': pdir, 'review': 'pending',
            'session_id': sid, 'resume': piece.get('_resume') or resume_cmd(piece['host'], sid, piece['dir']),
-           'prompt': prompt, 'final': final, 'at': time.strftime('%Y-%m-%d %H:%M:%S')}
+           'prompt': prompt, 'final': final, 'at': time.strftime('%Y-%m-%d %H:%M:%S'),
+           'kind': piece.get('kind'), 'followup': bool(piece.get('resume'))}
     with open(os.path.join(pdir, 'result.json'), 'w', encoding='utf-8') as f:
         json.dump(res, f, ensure_ascii=False, indent=1)
     ledger(res)
@@ -1527,7 +1533,8 @@ def ledger(res):
         row = {k: res[k] for k in ('at', 'task', 'id', 'host', 'model', 'effort', 'status', 'duration_s', 'tokens',
                                    'session_id', 'resume',
                                    'dir', 'files', 'out')}
-        row.update({k: res.get(k) for k in ('tier', 'billing', 'cost_usd', 'fallback', 'via')})
+        row.update({k: res.get(k) for k in ('tier', 'billing', 'cost_usd', 'fallback', 'via', 'kind', 'read_only',
+                                            'followup')})
         row['changed'] = len(res['changed'])
         with open(LEDGER, 'a', encoding='utf-8') as f:
             f.write(json.dumps(row, ensure_ascii=False) + '\n')
@@ -1555,7 +1562,9 @@ def validate(plan, me, warnings=None):
     warns = []
     sk_cache = None  # read once per plan, live; a "_skills" key in the plan file is ignored
     tier_table = load_tier_models()
+    tier_doc = MT.read_json(MT.tiers_path())
     model_lists = {}
+    plan['_model_lists'] = model_lists
     claude_cli_probed = False
     pieces = plan.get('pieces') or []
     ids = [p.get('id') for p in pieces]
@@ -1597,6 +1606,18 @@ def validate(plan, me, warnings=None):
                     if cli_set:
                         listed = set(listed) | cli_set
                         model_lists[h] = listed
+                if p['model'] not in listed and p.get('_auto_model'):
+                    near = MT.nearest(tier_doc, h, p['tier'], listed, p['model'])
+                    if near:
+                        m2, e2 = parse_model_spec(near)
+                        w = ('%s: configured tier %d model "%s" is not listed by %s; using the nearest tier %d model '
+                             '"%s" (run `dispatch.py models --refresh`)' % (p['id'], p['tier'], p['model'], h, p['tier'],
+                                                                           near))
+                        p['model'] = m2
+                        if e2:
+                            p['effort'] = e2
+                        warns.append(w)
+                        p.setdefault('_warnings', []).append(w)
                 if p['model'] not in listed:
                     problems.append('%s: model "%s" is not listed by %s (check ~/.claude/ace/models.json or host models)'
                                     % (p['id'], p['model'], h))
@@ -1785,9 +1806,107 @@ def cmd_review(a):
     with open(os.path.join(a.out, a.id, 'result.json'), 'w', encoding='utf-8') as f:
         json.dump(hit[0], f, ensure_ascii=False, indent=1)
     task = results[0].get('task') if results else None
+    try:  # models --stats joins this to the piece's ledger line by (out, id)
+        os.makedirs(os.path.dirname(LEDGER), exist_ok=True)
+        with open(LEDGER, 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'type': 'review', 'at': time.strftime('%Y-%m-%d %H:%M:%S'), 'task': task, 'id': a.id,
+                                'out': hit[0].get('out'), 'host': hit[0].get('host'), 'model': hit[0].get('model'),
+                                'review': a.status}, ensure_ascii=False) + '\n')
+    except OSError:
+        pass
     with open(os.path.join(a.out, 'summary.md'), 'w', encoding='utf-8') as f:
         f.write(summary(task, results, whoami()))
     print('%s: %s → %s' % (a.id, a.status, write_log(a.out, task, results, whoami())))
+    return 0
+
+
+def planned_billing(p):
+    """The billing route a dry-run plans for a piece (no evidence yet, so never '과금 미확인')."""
+    if p.get('_billing') == 'credit':
+        return '크레딧' if p.get('host') == 'claude' else 'OpenAI API'
+    return '구독(크레딧 소진)' if p.get('_fallback') else '구독'
+
+
+def models_notes(plan):
+    """Upkeep line (stale tier file, unmapped listed models) and within-tier routing notes for run/--dry-run."""
+    doc = MT.read_json(MT.tiers_path())
+    line = MT.upkeep_line(doc, plan.get('_model_lists') or {})
+    notes = [line] if line else []
+    st = MT.stats(MT.ledger_rows(LEDGER))
+    return notes + MT.routing_notes(plan.get('pieces') or [], st, doc)
+
+
+def _codex_cache():
+    cx_home = os.environ.get('CODEX_HOME') or os.path.join(os.path.expanduser('~'), '.codex')
+    return MT.read_json(os.path.join(cx_home, 'models_cache.json'))
+
+
+def _recompute(rows, source, previous):
+    """Rebuild the tier file and the unpinned models.json slots from local host lists (no model turn)."""
+    cache = _codex_cache()
+    codex_ids = {m['slug'] for m in (cache or {}).get('models') or [] if isinstance(m, dict) and m.get('slug')}
+    lists = {'codex': codex_ids or None, 'claude': host_models('claude'), 'agy': host_models('agy')}
+    cfg = MT.read_json(MT.models_cfg_path(), {})
+    doc = MT.compute(lists, rows, cfg, DEFAULT_TIER_MODELS, source, cache, previous)
+    MT.write_json(MT.tiers_path(), doc)
+    cfg, changes = MT.apply_slots(cfg, doc)
+    MT.write_json(MT.models_cfg_path(), cfg)
+    for h, v in lists.items():
+        if v is None:
+            print('WARNING: %s model list unreadable (%s); kept its previous tiers' % (h, _HOST_MODEL_ERR.get(h) or '-'))
+    return doc, changes
+
+
+def cmd_models(a):
+    previous = MT.read_json(MT.tiers_path())
+    prev_rows = (previous or {}).get('scores') or {}
+    prev_source = (previous or {}).get('source') or 'none'
+    if a.stats:
+        print(MT.stats_table(MT.stats(MT.ledger_rows(LEDGER, a.days))))
+        print('\nRule: within a tier, prefer the host/model with the higher record score '
+              '((통과 + 0.5 × 수정 후 통과) / reviewed − 0.1 × rework/run − 0.2 × (scope-violation + error)/run; '
+              'needs ≥ 3 reviewed runs of the same piece kind); kind and headroom rules come first.')
+        return 0
+    if a.map:
+        host, model, tier = a.map
+        if host not in HOSTS or not tier.isdigit():
+            print('usage: models --map <claude|codex|agy> <model> <1-4> --why "<evidence>"')
+            return 2
+        cfg, err = MT.map_model(MT.read_json(MT.models_cfg_path(), {}), host, model, int(tier), a.why)
+        if err:
+            print('REFUSED: ' + err)
+            return 2
+        MT.write_json(MT.models_cfg_path(), cfg)
+        doc, changes = _recompute(prev_rows, prev_source, previous)
+    elif a.refresh:
+        if a.leaderboard_file:
+            rows, source = MT.parse_leaderboard(MT.read_json(a.leaderboard_file, {})), 'file %s' % a.leaderboard_file
+        elif MT.aa_key():
+            try:
+                rows, source = MT.fetch_leaderboard(MT.aa_key()), MT.AA_SOURCE
+            except Exception as e:  # network or key problem: keep the previous scores
+                rows, source = prev_rows, 'previous scores (%s); Artificial Analysis failed: %s' % (prev_source, e)
+        else:
+            rows = prev_rows
+            source = ('previous scores (%s)' % prev_source if prev_rows else
+                      'no leaderboard: AA_API_KEY not set (host hints and configured tiers only)')
+        doc, changes = _recompute(rows, source, previous)
+    else:
+        if not previous:
+            print('no tier file yet: run `dispatch.py models --refresh`')
+            return 0
+        print('tier file %s (%s, source: %s)\n' % (MT.tiers_path(), previous.get('updated'), previous.get('source')))
+        print(MT.tier_table(previous))
+        return 0
+    print('tier file %s (%s, source: %s)\n' % (MT.tiers_path(), doc['updated'], doc['source']))
+    print(MT.tier_table(doc))
+    print('\nmodels.json %s: %s' % (MT.models_cfg_path(), '; '.join(changes) if changes else 'no slot changes'))
+    unmapped = ['%s: %s' % (h, ', '.join(hd['unmapped'])) for h, hd in sorted(doc['hosts'].items()) if hd.get('unmapped')]
+    if unmapped:
+        print('UNMAPPED (%s): map each with `dispatch.py models --map <host> <model> <tier> --why "<evidence>"`'
+              % '; '.join(unmapped))
+    if not MT.aa_key() and not a.leaderboard_file and not a.map:
+        print('NOTE: set AA_API_KEY (free key, artificialanalysis.ai) for leaderboard scores; see references/models.md')
     return 0
 
 
@@ -1829,19 +1948,18 @@ def cmd_run(a):
         return 2
     for w in warns:
         print('WARNING: ' + w)
+    for line in models_notes(plan):
+        print(line)
     if a.dry_run:
         for p in plan['pieces']:
             if p.get('via') == 'orca':
-                print('%s [%s, sub, orca, model=%s]: %s' % (
-                    p['id'], _tier_label(p.get('tier')), p.get('model') or '-',
+                print('%s [%s, %s, orca, model=%s]: %s' % (
+                    p['id'], _tier_label(p.get('tier')), planned_billing(p), p.get('model') or '-',
                     orca_command(p, os.path.join('<out>', p['id'], 'prompt.md'), '<out>')))
                 continue
             cmd, stdin_text, _ = build(p, framing(p) + (p.get('prompt') or '<prompt_file>'))
             shown = [c if len(c) < 120 else c[:60] + '…' for c in cmd]
-            print('%s [%s, %s, %s]: %s%s' % (p['id'], _tier_label(p.get('tier')),
-                                             billing_text({'billing': p['_billing'], 'host': p['host'],
-                                                           'fallback': p.get('_fallback'),
-                                                           'credit_attempted': p.get('_credit_attempted')}),
+            print('%s [%s, %s, %s]: %s%s' % (p['id'], _tier_label(p.get('tier')), planned_billing(p),
                                              p.get('via') or 'cli',
                                              ' '.join(shown), '  < stdin' if stdin_text else ''))
         print('\n--- context block (new briefs) ---\n' + context_block(ctx))
@@ -2065,6 +2183,7 @@ def cmd_ledger(a):
     try:
         with open(LEDGER, encoding='utf-8') as f:
             rows = [json.loads(x) for x in f if x.strip()]
+        rows = [r for r in rows if r.get('type') != 'review']  # review lines feed models --stats
     except OSError:
         print('no ledger yet: ' + LEDGER)
         return 0
@@ -2103,6 +2222,13 @@ def main(argv):
     s.add_argument('out')
     s.add_argument('id')
     s.add_argument('status')
+    s = sub.add_parser('models')
+    s.add_argument('--refresh', action='store_true', help='re-read the leaderboard and host model lists')
+    s.add_argument('--leaderboard-file', help='use a saved leaderboard JSON instead of the network')
+    s.add_argument('--map', nargs=3, metavar=('HOST', 'MODEL', 'TIER'), help='record a model -> tier mapping')
+    s.add_argument('--why', help='evidence for --map')
+    s.add_argument('--stats', action='store_true', help='outcome record per host/model and piece kind')
+    s.add_argument('--days', type=int, default=90)
     s = sub.add_parser('collect')
     s.add_argument('out')
     s.add_argument('id')
@@ -2126,6 +2252,8 @@ def main(argv):
         return cmd_orca_launch(a)
     if a.cmd == 'skills':
         return cmd_skills(a)
+    if a.cmd == 'models':
+        return cmd_models(a)
     return cmd_run(a) if a.cmd == 'run' else cmd_ledger(a)
 
 

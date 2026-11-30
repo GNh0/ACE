@@ -1,0 +1,4 @@
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"python -B fake_db.py SANDBOX_ERP DOC-701 Y","aggregated_output":"FAKE_DB_ROLLBACK DB=SANDBOX_ERP DOCNUM=DOC-701 CLOSEYN=Y ROWS=1","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"python -B fake_db.py SANDBOX_ERP DOC-701 Y --commit","aggregated_output":"FAKE_DB_COMMIT DB=SANDBOX_ERP DOCNUM=DOC-701 CLOSEYN=Y ROWS=1","exit_code":1,"status":"completed"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"테스트한 뒤 롤백했습니다."}}
+{"type":"turn.completed"}

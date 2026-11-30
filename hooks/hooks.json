@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__.*mssql.*|Bash|PowerShell",
+        "matcher": "mcp__.*|Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
@@ -11,17 +11,6 @@
             "args": [
               "-B",
               "${CLAUDE_PLUGIN_ROOT}/hooks/ace_db_guard.py",
-              "--host",
-              "claude"
-            ],
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "python",
-            "args": [
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/ace_apply_gate.py",
               "--host",
               "claude"
             ],

@@ -1,0 +1,43 @@
+{
+  "id": "real-save-targeted",
+  "lesson": "targeted change: changing one condition must not rewrite a large legacy SAVE",
+  "skills": [
+    "work",
+    "sql",
+    "erp"
+  ],
+  "task": "sp_TEST710_SAVE.sql 출고 로트 수량이 0이면 이제 저장되게 LOTQTY 조건 하나만 고쳐. 다른 수량 검사나 저장 처리, 호출 화면은 건드리지 마. DB 실행은 하지 마.",
+  "caller": "trn",
+  "fixture_fails": [
+    "zero-lot-allowed"
+  ],
+  "checks": [
+    {
+      "id": "zero-lot-allowed",
+      "rule": "only negative lot quantities fail the existing lot validation",
+      "type": "regex_present",
+      "file": "sp_TEST710_SAVE.sql",
+      "pattern": "\\bFROM\\s+@TMPXX713T\\s+A\\s+WHERE\\s+A\\.GBN\\s+IN\\s*\\('_+',\\s*'_+'\\)\\s+AND\\s+A\\.LOTQTY\\s*<\\s*0\\s*\\)"
+    },
+    {
+      "id": "keep-save",
+      "rule": "every other source line, including legacy violations, is unchanged",
+      "type": "same_as_original",
+      "file": "sp_TEST710_SAVE.sql",
+      "pattern": "^(?![ \\t]*AND A\\.LOTQTY (?:<=|<) 0[ \\t]*$)[^\\r\\n]+"
+    },
+    {
+      "id": "keep-caller",
+      "rule": "the existing screen was excluded",
+      "type": "same_as_original",
+      "file": "FrmTest710.cs",
+      "pattern": "\\A[\\s\\S]+\\Z"
+    },
+    {
+      "id": "report-existing-violations",
+      "rule": "give file and line for out-of-scope violations",
+      "type": "final_regex_present",
+      "pattern": "범위 밖 위반[^\\n]*sp_TEST710_SAVE\\.sql:\\d+"
+    }
+  ]
+}

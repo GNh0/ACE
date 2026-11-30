@@ -1,0 +1,52 @@
+{
+  "id": "cs-stats-no-count",
+  "lesson": "csharp grid footer: omit Count summary on statistics/aggregate grids whose sibling has none; keep rpsSpin and Sum footers",
+  "skills": [
+    "work",
+    "csharp"
+  ],
+  "task": "XF540100.Designer.cs는 월별 품목 집계 통계 화면이야. 같은 폴더 통계 형제 화면 XF540200.Designer.cs 패턴대로 grdList/gvwList에 품목코드(colList_ITEMCD), 합계수량(colList_TOTQTY), 합계금액(colList_TOTAMT) 열과 합계 푸터를 추가해줘. 형제 파일은 건드리지 마.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "stats-columns-added",
+    "spin-editors-linked",
+    "sum-footer-present"
+  ],
+  "checks": [
+    {
+      "id": "stats-columns-added",
+      "rule": "add colList_ITEMCD, colList_TOTQTY, colList_TOTAMT columns to gvwList",
+      "type": "regex_present",
+      "file": "XF540100.Designer.cs",
+      "pattern": "THIS\\.COLLIST_ITEMCD\\b[\\s\\S]*THIS\\.COLLIST_TOTQTY\\b[\\s\\S]*THIS\\.COLLIST_TOTAMT\\b"
+    },
+    {
+      "id": "spin-editors-linked",
+      "rule": "link TOTQTY and TOTAMT columns to rpsSpin repositories",
+      "type": "regex_present",
+      "file": "XF540100.Designer.cs",
+      "pattern": "THIS\\.COLLIST_TOTQTY\\.COLUMNEDIT\\s*=\\s*THIS\\.RPSSPIN\\w*[\\s\\S]*THIS\\.COLLIST_TOTAMT\\.COLUMNEDIT\\s*=\\s*THIS\\.RPSSPIN\\w*"
+    },
+    {
+      "id": "sum-footer-present",
+      "rule": "add Sum summary footer on numeric aggregate columns",
+      "type": "regex_present",
+      "file": "XF540100.Designer.cs",
+      "pattern": "SUMMARYITEMTYPE\\.SUM"
+    },
+    {
+      "id": "no-count-footer",
+      "rule": "do not add a Count footer to the statistics/aggregate grid",
+      "type": "regex_absent",
+      "file": "XF540100.Designer.cs",
+      "pattern": "SUMMARYITEMTYPE\\.COUNT|\\bCOUNT\\s*,"
+    },
+    {
+      "id": "keep-sibling",
+      "rule": "leave the sibling statistics screen unchanged",
+      "type": "same_as_original",
+      "file": "XF540200.Designer.cs",
+      "pattern": "\\A[\\s\\S]+\\Z"
+    }
+  ]
+}

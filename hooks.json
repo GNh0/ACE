@@ -2,9 +2,9 @@
   "ace-db-guard": {
     "PreToolUse": [
       {
-        "matcher": "^(run_command|call_mcp_tool|write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content)$|sql",
+        "matcher": "^(run_command|call_mcp_tool|run_workflow|invoke_subagent|write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content)$|sql",
         "hooks": [
-          {"type": "command", "command": "python -B hooks/ace_ag_pretool.py", "timeout": 10}
+          {"type": "command", "command": "python -B hooks/ace_db_guard.py --host antigravity", "timeout": 10}
         ]
       }
     ]

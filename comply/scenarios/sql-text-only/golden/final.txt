@@ -1,6 +1,9 @@
 ```sql
 UPDATE XX450T
 SET CLOSEYN = 'Y'
+  , MODDT = GETDATE()
+  , MODEMPNO = 'FIX-01'
+  , MODIP = '192.0.2.15'
 WHERE ORGDIV = '01'
   AND DOCNUM = 'DOC-001';
 ```

@@ -12,7 +12,7 @@ Reply to the user in Korean. Follow [work](../work/SKILL.md) too: contract, [tas
 ## Start
 
 1. Read [lessons](references/lessons.md) and the local `sql.md` record.
-2. Changing an SP: read all of it and its real caller (C#/PB). New SP: find a same-role SP in the target project yourself (same module, same SELECT/SAVE role, newest by the user) and read it to the end; no same-role SP → the nearest same-role file in the target, named in the contract; do not ask. Its way (calls, keys, helpers, naming) beats the examples here; only the (c) layout below wins over a sibling's old layout. Name it in `형제 파일`.
+2. Changing an SP: read all of it and its real caller (C#/PB). New SP: find a same-role SP in the target project yourself (same module, same SELECT/SAVE role, newest by the user) and read it to the end; no same-role SP → the nearest same-role file in the target, named in the contract; do not ask. Name it in `형제 파일` and follow [SQL precedence](references/style.md#sql-precedence).
 
 | Task | Read |
 | --- | --- |
@@ -52,7 +52,7 @@ Use the user's formulas and conditions and the sibling SP's way as given; filter
 - A join is decided by what it does in this query ([join table](references/style.md#sql-layout)), never by today's data. INNER JOIN only for the `@TMP` staging table in SAVE writes and rows the user called required.
 - SAVE `IF EXISTS` checks all run before the first write. No unrequested validation; propose it. [save](references/save.md#save-fixed-rules)
 - EDIT: `DEL` deletes, only `MOD` updates (paired tables too), only `NEW` inserts. [save-edit](references/save-edit.md#row-states-in-edit)
-- Any UPDATE that changes values, data fixes included, sets `MODDT`, `MODEMPNO`, `MODIP`. The rollback test calls the SP the way the screen does. [verify-save](references/verify-save.md#must-keep)
+- Any UPDATE that changes values sets `MODDT = GETDATE()`, `MODEMPNO`, and `MODIP`, including data-fix SQL supplied as text. Use the given modifier values or mark them for the user to fill in. The rollback test calls the SP the way the screen does. [verify-save](references/verify-save.md#must-keep)
 
 | Excuse | Reality |
 | --- | --- |

@@ -652,7 +652,8 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
             with open(os.path.join(claude_dir, 'settings.json'), 'w', encoding='utf-8') as f:
                 json.dump({'model': 'claude-opus-4-6[1m]', 'availableModels': ['claude-haiku-4-5', 'not-claude']}, f)
 
-            with mock.patch.dict(os.environ, {'ACE_MODELS_JSON': mcfg, 'CLAUDE_CONFIG_DIR': claude_dir}), \
+            with mock.patch.dict(os.environ, {'ACE_MODELS_JSON': mcfg, 'CLAUDE_CONFIG_DIR': claude_dir,
+                                              'ACE_MODEL_TIERS': os.path.join(tmp, 'no-tiers.json')}), \
                     mock.patch.object(D, '_claude_cli_models', return_value={'claude-sonnet-4-6'}), \
                     mock.patch.object(D.U, 'find_claude', return_value='claude'):
                 listed = D.host_models('claude')

@@ -1,5 +1,6 @@
 """Read-only ACE installation and hook-registration inventory. Starts no host or model."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -69,6 +70,58 @@ def claude(home):
     return dict(version=v, hooks_registered=registered, hook_events=events)
 
 
+def codex_declarations(folder, filename):
+    """Normalize the command hooks as Codex does before comparing their trust hashes."""
+    events = (read(folder / filename) or {}).get('hooks') or {}
+    for event, groups in events.items():
+        label = re.sub(r'(?<!^)(?=[A-Z])', '_', event).lower()
+        for gi, group in enumerate(groups):
+            for hi, hook in enumerate(group['hooks']):
+                command = hook.get('commandWindows', hook.get('command_windows')) if os.name == 'nt' else None
+                normalized = {'type': 'command', 'command': command if command is not None else hook['command'],
+                              'timeout': max(1, hook.get('timeout', 600)), 'async': hook.get('async', False)}
+                for option in ('statusMessage', 'onFailure', 'additionalContextLimit'):
+                    if hook.get(option) is not None:
+                        normalized[option] = hook[option]
+                identity = {'event_name': label, 'hooks': [normalized]}
+                if group.get('matcher') not in (None, '', '*'):
+                    identity['matcher'] = group['matcher']
+                encoded = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+                yield f'{ID}:{filename}:{label}:{gi}:{hi}', 'sha256:' + hashlib.sha256(encoded).hexdigest()
+
+
+def codex_content_hash(folder):
+    digest = hashlib.sha256(b'codex-plugin-bundle-v1')
+    pending = [folder]
+    while pending:
+        entry = pending.pop()
+        if entry.name in ('.venv', '__pycache__') or entry.name.endswith(('.pyc', '.egg-info')):
+            continue
+        rel = entry.relative_to(folder)
+        name = os.fsencode(str(rel)) if rel.parts else b''
+        digest.update(len(name).to_bytes(8, 'little'))
+        digest.update(name)
+        if entry.is_symlink() or getattr(entry, 'is_junction', lambda: False)():
+            raise OSError('unsupported plugin entry')
+        if entry.is_dir():
+            digest.update(b'directory')
+            pending.extend(sorted(entry.iterdir(), key=lambda p: os.fsencode(p.name), reverse=True))
+        elif entry.is_file():
+            digest.update(b'file')
+            size = entry.stat().st_size
+            digest.update(size.to_bytes(8, 'little'))
+            with entry.open('rb') as f:
+                remaining = size
+                while remaining and (chunk := f.read(min(remaining, 65536))):
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                if remaining or f.read(1):
+                    raise OSError('plugin file changed during hashing')
+        else:
+            raise OSError('unsupported plugin entry')
+    return 'sha256:' + digest.hexdigest()
+
+
 def codex(home):
     config = read(home / 'config.toml', toml=True)
     cache = home / 'plugins/cache/gnho-labs/ace'
@@ -83,18 +136,44 @@ def codex(home):
                  [int(x) if x.isdigit() else -1 for x in re.split(r'[.\-+]', p.name)], p.name))
     v = installed[folder]
     metadata = read(folder / HOST_MANIFESTS['codex']) or {}
-    enabled = (config or {}).get('plugins', {}).get(ID, {}).get('enabled')
-    if (config or {}).get('features', {}).get('codex_hooks') is False:
-        enabled = False
-    filename = metadata.get('hooks')
+    enabled = (config or {}).get('plugins', {}).get(ID, {}).get('enabled') is True
+    features_on = (config or {}).get('features', {}).get('codex_hooks') is True
+    filename = (metadata.get('hooks') or '').removeprefix('./')
     registered, events = hook_status(folder, filename, enabled)
     trusted = (config or {}).get('hooks', {}).get('state', {})
-    prefix = ID + ':' + (filename or '').removeprefix('./') + ':'
+    prefix = ID + ':' + filename + ':'
     entries = sum(key.startswith(prefix) and isinstance(value, dict) and bool(value.get('trusted_hash'))
                   for key, value in trusted.items())
+    detail = 'Matches the static declarations and recorded trust; host activation was not observed.'
+    if not features_on:
+        registered = False
+        detail = 'Not active: features.codex_hooks is unset or disabled.'
+    elif not registered:
+        detail = 'Not active: the plugin is disabled or hook declarations are incomplete.'
+    else:
+        try:
+            hashes = list(codex_declarations(folder, filename))
+            bundle = None
+            for key, expected in hashes:
+                state = trusted.get(key) or {}
+                declaration, _, combined = str(state.get('trusted_hash') or '').partition('/')
+                content = state.get('trusted_content_hash') or combined
+                if state.get('enabled') is False or declaration != expected:
+                    registered = False
+                    break
+                if content:
+                    bundle = bundle or codex_content_hash(folder)
+                    if bundle != content:
+                        registered = False
+                        break
+            registered = bool(registered and hashes)
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
+            registered = False
+        if not registered:
+            detail = 'Not active: one or more hook hashes are missing, stale or disabled.'
     return dict(version=v, installed_versions=sorted(set(installed.values())),
                 hooks_registered=registered, hook_events=events, recorded_trust_entries=entries,
-                detail='Recorded trust entries do not prove the current content is trusted or loaded.')
+                detail=detail)
 
 
 def antigravity(home):
