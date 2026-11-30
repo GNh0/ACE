@@ -26,10 +26,10 @@ The rules in this layer are written for **roles** (base form, save call, numberi
 | Closing check | `DBO.F_IS_CLOSED` + the four standard messages | the check before stock-changing writes |
 | Key split | `DBO.F_SPLIT_KEY(@KEYCODE)` → `CODE`, `SEQ1`, `SEQ2` | how SPs split a combined screen key |
 | Code table / user table | `MS011T` (`MAINCD`, `SUBCD`, `SUBNM`, `USEYN`) / `MS095T` (`USERID`, `USERNM`) | where code names and user names live |
-| Master tables | `MS0xxT` (`MS020T` customers, `MS030T` items …) | the item/customer/master tables |
+| Master tables | `MS0xxT` (`MS020T` customers, `MS030T` items …) | the item/customer/master tables; write them to `profile.json` as `master_table_regex` and/or a `master_tables` list so `check_sql.py` refuses INNER JOINs to them |
 
 ## Checkers
 
 - `check_designer.py` applies the control-library items (sizes, blocks, prefixes, grid roles) only to control types listed in `data/designer.json`; a Designer without those types skips them.
-- `check_sql.py` items tied to the profile fire only when the SQL uses those names (`SY100T` writes, `MS0xxT` joins, `SP_NEW_KEY` loops). `--caller` means "the caller owns the transaction" (`SaveTrn`), "no transaction" (`SaveNoTrn`) or `unknown`; pass the mapped call of the project.
+- `check_sql.py` items tied to the profile fire only when the SQL uses those names (`SY100T` writes, master-table joins by `master_table_regex`/`master_tables`, `SP_NEW_KEY` loops). `--caller` means "the caller owns the transaction" (`SaveTrn`), "no transaction" (`SaveNoTrn`) or `unknown`; pass the mapped call of the project.
 - For another profile, add its control defaults as a new `data/designer.<profile>.json` only when the user starts working in that project often.

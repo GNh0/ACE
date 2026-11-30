@@ -17,7 +17,7 @@ Corrections build up in two steps: the **local record**, which every session pic
 2. Read the local record `~/.claude/ace/lessons/<skill>.md`; skip if missing.
 3. If they differ, **the local one is newer**; follow it.
 
-Entries that apply to this task override the rules in SKILL.md and the references.
+Entries that apply to this task override the rules in SKILL.md and the references, with one exception: what to change per task type is always the [task-type table](../SKILL.md#scope). A lesson that reads otherwise is out of date; follow the table and rewrite the lesson at the next promotion.
 
 ## Writing to the local record
 
@@ -30,9 +30,9 @@ Entries that apply to this task override the rules in SKILL.md and the reference
 
 ### How
 
-1. Fix the result first, and the same pattern everywhere in this task's files ([work](../SKILL.md#scope)).
+1. Fix the result first, and the same pattern everywhere in this task's files except places the user explicitly excluded ([work](../SKILL.md#when-corrected)). Recording comes after the fix, never instead of it.
 2. Look for the same content in the plugin lessons.md and the local file.
-   - If found, edit that entry instead of adding one. For a plugin entry, write the edited version locally (same title, marked `플러그인 항목 수정`).
+   - If found, edit that entry instead of adding one. For a plugin entry, write the edited version locally (same title, marked `Revises plugin entry`).
    - Otherwise append to the end of the local file.
 3. Create the folder or file if missing. A new file starts with `# <Skill> local lessons` (`# SQL local lessons`, `# C# local lessons`, `# PB local lessons`, `# framework local lessons`, `# Work local lessons`).
 4. Write it **without asking**. Tell the user in one line: `교정 기록에 추가: <제목>` (when edited: `교정 기록 수정: <제목>`).
@@ -102,10 +102,10 @@ Pick the layer by the rule, not by the file you were editing: language-independe
 2. Move local entries under the matching topic heading of the repository's `skills/<skill>/references/lessons.md`. Check the local files of all skills.
 3. Write or fix the rule's full content in its home (reference document) per the table above. Shorten the lessons.md `Rule:` to one sentence plus home link. A never-break rule also gets one line and a link in the SKILL.md list.
 4. When a checker enforces an entry's rule, move its body to `references/lessons-checked.md` (same title, plus a `Check:` line naming the checker item) and leave a one-line `(c)` link with the full title in `lessons.md`.
-5. Clean up duplicate and stale entries. If other documents link to a lessons.md title as an anchor, fix those links too.
+5. Clean up duplicate and stale entries. Rewrite any entry whose `Rule:` contradicts the [task-type table](../SKILL.md#scope) or a later entry; keep its date and mistake, add `Revised (<date>): …`. If other documents link to a lessons.md title as an anchor, fix those links too.
 6. When a rule or lesson is new or keeps being missed, add or extend a scenario in `comply/scenarios/` (fixture + task + checks) and run `python -B comply/run_comply.py <scenario>` on the hosts the user works in; a rule that fails under the neutral or competing prompt goes into a checker or hook, or gets a shorter SKILL.md line.
 7. Bump the version in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json` and `.antigravity-plugin/plugin.json` (hosts cache by version) and commit.
-8. Push to `main` and `release`, only when the user asked for the cleanup.
-9. Update the installed plugin on each host the user works in (README "Install and update").
+8. Push `main` and fast-forward `release` without asking again: promotion runs only because the user asked for it ([publishing](files.md#publishing)).
+9. Update the installed plugin on the three hosts (README "Install and update").
 10. Delete the moved entries from the local file; keep the others.
 11. In the answer list moved entries, rules raised into references, deleted entries and the new version.

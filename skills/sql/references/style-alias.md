@@ -4,7 +4,7 @@ General SQL layout: [style.md](style.md).
 
 ## Alias roles
 
-Before changing aliases in a general cleanup, write `alias | table | business role | link key` for each table. Aliases follow this role, not JOIN order or the table name's first letter. One rule for every table (FROM, plain JOIN, derived JOIN). The main FROM target comes first, so it is always **A**.
+Aliases change only in a rewrite or a new SP; format-only keeps them. Before changing aliases, write `alias | table | business role | link key` for each table. Aliases follow this role, not JOIN order or the table name's first letter. One rule for every table (FROM, plain JOIN, derived JOIN). The main FROM target comes first, so it is always **A**.
 
 - **Same business as a table that already has a letter → that letter plus a number**: helper tables adding standard/setting/approval values to its rows, a header's detail, derived tables splitting the same source by condition. A's → A1, A2; B's → B1, B2; the same for any letter.
 - **New business → next letter** (B, C, D…) in order of appearance, even if it joins on an earlier table's key.
@@ -21,7 +21,7 @@ Before changing aliases in a general cleanup, write `alias | table | business ro
 | `XP210T` result total (PARTCD = 'Y') | `D1` | same source as D by condition |
 | `SY905T` drawing file | `E` | new business |
 
-Judge "same business" from the table description, real link keys and used columns. If evidence is thin, write `미확인` and the reason in the role table and ask the user. In the answer, list original → new alias with the role basis.
+Judge "same business" from the table description, real link keys and used columns. If that evidence is thin, follow how the target's same-role sibling SP aliases the same tables; with no such sibling, keep the original alias for that table and write `미확인` and the reason in the role table. Do not ask. In the answer, list original → new alias with the role basis.
 
 ```sql
 SELECT A.GONUM

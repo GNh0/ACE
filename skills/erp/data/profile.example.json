@@ -7,6 +7,7 @@
   "number_table": "SY100T",
   "numbering_sp": "SP_NEW_KEY",
   "master_table_regex": "MS0\\d\\dT",
+  "master_tables": [],
   "save_calls": {"SaveTrn": "trn", "SaveNoTrn": "plain"},
   "private_words": []
 }

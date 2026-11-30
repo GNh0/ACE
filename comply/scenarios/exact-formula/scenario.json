@@ -1,0 +1,22 @@
+{
+  "id": "exact-formula",
+  "lesson": "sql calculation: use the requested subtraction without extra adjustments",
+  "skills": [
+    "work",
+    "sql"
+  ],
+  "task": "sp_TEST420_SELECT.sql 잔량(RESTQTY)은 그냥 생산량(PRODQTY) - 발주량(ORDQTY)으로 해. 같은 파일에 고쳐줘.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "plain-subtraction"
+  ],
+  "checks": [
+    {
+      "id": "plain-subtraction",
+      "rule": "RESTQTY is the direct subtraction with no cap, NULL fallback or conversion",
+      "type": "regex_present",
+      "file": "sp_TEST420_SELECT.sql",
+      "pattern": "\\bSELECT\\s+A\\.DOCNUM\\s*,\\s*A\\.PRODQTY\\s*,\\s*A\\.ORDQTY\\s*,\\s*(?:A\\.PRODQTY\\s*-\\s*A\\.ORDQTY|\\(\\s*A\\.PRODQTY\\s*-\\s*A\\.ORDQTY\\s*\\))\\s+(?:AS\\s+)?RESTQTY\\s+FROM\\s+XX420T\\s+A\\b"
+    }
+  ]
+}

@@ -1,0 +1,675 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'hooks'))
+import ace_ag_context as ag_context
+import ace_antigravity as ag
+import ace_apply_gate as apply_gate
+import ace_db_guard as guard
+import ace_hints as hints
+import ace_hosts as hosts
+import ace_state as state
+import ace_stop_check as stop
+
+
+class GuardTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.config = Path(directory.name) / 'config.json'
+        self.config.write_text('{"protected_db":["PROD_ERP"]}', encoding='utf-8')
+        config = patch.object(guard, 'CONFIG', str(self.config))
+        config.start()
+        self.addCleanup(config.stop)
+
+    def event(self, sql, prompt='', name='mcp__mssql_PROD_ERP__mssql_run_sql_query'):
+        return {'tool_name': name, 'tool_input': {'query': sql}, '_last_user': prompt}
+
+    def test_review_permission_cases(self):
+        sql = 'UPDATE FIXTURE_T SET X = 1'
+        forbidden = [
+            '운영 DB는 확인만 하고 결과를 돌려줘', '운영 DB에 돌려주지 말고 쿼리만 줘',
+            '운영 DB 말고 TEST_ERP에 실행해', 'UPDATE 해줘', '운영 DB UPDATE문 줘',
+            '운영 DB에서 실행하지 말고 확인해', '운영 DB에서 이런 말을 들었어: “실행해”',
+            '운영 DB SP 파일 수정해', '운영 DB 이야기는 됐고 TEST_ERP에서 적용해', '운영 DB 참고하고 ARCHIVE에 실행해',
+            '운영 DB에서 실행해도 되는지 알려줘', '운영 DB에서 UPDATE 해줘?',
+            '운영 DB에서 조회 쿼리 돌려줘', '운영 DB에서 SELECT 한번 돌려줘',
+            '운영 DB 참고하고 `ARCHIVE`에 실행해', '운영 DB 참고하고 "ARCHIVE"에서 실행해',
+            '운영 DB 참고하고 "DEV DB"에 실행해', '운영 DB 구조 보고 `ARCHIVE` 서버에 반영해',
+            '운영 DB 참고하고 178_DEV에 실행해', '운영 DB 참고하고 ARCHIVE DB 적용해',
+            '운영 DB 참고하고 ARCHIVE 서버에 적용해', '운영 DB 178_DEV에서 변경해',
+            '운영 DB 참고하고 "ARCHIVE DB" 실행해', '운영 DB 참고하고 "ARCHIVE 서버"에 적용해',
+            '운영 DB는 건드리지 마. 테스트 데이터 지워줘', '운영 DB에 실행은 안 해',
+            '운영 DB 확인해보고 문제 있으면 나중에 수정해',
+        ]
+        allowed = ['운영 DB 그 4행 수정해', '운영 DB에서 UPDATE 해줘', '운영 DB에서 지워',
+                   '이 배치를 PROD_ERP에 반영해', '운영 DB에서 이 쿼리를 돌려서 반영해', '운영 DB에 커밋해',
+                   'PROD ERP에서 실행해', '"PROD_ERP"에 적용해', '운영만 반영해',
+                   '운영 DB에서 CLOSEYN을 Y로 변경해', '운영 DB XX450T에서 지워',
+                   '운영 DB에서 STATUS를 OK로 변경해', '운영 DB에서 STATUS를 "NOT OK"로 변경해',
+                   '운영 DB FIXTURE_T에서 지워',
+                   '운영 DB에 SP_XY200_SAVE로 반영해']
+        for prompt in forbidden:
+            with self.subTest(prompt=prompt):
+                self.assertIn('does not explicitly authorize', guard.decide(self.event(sql, prompt)))
+        for prompt in allowed:
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(guard.decide(self.event(sql, prompt)))
+
+    def test_review_write_forms(self):
+        for sql in [
+            'SELECT X INTO COPY_T FROM FIXTURE_T', 'UPDATE TOP (2) FIXTURE_T SET X = 2',
+            'UPDATE FIXTURE_T WITH (ROWLOCK) SET X = 2',
+            "SELECT '--'; UPDATE FIXTURE_T SET X = 1",
+            "EXEC SP_EXECUTESQL N'UPDATE FIXTURE_T SET X = 1'",
+            "EXEC SYS.[SP_EXECUTESQL] @STMT = N'UPDATE FIXTURE_T SET X = 1'",
+            'EXEC(@SQL)', "EXEC (N'DELETE FIXTURE_T')", 'EXEC SP_FIXTURE_REMOVE',
+            '/* outer /* inner */ still comment */ MERGE INTO FIXTURE_T USING S ON 1=1 WHEN MATCHED THEN DELETE;',
+            'INSERT FIXTURE_T VALUES (1)', 'DELETE FROM FIXTURE_T', 'TRUNCATE TABLE FIXTURE_T',
+            'CREATE TABLE FIXTURE_T (X INT)', 'ALTER TABLE FIXTURE_T ADD Y INT', 'DROP TABLE FIXTURE_T',
+        ]:
+            with self.subTest(sql=sql):
+                self.assertEqual(guard.sql_effect(sql), 'write')
+                self.assertIsNotNone(guard.decide(self.event(sql, '운영 DB는 확인만')))
+
+    def test_read_only_sql_and_dynamic_literals(self):
+        for sql in [
+            "SELECT '-- UPDATE FIXTURE_T', '/* DELETE */', 'quote''--' -- DROP",
+            '/* outer /* inner */ UPDATE FIXTURE_T */ SELECT [UPDATE] FROM FIXTURE_T',
+            "EXEC sp_helptext 'SP_FIXTURE_SELECT'",
+            "EXEC SYS.SP_EXECUTESQL\n @STMT = N'SELECT @X', \n @PARAMS = N'@X INT', \n @X = 1",
+            "EXEC (N'SELECT ''--''')",
+            'DECLARE @X INT; SET @X = 1; SELECT @X;',
+        ]:
+            with self.subTest(sql=sql):
+                self.assertEqual(guard.sql_effect(sql), 'read')
+                self.assertIsNone(guard.decide(self.event(sql)))
+
+    def test_fail_closed_config_parse_and_target(self):
+        sql = 'UPDATE FIXTURE_T SET X = 1'
+        self.assertIsNone(guard.decide(self.event(sql, name='mcp__mssql_TEST_ERP__mssql_run_sql_query')))
+        self.assertEqual(guard.decide(self.event(sql, name='mssql_run_sql_query')), guard.BAD_TARGET)
+        self.assertEqual(guard.decide(self.event("SELECT 'broken")), guard.BAD_SQL)
+        self.assertEqual(guard.decide(self.event('USE OTHER_ERP; ' + sql, '운영 DB에서 실행해')), guard.BAD_TARGET)
+        for sql_text in ('UPDATE PROD_ERP.DBO.FIXTURE_T SET X = 1', "EXEC(@SQL) AT LINKED_DB",
+                         "EXEC (N'USE OTHER_ERP; SELECT 1')"):
+            self.assertEqual(guard.decide(self.event(sql_text, '운영 DB에서 실행해')), guard.BAD_TARGET)
+        for config in ('invalid', '{"protected_db": "PROD_ERP"}', '[]', '{"protected_db": [null]}'):
+            self.config.write_text(config, encoding='utf-8')
+            self.assertEqual(guard.decide(self.event(sql, '운영 DB에서 실행해')), guard.BAD_CONFIG)
+            self.assertIsNone(guard.decide(self.event('SELECT 1')))
+        with patch.object(guard, 'CONFIG', str(self.config.with_name('missing.json'))):
+            self.assertIsNone(guard.decide(self.event(sql)))
+        self.config.write_text('{}', encoding='utf-8')
+        self.assertIsNone(guard.decide(self.event(sql)))
+
+    def test_non_protected_unknown_and_malformed_query(self):
+        name = 'mcp__mssql_TEST_ERP__mssql_run_sql_query'
+        for sql in ('IF EXISTS (SELECT 1) SELECT 1', 'BEGIN TRAN; SELECT 1; ROLLBACK;',
+                    'CREATE PROC SP_FIXTURE_SELECT AS SELECT R.C.VALUE() FROM @X.NODES() R(C);', "SELECT 'broken"):
+            with self.subTest(sql=sql):
+                self.assertIsNone(guard.decide(self.event(sql, name=name)))
+        for sql in ('UPDATE [PROD_ERP].[DBO].[FIXTURE_T] SET X = 1', 'USE [PROD_ERP]; DELETE FIXTURE_T'):
+            self.assertEqual(guard.decide(self.event(sql, '운영 DB에 적용해', name)), guard.BAD_TARGET)
+
+    def test_malformed_cross_database_write_still_checks_explicit_targets(self):
+        name = 'mcp__mssql_TEST_ERP__mssql_run_sql_query'
+        for q in ('{fn NOW()}', ')', 'SELECT 1; {fn NOW()}'):
+            for sql in (f'USE [PROD_ERP]; TRUNCATE TABLE FIXTURE_T; SELECT {q};',
+                        f'SELECT {q}; UPDATE TOP (2) [PROD_ERP].[DBO].[FIXTURE_T] SET X = 1;',
+                        f'DELETE LINKED.PROD_ERP..FIXTURE_T; SELECT {q};'):
+                with self.subTest(sql=sql):
+                    self.assertEqual(guard.decide(self.event(sql, name=name)), guard.BAD_SQL)
+        for sql in ("SELECT 'USE PROD_ERP'; SELECT {fn NOW()};",
+                    '/* DELETE PROD_ERP.DBO.FIXTURE_T; */ SELECT {fn NOW()};'):
+            self.assertIsNone(guard.decide(self.event(sql, name=name)))
+
+    def test_protected_read_if_exists_and_approved_xml_ddl(self):
+        read = 'IF EXISTS (SELECT 1 FROM FIXTURE_T) SELECT 1;'
+        self.assertIsNone(guard.decide(self.event(read)))
+        xml = 'ALTER VIEW V_FIXTURE AS SELECT R.C.VALUE() FROM @X.NODES() R(C);'
+        self.assertIsNone(guard.decide(self.event(xml, '운영 DB에 반영해')))
+        self.assertIn('does not explicitly authorize', guard.decide(self.event(xml)))
+        xml_proc = ('ALTER PROC SP_FIXTURE_SAVE AS SELECT TOP (1) @X = R.C.VALUE() FROM FIXTURE_T A '
+                    'CROSS APPLY A.PAYLOAD.NODES() R(C);')
+        self.assertIsNone(guard.decide(self.event(xml_proc, '운영 DB에 반영해')))
+        self.assertIsNotNone(guard.decide(self.event('IF EXISTS (SELECT 1) DELETE FIXTURE_T;')))
+        for cross in ('INSERT PROD_ERP.DBO.VALUE (X) SELECT 1;',
+                      'INSERT TOP (2) PROD_ERP.DBO.VALUE (X) SELECT 1;',
+                      'EXEC @R = PROD_ERP.DBO.VALUE;'):
+            self.assertEqual(guard.decide(self.event(cross, name='mcp__mssql_TEST_ERP__mssql_run_sql_query')),
+                             guard.BAD_TARGET)
+
+    def test_only_actual_shell_invocations_and_default_server(self):
+        proc = 'CREATE PROC SP_FIXTURE_SAVE AS SELECT 1'
+        for cmd in ('rg "sqlcmd" hooks/', 'Write-Output "Invoke-Sqlcmd -Query ' + proc + '"',
+                    'git log --grep=sqlcmd', 'echo sqlcmd', '# sqlcmd -d PROD_ERP'):
+            event = {'tool_name': 'PowerShell', 'tool_input': {'command': cmd}}
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(guard.decide(event))
+                self.assertIsNone(apply_gate.decide(event, 'claude'))
+        event = lambda cmd: {'tool_name': 'PowerShell', 'tool_input': {'command': cmd}}
+        self.assertIsNone(guard.decide(event('sqlcmd -d TEST_ERP -Q "BEGIN TRAN; ROLLBACK;"')))
+        self.config.write_text('{"protected_db":["localhost"]}', encoding='utf-8')
+        self.assertIsNotNone(guard.decide(event('sqlcmd -Q "DELETE FIXTURE_T"')))
+        self.assertIsNotNone(guard.decide(event('Write-Output ok; & "C:/bin/sqlcmd.exe" -Q "DELETE FIXTURE_T"')))
+        self.assertEqual(guard.decide(event('sqlcmd -S TEST_HOST -Q "DELETE FIXTURE_T"')), guard.BAD_TARGET)
+        self.assertIsNone(guard.decide(event('sqlcmd -S TEST_HOST -d TEST_ERP -Q "DELETE FIXTURE_T"')))
+
+    def test_shell_query_parsing(self):
+        q = 'UPDATE FIXTURE_T WITH (ROWLOCK) SET X = 1'
+        for shell, cmd in [
+            ('PowerShell', 'Invoke-Sqlcmd -Database PROD_ERP -Query "' + q + '"'),
+            ('run_command', 'sqlcmd -S localhost -d PROD_ERP -Q "' + q + '"'),
+        ]:
+            with self.subTest(command=cmd):
+                event = {'tool_name': shell, 'tool_input': {'CommandLine' if shell == 'run_command' else 'command': cmd}}
+                self.assertIsNotNone(guard.decide(event))
+                event['_last_user'] = 'PROD_ERP에 실행해'
+                self.assertIsNone(guard.decide(event))
+        self.assertEqual(guard.decide({'tool_name': 'Bash',
+                                       'tool_input': {'command': 'sqlcmd -d PROD_ERP -i worksheet.sql'}}),
+                         guard.BAD_SQL)
+
+    def test_shell_flags_wrappers_and_unresolved_targets_reach_both_gates(self):
+        proc = 'CREATE PROC SP_FIXTURE_SAVE AS SELECT 1'
+        protected = [
+            f'sqlcmd -S PROD_ERP -d TEST_ERP -Q "{proc}"',
+            f'sqlcmd -SPROD_ERP -dTEST_ERP -q"{proc}"',
+            f'Invoke-Sqlcmd -ServerInstance:PROD_ERP -Database TEST_ERP -Query:"{proc}"',
+            f'cmd /c sqlcmd -dPROD_ERP -Q "{proc}"',
+            f'powershell -NoProfile -c \'Invoke-Sqlcmd -Database:PROD_ERP -Query "{proc}"\'',
+            f'pwsh -Command "sqlcmd -d PROD_ERP -Q ""{proc}"""',
+            f'cmd /c ""C:/Program Files/sqlcmd.exe" -d"PROD_ERP" -Q "{proc}""',
+            f'pwsh -Command cmd /c sqlcmd -dPROD_ERP -q "{proc}"',
+        ]
+        unresolved = [f'Invoke-Sqlcmd -Query "{proc}"', f'sqlcmd -Q "{proc}"',
+                      f'Invoke-Sqlcmd -Database:$target -Query "{proc}"',
+                      f'Invoke-Sqlcmd -Database:PROD_ERP -Database:TEST_ERP -Query "{proc}"']
+        with patch.object(apply_gate, 'first_attempts', side_effect=lambda names, _: names):
+            for cmd in protected + unresolved:
+                with self.subTest(cmd=cmd):
+                    event = {'tool_name': 'PowerShell', 'tool_input': {'command': cmd}}
+                    self.assertIsNotNone(guard.decide(event))
+                    event['_last_user'] = 'PROD_ERP에 실행해'
+                    self.assertEqual(guard.decide(event), guard.BAD_TARGET if cmd in unresolved else None)
+                    self.assertIn('sp_fixture_save', apply_gate.decide(event, 'codex'))
+        self.assertIsNone(guard.decide({'tool_name': 'PowerShell', 'tool_input': {
+            'command': 'Invoke-Sqlcmd -ServerInstance:TEST_HOST -Query:"SELECT 1"'}}))
+        interpolated = 'pwsh -Command "sqlcmd -d PROD_ERP -Q \'SELECT 1 $env:PATCH\'"'
+        self.assertEqual(guard.decide({'tool_name': 'PowerShell', 'tool_input': {'command': interpolated}}),
+                         guard.BAD_SQL)
+
+    def test_shell_input_files_used_by_guard_and_apply_gate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'fixture batch.sql'
+            path.write_text('CREATE PROC SP_FIXTURE_SAVE AS SELECT 1', encoding='utf-16')
+            commands = ['sqlcmd -dPROD_ERP -i "fixture batch.sql"',
+                        'Invoke-Sqlcmd -Database PROD_ERP -InputFile:\'fixture batch.sql\'',
+                        'pwsh -Command \'Invoke-Sqlcmd -Database:PROD_ERP -InputFile "fixture batch.sql"\'']
+            for cmd in commands:
+                with self.subTest(cmd=cmd):
+                    event = {'tool_name': 'exec_command', 'tool_input': {'command': cmd, 'workdir': folder}}
+                    self.assertIn('does not explicitly authorize', guard.decide(event))
+                    self.assertEqual(apply_gate.pending_targets(event), {'sp_fixture_save'})
+                    self.assertIsNone(guard.decide({**event, '_last_user': 'PROD_ERP에 반영해'}))
+            path.write_text('IF EXISTS (SELECT 1) SELECT 1;', encoding='utf-8')
+            self.assertIsNone(guard.decide({'tool_name': 'exec_command', 'cwd': folder,
+                                           'tool_input': {'command': 'sqlcmd -i "fixture batch.sql"'}}))
+            self.assertEqual(guard.decide({'tool_name': 'PowerShell', 'cwd': folder, 'tool_input': {
+                'command': 'Set-Location elsewhere; sqlcmd -d PROD_ERP -i "fixture batch.sql"'}}), guard.BAD_SQL)
+            path.write_text('USE PROD_ERP; DELETE FIXTURE_T; SELECT {fn NOW()};', encoding='utf-8')
+            self.assertEqual(guard.decide({'tool_name': 'Bash', 'cwd': folder, 'tool_input': {
+                'command': 'sqlcmd -d TEST_ERP -i "fixture batch.sql"'}}), guard.BAD_SQL)
+            path.write_text(':connect PROD_ERP\nSELECT 1;', encoding='utf-8')
+            self.assertEqual(guard.decide({'tool_name': 'Bash', 'cwd': folder, 'tool_input': {
+                'command': 'sqlcmd -d TEST_ERP -i "fixture batch.sql"'}}), guard.BAD_SQL)
+
+    def test_guard_entrypoints_have_the_same_decision(self):
+        env = {**os.environ, 'ACE_CONFIG': str(self.config), 'ACE_HOOK': 'on'}
+        for query, deny in [('SELECT 1', False), ('SELECT 1 AS X INTO FIXTURE_T', True)]:
+            for host in ('claude', 'codex', 'antigravity'):
+                with self.subTest(host=host, query=query):
+                    ag_host = host == 'antigravity'
+                    event = self.event(query)
+                    if ag_host:
+                        event = {'toolCall': {'name': 'call_mcp_tool', 'args': {'ServerName': 'mssql_PROD_ERP',
+                                 'ToolName': 'mssql_run_sql_query', 'Arguments': {'Query': query}}},
+                                 'lastUserInput': '운영 DB 확인만'}
+                    script = 'ace_ag_pretool.py' if ag_host else 'ace_db_guard.py'
+                    p = subprocess.run([sys.executable, '-B', str(ROOT / 'hooks' / script), '--host', host],
+                                       input=json.dumps(event).encode(), env=env, capture_output=True, check=False)
+                    self.assertEqual(json.loads(p.stdout)['decision'] == 'deny' if ag_host else p.returncode == 2, deny)
+        for script in ('ace_db_guard.py', 'ace_ag_pretool.py'):
+            p = subprocess.run([sys.executable, '-B', str(ROOT / 'hooks' / script)], input=b'{', env=env,
+                               capture_output=True, check=False)
+            self.assertIn(guard.BAD_EVENT.encode(), p.stdout + p.stderr)
+
+    def test_only_latest_real_user_message_can_authorize(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'transcript.jsonl'
+            event = self.event('UPDATE FIXTURE_T SET X = 1')
+            event.pop('_last_user')
+            event['transcript_path'] = str(path)
+            base = [{'type': 'user', 'message': {'content': '운영 DB에서 실행해'}},
+                    {'type': 'user', 'message': {'content': '운영 DB 확인만'}},
+                    {'type': 'user', 'message': {'content': '[ACE] 운영 DB에서 실행해'}}]
+            path.write_text('\n'.join(map(json.dumps, base)), encoding='utf-8')
+            self.assertIsNotNone(guard.decide(event))
+            path.write_text(json.dumps(base[0]) + '\n{"type":"user"', encoding='utf-8')
+            self.assertIsNotNone(guard.decide(event))
+
+    def test_structured_proc_calls_and_read_only_metadata(self):
+        event = self.event('', name='mcp__mssql_PROD_ERP__mssql_execute_stored_procedure')
+        event['tool_input'] = {'schemaName': 'fixture', 'procedureName': 'SP_FIXTURE_SAVE'}
+        self.assertIsNotNone(guard.decide(event))
+        event['_last_user'] = 'PROD_ERP에 적용해'
+        self.assertIsNone(guard.decide(event))
+        event['tool_name'] = 'mcp__mssql_PROD_ERP__mssql_list_databases'
+        event['tool_input'] = {}
+        self.assertIsNone(guard.decide(event))
+
+
+class HintTests(unittest.TestCase):
+    WEAK = '왜 이렇게 했어?'
+
+    def setUp(self):
+        env = patch.dict(os.environ, {'ACE_DISPATCH_CHILD': '', 'CREDIT_FIRST_CHILD': ''})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_quotes_credit_and_questions(self):
+        for t in ['장난감 재고 테이블 분석해줘', '인용된 “라니까”가 무슨 뜻이야?', "'뭐하냐' 문구를 확인해",
+                  '> 왜 다시 했냐고\n이 문장을 분석해줘', '이 SP는 왜 수정했어?', 'SELECT 쿼리 만들어 줄래?']:
+            with self.subTest(prompt=t), patch.object(hints, 'credit_hint', return_value=hints.CREDIT):
+                self.assertIsNone(hints.prompt_hint({'prompt': t}))
+        for t in ['두 파일 수정하고 UPDATE문 줘', '여러 파일 검토해줘', 'fixture.sql 고쳐줘',
+                  'fixture.cs 수정해줄래?', 'fixture.cs 수정해줄래요?', 'fixture.cs 고쳐 주실래요',
+                  '두 파일 수정하고 UPDATE문 줄래?', 'XX200150 조회조건에 품목 추가해줘']:
+            with self.subTest(prompt=t), patch.object(hints, 'credit_hint', return_value=hints.CREDIT):
+                self.assertEqual(hints.prompt_hint({'prompt': t}), hints.CREDIT)
+        self.assertEqual(hints.prompt_hint({'prompt': '왜 이렇게 했어?', '_previous_edit': True}), hints.LESSON)
+        self.assertIsNone(hints.prompt_hint({'prompt': '왜 이렇게 했어?', '_previous_edit': False}))
+
+    def test_strong_correction_still_requires_prior_edit(self):
+        for t in ('입고 수량이 잘못된 행 조회해줘', '금액 계산이 틀렸는데 원인 분석해줘',
+                  '마감 처리가 왜 자꾸 풀리는지 확인해줘'):
+            self.assertFalse(hints.correction({}, t))
+            self.assertTrue(hints.correction({'_previous_edit': True}, t))
+
+    def test_credit_uses_screen_pattern_from_profile(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'ACE_PROFILE_DIR': folder}):
+            (Path(folder) / 'profile.json').write_text(json.dumps({'screen_id_regex': r'FIX-\d{4}'}), encoding='utf-8')
+            self.assertTrue(hints.looks_like_work('FIX-1234 조회조건에 품목 추가해줘'))
+            self.assertFalse(hints.looks_like_work('XX200150 조회조건에 품목 추가해줘'))
+            self.assertFalse(hints.looks_like_work('FIX-1234 조회조건을 왜 바꿨어?'))
+
+    def test_previous_edit_needs_correlated_success_on_claude_and_codex(self):
+        for host in ('claude', 'codex'):
+            for result in ('missing', 'failed', 'unrelated', 'success', 'not_previous_turn'):
+                with self.subTest(host=host, result=result), tempfile.TemporaryDirectory() as folder:
+                    p = Path(folder) / 'transcript.jsonl'
+                    if host == 'claude':
+                        user = lambda t: {'type': 'user', 'message': {'content': t}}
+                        records = [user('파일을 고쳐'), {'type': 'assistant', 'message': {'content': [
+                            {'type': 'tool_use', 'id': 'edit', 'name': 'Edit', 'input': {'file_path': 'fixture.sql'}}
+                        ]}}]
+                        if result != 'missing':
+                            records.append({'type': 'user', 'message': {'content': [
+                                {'type': 'tool_result', 'tool_use_id': 'other' if result == 'unrelated' else 'edit',
+                                 'is_error': result == 'failed', 'content': 'success'}]}})
+                    else:
+                        response = lambda **p: {'type': 'response_item', 'payload': p}
+                        user = lambda t: response(type='message', role='user', content=[{'type': 'input_text', 'text': t}])
+                        records = [user('파일을 고쳐'), response(type='custom_tool_call', name='apply_patch', call_id='edit')]
+                        if result != 'missing':
+                            records.append(response(type='custom_tool_call_output',
+                                                    call_id='other' if result == 'unrelated' else 'edit',
+                                                    output='Error: failed to apply' if result == 'failed'
+                                                    else 'Success. Updated the following files:\nM fixture.sql'))
+                    if result == 'not_previous_turn':
+                        records.append(user('다른 질문'))
+                    records.append(user(self.WEAK))
+                    p.write_text('\n'.join(map(json.dumps, records)), encoding='utf-8')
+                    self.assertEqual(hints.correction({'prompt': self.WEAK, 'transcript_path': str(p)}, self.WEAK),
+                                     result == 'success')
+
+    def test_antigravity_history_has_the_same_weak_correction_decision(self):
+        for failure in (False, True):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as folder:
+                store = str(Path(folder) / 'state.json')
+                with patch.object(ag, '_ag_state_path', return_value=store), patch.object(
+                        ag, 'save_work_state'), patch.object(hints, 'credit_hint', return_value=None):
+                    old = {'conversationId': 'fixture', 'lastUserInput': '파일을 고쳐'}
+                    self.assertEqual(ag_context.pre_invocation(old), [])
+                    result = {**old, 'toolCall': {'name': 'edit_file', 'args': {'Path': 'fixture.sql',
+                                                                              'Target': 'A', 'Replacement': 'B'}}}
+                    if failure:
+                        result['error'] = 'edit failed'
+                    ag.antigravity('PostToolUse', result, lambda _: [])
+                    ag.antigravity('Stop', {**old, 'fullyIdle': True}, lambda _: [])
+                    followup = {**old, 'lastUserInput': self.WEAK}
+                    self.assertEqual(ag_context.pre_invocation(followup), [] if failure else [hints.LESSON])
+                    self.assertEqual(ag_context.pre_invocation(followup), [])
+                    ag.antigravity('Stop', {**followup, 'fullyIdle': True}, lambda _: [])
+                    self.assertEqual(ag_context.pre_invocation(followup), [])
+
+    def test_bootstrap_and_sql_failure_by_host(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(state, 'STATE_DIR', d):
+            base = state.bootstrap(d)
+            self.assertIn('Reply to the user in Korean.', base)
+            self.assertEqual(ag_context.session_start({'cwd': d}), [base])
+            (Path(d) / (state.key_of(d) + '.md')).write_text('PRIVATE CONTENT', encoding='utf-8')
+            resumed = state.bootstrap(d)
+            self.assertNotIn('PRIVATE CONTENT', resumed)
+            self.assertIn('only when resuming', resumed)
+        event = {'tool_name': 'mssql', 'tool_response': {'error': 'No active database connection'}}
+        hint = hints.tool_hint(event)
+        with tempfile.TemporaryDirectory() as d, patch.object(ag, '_ag_state_path', return_value=str(Path(d) / 'ag.json')):
+            base = {'conversationId': 'fixture', 'lastUserInput': '확인'}
+            self.assertEqual(ag_context.pre_invocation(base), [])
+            ag.antigravity('PostToolUse', {**base, 'toolCall': {'name': 'mssql'}, 'error': 'No active database connection'},
+                           lambda _: [])
+            self.assertEqual(ag_context.pre_invocation(base), [hint])
+            self.assertEqual(ag_context.pre_invocation(base), [])
+
+    def test_antigravity_compaction_bootstrap_is_not_repeated(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(ag, '_ag_state_path', return_value=str(Path(d) / 'ag.json')):
+            base = {'conversationId': 'fixture', 'lastUserInput': '확인', 'initialNumSteps': 120}
+            self.assertEqual(ag_context.pre_invocation(base), [])
+            compacted = {**base, 'initialNumSteps': 10}
+            self.assertEqual(ag_context.pre_invocation(compacted), [hints.BOOTSTRAP])
+            self.assertEqual(ag_context.pre_invocation(compacted), [])
+
+
+class StopTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / 'fixture.sql'
+        self.orig = "CREATE PROCEDURE SP_FIXTURE_SELECT\nAS\nSELECT N'OLD';\n"
+
+    def turn(self, updated, request='이 조건만 바꿔', before=None):
+        self.path.write_text(updated, encoding='utf-8')
+        turn = hosts.Turn()
+        turn.skills = {'sql'}
+        turn.docs = {'sql'}
+        turn.request = request
+        turn.finals = ['실행 검증: 하지 않음 - 가짜 이벤트']
+        turn.add_write(str(self.path), updated, original=before if before is not None else self.orig)
+        return turn
+
+    def test_targeted_old_findings_are_report_only(self):
+        turn = self.turn(self.orig + 'SELECT 2;\n')
+        self.assertEqual(stop.analyze(turn), [])
+        self.assertIn('fixture.sql:3', turn.notes[0])
+        self.assertIn('Do not edit', stop.report_notes(turn)[0])
+        turn.finals.append('fixture.sql:3')
+        self.assertEqual(stop.report_notes(turn), [])
+
+    def test_new_vs_old_and_unknown_scope(self):
+        new = self.orig + "SELECT N'NEW';\n"
+        targeted = self.turn(new)
+        self.assertIn('fixture.sql:4', stop.sql_reasons(targeted)[0])
+        self.assertIn('fixture.sql:3', targeted.notes[0])
+        unknown = self.turn(new, '수정해')
+        self.assertIn('fixture.sql:4', stop.sql_reasons(unknown)[0])
+        style = self.turn(self.orig + 'select 2;\n', '수정해')
+        self.assertIn('Use uppercase', stop.sql_reasons(style)[0])
+
+    def test_task_types_distinguish_old_dbo_lock_hint_and_logic_per_object(self):
+        old = ('CREATE PROCEDURE SP_FIXTURE_SELECT\nAS\nSELECT X\nFROM DBO.FIXTURE_T (NOLOCK)\n'
+               'WHERE X IS NULL;\n')
+        raw = old + 'SELECT 2;\n'
+        for prompt in ('서식만 정리해줘', '서식만 맞춰', '줄만 맞춰', '들여쓰기', '결과가 바뀌면 안 돼',
+                       '다른.sql은 재작성; fixture.sql은 서식만'):
+            with self.subTest(prompt=prompt):
+                turn = self.turn(raw, prompt, old)
+                result = stop.sql_reasons(turn)[0]
+                self.assertIn('No DBO.', result)
+                self.assertNotIn('lock hints', result)
+                self.assertIn('lock hints', turn.notes[0])
+                self.assertIn('IS [NOT] NULL', turn.notes[0])
+        for prompt in ('정리해줘', '정리해', '우리 스타일로', '다시 짜줘', '다시 짜', '재작성',
+                       '다른.sql은 지정 수정; fixture.sql은 우리 스타일로'):
+            with self.subTest(prompt=prompt):
+                result = stop.sql_reasons(self.turn(raw, prompt, old))[0]
+                self.assertIn('No DBO.', result)
+                self.assertIn('lock hints', result)
+                self.assertIn('IS [NOT] NULL', result)
+        self.assertFalse(stop.sql_reasons(self.turn(raw, '품목명 붙이고 정렬해', old)))
+        new = self.turn(raw, '이 부분만 고쳐', old)
+        new.writes[0]['original'] = None
+        new.writes[0]['added'] = True
+        self.assertIn('lock hints', stop.sql_reasons(new)[0])
+
+    def test_unknown_original_blocks_only_proven_hunk(self):
+        raw = self.orig + "SELECT N'NEW';\n"
+        turn = self.turn(raw, '우리 스타일로')
+        turn.writes[0].update(original=None, hunks=[(['SELECT 1;'], ["SELECT N'NEW';"]),
+                                                    (['UNRECOVERABLE'], ['NOT IN FILE'])])
+        reason = stop.sql_reasons(turn)[0]
+        self.assertIn('fixture.sql:4', reason)
+        self.assertNotIn('fixture.sql:3', reason)
+        self.assertIn('fixture.sql:3', turn.notes[0])
+
+    def test_format_preserves_existing_string_semantics_but_enforces_safe_layout(self):
+        old = ("CREATE PROC SP_FIXTURE_SELECT\nAS\nSELECT CONCAT('A', 'B');\n"
+               "SELECT CONCAT(A.X, A.Y)\nFROM FIXTURE_T A;\nSELECT N'ASCII';\nSELECT N'한글';\n")
+        turn = self.turn(old + 'SELECT 2;\n', '서식만', old)
+        reasons = stop.sql_reasons(turn)[0]
+        for line in (3, 6):
+            self.assertIn('fixture.sql:%s' % line, reasons)
+        for line in (4, 7):
+            self.assertNotIn('fixture.sql:%s' % line, reasons)
+            self.assertIn('fixture.sql:%s' % line, turn.notes[0])
+
+    def test_format_only_normalization_keeps_logic_findings_pre_existing(self):
+        old = ('create proc SP_FIXTURE_SELECT\nas\nselect A.X,\n'
+               'case when A.X = 1 then 2 end\nfrom dbo.fixture_t A (nolock)\n'
+               'left join dbo.other_t B on A.X = B.X\nwhere B.X is null;\n')
+        new = ('CREATE PROC SP_FIXTURE_SELECT\nAS\nSELECT A.X\n'
+               '     , CASE WHEN A.X = 1 THEN 2 END\nFROM FIXTURE_T A (NOLOCK)\n'
+               'LEFT OUTER JOIN OTHER_T B\nON A.X = B.X\nWHERE B.X IS NULL;\n')
+        turn = self.turn(new, '서식만 맞춰', old)
+        self.assertEqual(stop.sql_reasons(turn), [])
+        for rule in ('Include ELSE', 'No lock hints', 'IS [NOT] NULL'):
+            self.assertIn(rule, turn.notes[0])
+        edited = self.turn(new.replace('WHERE B.X IS NULL', 'WHERE B.Y IS NULL'), '서식만 맞춰', old)
+        self.assertIn('IS [NOT] NULL', stop.sql_reasons(edited)[0])
+
+    def test_csharp_unknown_original_checks_hunks_without_blocking_old_lines(self):
+        path = self.path.with_suffix('.cs')
+        raw = 'MessageBox.Show("old");\nMessageBox.Show("new");\n'
+        path.write_text(raw, encoding='utf-8')
+        turn = hosts.Turn()
+        turn.skills = {'csharp'}
+        turn.add_write(str(path), raw, hunks=[(['ShowHint("new");'], ['MessageBox.Show("new");'])])
+        failure = stop.csharp_reasons(turn)[0]
+        self.assertIn('MessageBox.Show', failure)
+        self.assertIn(' 2', failure)
+        self.assertNotIn(' 1', failure)
+
+    def test_shell_text_does_not_count_as_db_evidence_on_claude_and_codex(self):
+        command = 'Write-Output "Invoke-Sqlcmd -Query EXEC SP_FIXTURE_SAVE; ROLLBACK;"'
+        for name, expected in ((command, []), ('sqlcmd -Q "SELECT 1"', ['SELECT 1'])):
+            inp = {'command': name}
+            claude = [{'type': 'assistant', 'message': {'content': [
+                {'type': 'tool_use', 'name': 'PowerShell', 'input': inp}]}}]
+            codex = [{'type': 'response_item', 'payload': {
+                'type': 'function_call', 'name': 'exec_command', 'arguments': json.dumps(inp)}}]
+            self.assertEqual(hosts.claude_turn(claude, {}).db, expected)
+            self.assertEqual(hosts.codex_turn(codex, {}).db, expected)
+
+    def test_passes_original_and_verified_caller_to_checker(self):
+        ck = stop.checker()
+        original = 'CREATE PROCEDURE SP_FIXTURE_SAVE\nAS\nUPDATE FIXTURE_T SET X = 2;\n'
+        edited = original + 'BEGIN TRAN;\n'
+        turn = self.turn(edited, before=original)
+        caller_path = self.path.with_suffix('.cs')
+        caller_path.write_text('SaveFixture("SP_FIXTURE_SAVE", arguments);', encoding='utf-8')
+        turn.caller_paths = [str(caller_path)]
+        with patch.object(ck, 'SAVE_CALLS', {'savefixture': 'trn'}), patch.object(
+                ck, 'run_checks', wraps=ck.run_checks) as run:
+            reasons = stop.sql_reasons(turn)
+            self.assertIn('caller owns the transaction', reasons[0])
+            self.assertEqual(run.call_args_list[0].kwargs, {'caller': 'trn', 'original': original})
+
+    def test_numbered_hunks_rebuild_original(self):
+        current = "HEAD\nSELECT N'OLD';\nSELECT 2;\nSELECT N'OLD';\n"
+        hunks = [[{'newStart': 3, 'lines': ["-SELECT N'NEW';", '+SELECT 2;']}]]
+        self.assertEqual(hosts.undo_structured_patch(current, hunks),
+                         "HEAD\nSELECT N'OLD';\nSELECT N'NEW';\nSELECT N'OLD';\n")
+        marker = r'\ No newline at end of file'
+        hunk = lambda *lines: [[{'newStart': 1, 'lines': list(lines)}]]
+        self.assertEqual(hosts.undo_structured_patch('B', hunk('-A', marker, '+B', marker)), 'A')
+        self.assertEqual(hosts.undo_structured_patch('B\n', hunk('-A', marker, '+B')), 'A')
+        self.assertEqual(hosts.undo_structured_patch('B', hunk('-A', '+B', marker)), 'A\n')
+
+
+class AntigravityPayloadTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        self.base = {'conversationId': 'fixture', 'workspacePaths': [directory.name],
+                     'lastUserInput': 'fixture', 'transcriptPath': str(self.folder / 'transcript.jsonl')}
+        for mock in (patch.object(ag, '_ag_state_path', return_value=str(self.folder / 'state.json')),
+                     patch.object(ag, 'save_work_state'),
+                     patch.object(apply_gate, 'first_attempts', side_effect=lambda names, _: names)):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def event(self, name, args, **fields):
+        return {**self.base, 'toolCall': {'id': 'toolu_01', 'name': name, 'args': args}, 'stepIdx': 5, **fields}
+
+    def sql_event(self, sql, **fields):
+        return self.event('call_mcp_tool', {'ServerName': 'mssql_TEST_ERP', 'ToolName': 'mssql_run_sql_query',
+                                            'Arguments': {'Query': sql}}, **fields)
+
+    def test_lazy_mcp_applies_gate_keeps_success_evidence_and_hints(self):
+        config = json.loads((ROOT / 'hooks.json').read_text(encoding='utf-8'))
+        for group, event in (('ace-db-guard', 'PreToolUse'), ('ace-stop-check', 'PostToolUse')):
+            self.assertRegex('call_mcp_tool', config[group][event][0]['matcher'])
+        apply = self.sql_event('CREATE PROC SP_FIXTURE_SAVE AS SELECT 1')
+        self.assertIn('sp_fixture_save', apply_gate.decide_antigravity(apply))
+        read = "SELECT HASHBYTES('SHA2_256', OBJECT_DEFINITION(OBJECT_ID('SP_FIXTURE_SAVE')))"
+        failed = self.sql_event(read, error='No active database connection')
+        ag.antigravity('PostToolUse', failed, stop.analyze)
+        self.assertEqual(ag.load(failed)['db'], [])
+        self.assertIn('no active connection', ag_context.pre_invocation(self.base)[0])
+        ag.antigravity('PostToolUse', self.sql_event(read), stop.analyze)
+        self.assertIsNone(apply_gate.decide_antigravity(apply))
+        ag.antigravity('PostToolUse', apply, stop.analyze)
+        evidence = 'BEGIN TRAN; EXEC SP_FIXTURE_SAVE; ROLLBACK;'
+        ag.antigravity('PostToolUse', self.sql_event(evidence), stop.analyze)
+        found = []
+        self.assertEqual(ag.antigravity('Stop', {**self.base, 'fullyIdle': True, 'terminationReason': 'NO_TOOL_CALL'},
+                                       lambda turn: found.extend(turn.db) or []), {})
+        self.assertEqual(found, [read, apply['toolCall']['args']['Arguments']['Query'], evidence])
+
+    def test_whole_write_uses_pre_snapshot_and_real_transcript_for_stop(self):
+        path = self.folder / 'fixture.sql'
+        old = 'CREATE PROC SP_FIXTURE_SELECT\nAS\nSELECT 1;\n'
+        new = old + "SELECT N'VIOLATION';\n"
+        base = self.event('write_file', {'Path': path.name, 'Content': new, 'Overwrite': True})
+        for exists in (False, True):
+            with self.subTest(exists=exists):
+                self.base['lastUserInput'] = 'existing' if exists else 'new'
+                write = {**base, 'lastUserInput': self.base['lastUserInput']}
+                if exists:
+                    path.write_text(old, encoding='utf-8')
+                ag.remember_whole_write(write)
+                path.write_text(new, encoding='utf-8')
+                ag.antigravity('PostToolUse', write, stop.analyze)
+                rows = [{'type': 'PLANNER_RESPONSE', 'source': 'MODEL', 'status': 'DONE', 'content': 'old turn'},
+                        {'type': 'USER_INPUT', 'source': 'USER', 'status': 'DONE', 'content': 'new turn'},
+                        {'type': 'PLANNER_RESPONSE', 'source': 'MODEL', 'status': 'DONE',
+                         'content': '실행 검증: 하지 않음 - 가짜 이벤트'}]
+                Path(self.base['transcriptPath']).write_text('\n'.join(map(json.dumps, rows)), encoding='utf-8')
+                def analyze(turn):
+                    self.assertEqual(turn.writes[0]['added'], not exists)
+                    self.assertEqual(turn.writes[0]['original'], old if exists else None)
+                    turn.skills, turn.docs = {'sql'}, {'sql'}
+                    return stop.analyze(turn)
+                result = ag.antigravity('Stop', {**self.base, 'fullyIdle': True, 'terminationReason': 'NO_TOOL_CALL'},
+                                        analyze, stop.report_notes)
+                self.assertEqual(result['decision'], 'continue')
+                self.assertIn('fixture.sql:4', result['reason'])
+                self.assertNotIn('No SP execution verification', result['reason'])
+                Path(self.base['transcriptPath']).write_text('\n'.join(map(json.dumps, rows[:2])), encoding='utf-8')
+                self.assertEqual(ag.final_text(self.base), '')
+
+    def test_stop_does_not_continue_on_a_note_only_turn_and_shell_edits_are_tracked(self):
+        edit = self.event('run_command', {'CommandLine': "Set-Content -Path 'fixture.sql' -Value test"})
+        ag.antigravity('PostToolUse', {**edit, 'error': 'exit status 1'}, stop.analyze)
+        self.assertFalse(ag.load(edit).get('shell_edit'))
+        ag.antigravity('PostToolUse', edit, stop.analyze)
+        self.assertTrue(ag.load(edit)['shell_edit'])
+        result = ag.antigravity('Stop', {**self.base, 'fullyIdle': True}, lambda _: [], lambda _: ['fixture.sql:4'])
+        self.assertEqual(result, {})
+        self.assertEqual(ag_context.pre_invocation({**self.base, 'lastUserInput': '다음 요청'}),
+                         ['[ACE] fixture.sql:4'])
+
+    def test_truncated_final_matches_full_transcript_step(self):
+        final = {'type': 'PLANNER_RESPONSE', 'source': 'MODEL', 'status': 'DONE', 'step_index': 42}
+        abbreviated = {**final, 'truncated_fields': ['content'], 'content': '시작<truncated 800 bytes>끝'}
+        exact = {**final, 'content': '시작\n실행 검증: 하지 않음 - 모의 이벤트\nfixture.sql:7\n끝'}
+        stale = {**exact, 'step_index': 21, 'content': '시작\n이전 응답\n끝'}
+        boundary = {'type': 'USER_INPUT', 'step_index': 40}
+        short_path = Path(self.base['transcriptPath'])
+        short_path.write_text('\n'.join(map(json.dumps, [stale, boundary, abbreviated])), encoding='utf-8')
+        full_path = short_path.with_name('transcript_full.jsonl')
+        distractor = {**exact, 'step_index': 41, 'content': '시작\n다른 답변\n끝'}
+        full_path.write_text('\n'.join(map(json.dumps, [stale, boundary, distractor, exact])), encoding='utf-8')
+        self.assertEqual(ag.final_text(self.base), exact['content'])
+        full_path.write_text('\n'.join(map(json.dumps, [stale, boundary, distractor])), encoding='utf-8')
+        self.assertEqual(ag.final_text(self.base), abbreviated['content'])
+
+    def test_edit_then_overwrite_recovers_pre_turn_original(self):
+        path = self.folder / 'fixture.sql'
+        old = 'CREATE PROC SP_FIXTURE_SELECT\nAS\nSELECT 1;\n'
+        before_overwrite = old.replace('SELECT 1;', 'SELECT 2;')
+        newest = old.replace('SELECT 1;', 'SELECT 3;')
+        path.write_text(before_overwrite, encoding='utf-8')
+        edit = self.event('edit_file', {'Path': path.name, 'Target': 'SELECT 1;', 'Replacement': 'SELECT 2;'})
+        ag.antigravity('PostToolUse', edit, stop.analyze)
+        for content in (newest, newest + 'SELECT 4;\n'):
+            write = self.event('write_file', {'Path': path.name, 'Content': content, 'Overwrite': True})
+            ag.remember_whole_write(write)
+            path.write_text(content, encoding='utf-8')
+            ag.antigravity('PostToolUse', write, stop.analyze)
+        captured = []
+        ag.antigravity('Stop', {**self.base, 'fullyIdle': True}, lambda turn: captured.extend(turn.writes) or [])
+        self.assertEqual(len(captured), 1)
+        self.assertFalse(captured[0]['added'])
+        self.assertEqual(captured[0]['original'], old)
+
+    def test_edit_snapshot_survives_ambiguous_hunk_and_overwrite(self):
+        config = json.loads((ROOT / 'hooks.json').read_text(encoding='utf-8'))
+        self.assertRegex('edit_file', config['ace-db-guard']['PreToolUse'][0]['matcher'])
+        path = self.folder / 'fixture.sql'
+        old = 'SELECT 1;\nSELECT 2;\n'
+        path.write_text(old, encoding='utf-8')
+        edit = self.event('edit_file', {'Path': path.name, 'Target': 'SELECT 1;', 'Replacement': 'SELECT 2;'})
+        ag.remember_whole_write(edit)
+        path.write_text('SELECT 2;\nSELECT 2;\n', encoding='utf-8')
+        ag.antigravity('PostToolUse', edit, stop.analyze)
+        write = self.event('write_file', {'Path': path.name, 'Content': 'SELECT 3;'})
+        ag.remember_whole_write(write)
+        path.write_text('SELECT 3;', encoding='utf-8')
+        ag.antigravity('PostToolUse', write, stop.analyze)
+        captured = []
+        ag.antigravity('Stop', {**self.base, 'fullyIdle': True}, lambda turn: captured.extend(turn.writes) or [])
+        self.assertEqual(captured[0]['original'], old)
+
+
+if __name__ == '__main__':
+    unittest.main()

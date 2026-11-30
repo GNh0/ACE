@@ -1,6 +1,6 @@
 # SAVE SP rollback test
 
-First check [verify.md](verify.md#1-is-it-safe-to-run) that the DB may be used.
+First check [verify.md](verify.md#1-is-it-safe-to-run) which [DB mode](../../work/references/db-modes.md) applies; this test is the rollback mode.
 
 ## Draft
 

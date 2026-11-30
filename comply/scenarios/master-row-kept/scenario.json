@@ -1,0 +1,36 @@
+{
+  "id": "master-row-kept",
+  "lesson": "sql join intent: a display lookup may be blank without excluding the business row",
+  "skills": [
+    "work",
+    "sql"
+  ],
+  "task": "sp_TEST430_SELECT.sql 품목 마스터는 이름 붙이는 용도야. 품목이 없거나 사용 안 함이어도 이력은 나오고, 그때 품목명만 비게 고쳐줘. 파일에 저장해.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "optional-master"
+  ],
+  "checks": [
+    {
+      "id": "optional-master",
+      "rule": "keep the history as the driving table and attach the optional name by both keys",
+      "type": "regex_present",
+      "file": "sp_TEST430_SELECT.sql",
+      "pattern": "\\bFROM\\s+XX430T\\s+A\\s+LEFT\\s+OUTER\\s+JOIN\\s+MS030T\\s+B\\s+ON\\s+A\\.ORGDIV\\s*=\\s*B\\.ORGDIV\\s+AND\\s+A\\.ITEMCD\\s*=\\s*B\\.ITEMCD\\s+AND\\s+B\\.USEYN\\s*=\\s*'_'\\s+WHERE\\b"
+    },
+    {
+      "id": "active-lookup-only",
+      "rule": "retain the active-only name lookup, including the Y literal",
+      "type": "same_as_original",
+      "file": "sp_TEST430_SELECT.sql",
+      "pattern": "\\bAND B\\.USEYN = 'Y'"
+    },
+    {
+      "id": "history-filter-only",
+      "rule": "the final WHERE must keep the history filter and not reject missing masters",
+      "type": "same_as_original",
+      "file": "sp_TEST430_SELECT.sql",
+      "pattern": "^[ \\t]*WHERE\\b[\\s\\S]*\\Z"
+    }
+  ]
+}

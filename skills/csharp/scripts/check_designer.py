@@ -1,8 +1,8 @@
-"""ACE csharp 기계 점검. 사용법:
-python check_designer.py <X.Designer.cs | X.cs> [--original <원본 사본>] [--project <솔루션 루트>]
-                         [--sibling <형제.Designer.cs> ...]
-*.Designer.cs는 Designer 점검, 그 밖의 .cs는 비하인드 코드 점검이다. --original이 있으면 원본에 없던 것만 판정한다.
-마지막 줄은 'ACE-CHECK: PASS 통과/판정' 또는 'ACE-CHECK: FAIL 통과/판정'. 실패가 있으면 종료 코드 1.
+"""ACE csharp static checker. Usage:
+python check_designer.py <X.Designer.cs | X.cs> [--original <orig_copy>] [--project <solution_root>]
+                         [--sibling <sibling.Designer.cs> ...]
+*.Designer.cs runs Designer checks; other .cs files run code-behind checks. With --original, only newly added/changed items are judged.
+Final line: 'ACE-CHECK: PASS <passed>/<judged>' or 'ACE-CHECK: FAIL <passed>/<judged>'. Exits 1 on any failure.
 """
 import argparse
 import io
@@ -64,7 +64,7 @@ def read_text(path):
             return data.decode(enc).replace('\r\n', '\n').replace('\r', '\n')
         except UnicodeError:
             continue
-    raise ValueError('인코딩을 읽을 수 없음: ' + path)
+    raise ValueError('Cannot decode file: ' + path)
 
 
 def size_of(v):
@@ -80,6 +80,7 @@ def point_of(v):
 class Designer(object):
     def __init__(self, text):
         self.types, self.props, self.parent, self.cols, self.events, self.main = {}, {}, {}, {}, [], {}
+        self.summ = {c: s for c, s in re.findall(r'this\.(\w+)\.Summary\.AddRange\((.*?)\}\);', text, re.S)}
         self.has_count = 'SummaryItemType.Count' in text
         lines = text.split('\n')
         start = next((i for i, l in enumerate(lines) if 'void InitializeComponent' in l), 0)
@@ -135,6 +136,27 @@ class Designer(object):
 
     def grid_suffixes(self):
         return {g[3:] for g in self.main if g.startswith('grd')}
+
+    def view_has_count(self, v):
+        """True when view `v` has a Count summary item on any of its columns."""
+        return any(
+            'SummaryItemType.Count' in self.summ.get(c, '') or re.search(r'\bCount\s*,', self.summ.get(c, ''))
+            for c, _ in self.cols.get(v, [])
+        )
+
+    def role_has_count(self, g, single_grid=False):
+        """True when this Designer has a same-role grid for `g` whose view has a Count summary."""
+        sfx = g[3:] if g.startswith('grd') else g
+        role = sfx.lower()
+        for og, ov in self.main.items():
+            osfx = og[3:] if og.startswith('grd') else og
+            if osfx.lower() == role:
+                if self.view_has_count(ov):
+                    return True
+            elif single_grid and len(self.main) == 1 and TABLE.match(sfx) and TABLE.match(osfx):
+                if self.view_has_count(ov):
+                    return True
+        return False
 
 
 def find_project(path):
@@ -203,7 +225,7 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
             if v is not None and not v.endswith('.' + ok):
                 bad.append(ln)
                 notes.append('%s.%s=%s' % (n, key.split('.')[-1], v.split('.')[-1]))
-    item('라벨 오른쪽 정렬·세로 가운데·AutoSizeMode None', bad, ', '.join(notes[:6]))
+    item('Label alignment (Far/Center) and AutoSizeMode=None', bad, ', '.join(notes[:6]))
 
     bad, notes, tall = [], [], []
     for n in new:
@@ -211,12 +233,12 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
         if t not in SINGLE and t != LABEL:
             continue
         s = d.size(n, defaults)
-        # 기존 컨트롤의 높이가 원본과 같으면 판정하지 않는다(폭만 바꿨는데 Size 줄 전체가 걸리던 오탐, QR 입력 칸 66·72)
+        # Do not flag existing controls whose height did not change from original (e.g. width-only edit, tall QR input)
         was = o.size(n, defaults) if o is not None and n in o.types else None
         if s and s[1] != 25 and not (was and was[1] == s[1]):
             (tall if t == LABEL and s[1] > 25 else bad).append(d.prop(n, 'Size')[1] or d.line(n))
-            notes.append('%s 높이 %d' % (n, s[1]))
-        for key, free in (('MaximumSize', 65535), ('MinimumSize', 0)):  # free = 생성자 기본(제한 없음)
+            notes.append('%s height %d' % (n, s[1]))
+        for key, free in (('MaximumSize', 65535), ('MinimumSize', 0)):  # free = constructor default (unbounded)
             v, ln = d.prop(n, key)
             ov = size_of(o.prop(n, key)[0]) if o is not None and n in o.types else None
             if size_of(v) and ov and ov[1] == size_of(v)[1]:
@@ -224,10 +246,11 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
             if size_of(v) and size_of(v)[1] not in (25, free):
                 bad.append(ln)
                 notes.append('%s.%s' % (n, key))
-    # 확인 항목: 사용자가 높이를 요청하는 경우가 있다(QR 입력 칸 72). 훅이 막지 않고 답변에서 요청과 맞는지 밝힌다
-    item('라벨·한 줄 입력 높이 25(Maximum/MinimumSize 높이 25)', bad, ', '.join(notes[:6]) + (' / 요청한 높이면 그대로 둔다' if bad else ''), st=CHECK)
+    # CHECK item: user may request a taller height; hook does not block, verify against user request in report
+    item('Label/single-line input height 25 (Maximum/MinimumSize height 25)', bad,
+         ', '.join(notes[:6]) + (' / keep if requested' if bad else ''), st=CHECK)
     if tall:
-        r.append((CHECK, '두 줄 높이 라벨', tall, '여러 줄 영역을 덮는 라벨인지 확인'))
+        r.append((CHECK, 'Multi-line label height', tall, 'Verify whether this label intentionally spans multiple rows'))
 
     accepted = {t: {w} | EXTRA_W.get(t, set()) for t, (w, h) in defaults.items()}
     for other in sibs + ([o] if o else []):
@@ -242,20 +265,20 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
             odd.append((n, t, s[0], d.prop(n, 'Size')[1]))
     groups = {}
     for n, t, w, ln in odd:
-        if w < defaults[t][0] - 3:  # 1~3px 차이는 DPI 반올림
+        if w < defaults[t][0] - 3:  # 1-3px difference is DPI rounding
             groups.setdefault(w, []).append((n, t, ln))
     shrunk = []
-    for w, g in groups.items():  # 라벨과 입력 칸을 같은 폭으로 줄인 묶음(2026-11-20 교정)
+    for w, g in groups.items():  # Batch shrinking labels and inputs to one width
         kinds = {t for _, t, _ in g}
         if len(g) >= 3 and LABEL in kinds and kinds & SINGLE:
             shrunk += g
-    item('여러 컨트롤을 한 폭으로 줄이지 않음(기본 크기 유지)', [ln for _, _, ln in shrunk],
+    item('Do not shrink multiple controls to one width (keep default sizes)', [ln for _, _, ln in shrunk],
          ', '.join('%s %d<%d' % (n, size_of(d.prop(n, 'Size')[0])[0], defaults[t][0]) for n, t, _ in shrunk[:8]))
     rest = [x for x in odd if x[0] not in {n for n, _, _ in shrunk}]
     if rest:
-        r.append((CHECK, '기본 크기와 다른 새 컨트롤', [x[3] for x in rest],
-                  ', '.join('%s %d(기본 %d)' % (n, w, defaults[t][0]) for n, t, w, _ in rest[:8])
-                  + '. 지정 화면의 같은 역할 크기가 근거면 --sibling으로 넘긴다'))
+        r.append((CHECK, 'New control size differs from default', [x[3] for x in rest],
+                  ', '.join('%s %d(default %d)' % (n, w, defaults[t][0]) for n, t, w, _ in rest[:8])
+                  + '. Pass --sibling if matched from a same-role sibling screen'))
 
     bad, notes = [], []
     kids = {}
@@ -272,7 +295,7 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
                         and a[2] < b[2] + b[4] and b[2] < a[2] + a[4]:
                     bad.append(d.prop(b[0], 'Location')[1])
                     notes.append('%s↔%s' % (a[0], b[0]))
-    item('같은 부모 안 컨트롤 겹침 없음', bad, ', '.join(notes[:6]))
+    item('No overlapping controls in the same parent', bad, ', '.join(notes[:6]))
 
     bad, notes, dflt = [], [], []
     for n in added:
@@ -283,7 +306,7 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
         p = PREFIX.get(t)
         if not p:
             continue
-        if p.startswith('rps'):  # rpsSpinQTY, rpsSpinDetailQTY, 공용 rpsSpin
+        if p.startswith('rps'):  # rpsSpinQTY, rpsSpinDetailQTY, shared rpsSpin
             ok = re.match(r'rps\w*?%s([A-Z0-9_]|$)' % p[3:], n, re.I) is not None
         else:
             ok = any(n.lower().startswith(q.lower()) and len(n) > len(q) and (n[len(q)].isupper() or n[len(q)].isdigit())
@@ -291,10 +314,11 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
         if not ok:
             bad.append(d.line(n))
             notes.append('%s(%s→%s…)' % (n, t, p.split('|')[0]))
-    item('이름 접두어(controls.md#names)', bad, ', '.join(notes[:6]))
-    item('디자이너 기본 이름(label17, gridColumn3 …) 없음', dflt)
+    item('Control name prefix (controls.md#names)', bad, ', '.join(notes[:6]))
+    item('No Designer default names (label17, gridColumn3 ...)', dflt)
 
-    for table, st, name in ((REQUIRED, FAIL, '필수 속성 줄(controls.md#designer-blocks)'), (USUAL, CHECK, '블록의 보통 속성 빠짐')):
+    for table, st, name in ((REQUIRED, FAIL, 'Required property lines (controls.md#designer-blocks)'),
+                            (USUAL, CHECK, 'Missing usual block property')):
         bad, notes = [], []
         for n in added:
             miss = [k for k in table.get(d.typ(n), ()) if not re.search(r'this\.%s\.%s\b' % (n, re.escape(k)), raw)]
@@ -311,19 +335,19 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
         if sfx is None:
             continue
         if g in added and not (TABLE.match(sfx) or sfx in roles):
-            # 그리드 하나인 화면의 목록이면 실패, 여러 그리드면 확인(화면 고유 역할 이름이 있다)
+            # Single-grid screen fails; multi-grid screen is CHECK (may have screen-specific role name)
             (bad if len(d.main) == 1 else odd_role).append(d.line(g))
-            notes.append('%s: 목록은 grdList, 상세는 grdDetail, 테이블 기준 화면은 grd<테이블>' % g)
+            notes.append('%s: use grdList for list, grdDetail for detail, grd<TABLE> for table-based screens' % g)
         if v != 'gvw' + sfx and (g in added or v in added):
             bad.append(d.line(v))
             notes.append('%s↔%s' % (g, v))
         for c, ln in d.cols.get(v, []):
             if c in added and not DEFAULT_NAME.match(c) and not c.lower().startswith(('col%s_' % sfx).lower()):
                 bad.append(ln)
-                notes.append('%s(col%s_필드)' % (c, sfx))
-    item('그리드 이름 grd<X>/gvw<X>/col<X>_<FIELD>', bad, ', '.join(notes[:6]))
+                notes.append('%s(col%s_<FIELD>)' % (c, sfx))
+    item('Grid naming grd<X>/gvw<X>/col<X>_<FIELD>', bad, ', '.join(notes[:6]))
     if odd_role:
-        r.append((CHECK, '사용자 화면에 없는 그리드 역할 이름', odd_role, '비교 화면에서 같은 역할의 이름을 찾는다'))
+        r.append((CHECK, 'Unrecognized grid role name', odd_role, 'Verify against same-role sibling screen'))
 
     bad, notes = [], []
     need = {'AppearanceCell.Options.UseFont': 'true', 'AppearanceHeader.Options.UseFont': 'true',
@@ -338,16 +362,17 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
         fonts = [ln for k, (v, ln) in d.props.get(n, {}).items() if re.match(r'Appearance(Cell|Header)\.Font$', k)]
         if miss or fonts:
             bad += fonts or [d.line(n)]
-            notes.append('%s %s' % (n, '·'.join(miss) + (' Font 지정' if fonts else '')))
-    item('열 Appearance(UseFont, 머리글 가운데, Font 없음)', bad, ', '.join(notes[:5]))
+            notes.append('%s %s' % (n, '/'.join(miss) + (' explicit Font' if fonts else '')))
+    item('Column Appearance (UseFont, centered header, no column Font)', bad, ', '.join(notes[:5]))
 
-    # 사용자 화면: QTY/AMT/UNP/WGT 열 879/885가 rpsSpin, UNIT/ACNT/STS 열 161/175가 rpscbo(DIV/EMP/MAN은 70~77%)
-    summ = {c: s for c, s in re.findall(r'this\.(\w+)\.Summary\.AddRange\((.*?)\}\);', raw, re.S)}
+    # User screens: QTY/AMT/UNP/WGT 879/885 use rpsSpin, UNIT/ACNT/STS 161/175 use rpscbo (DIV/EMP/MAN 70-77%)
+    summ = d.summ
     reg = set(re.findall(r'this\.(\w+)', ' '.join(re.findall(r'RepositoryItems\.AddRange\((.*?)\}\);', raw, re.S))))
     att = {v[0].replace('this.', '') for p in d.props.values() for k, v in p.items() if k == 'ColumnEdit'}
     edit_bad, edit_chk, foot_bad, sum_chk, cnt_chk, cnt_bad = [], [], [], [], [], []
-    o_summ = {c: s for c, s in re.findall(r'this\.(\w+)\.Summary\.AddRange\((.*?)\}\);', orig, re.S)} if o else {}
-    cnt_ref = any(x.has_count for x in sibs + ([o] if o else []))  # 건수는 사용자 뷰의 61%: 비교 화면에 있으면 실패
+    o_summ = o.summ if o else {}
+    refs = sibs + ([o] if o else [])
+    single_grid = len(d.main) == 1
     for g, v in d.main.items():
         cols = [c for c, _ in d.cols.get(v, []) if c in added and d.prop(c, 'Visible')[0] == 'true']
         for c in cols:
@@ -363,39 +388,41 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
         if v in added:
             if has_sum and d.prop(v, 'OptionsView.ShowFooter')[0] != 'true':
                 foot_bad.append((d.line(v), v + ' ShowFooter'))
-            # 건수는 보통 넣지만 통계·집계 그리드(행이 합계)에는 넣지 않는다: 참조에 있으면 실패, 아니면 확인
-            if not any('Count' in summ.get(c, '') for c, _ in d.cols.get(v, [])):
+            # Add Count only when a same-role sibling/original grid has one; omit for aggregate/stats grids or when none has it
+            cnt_ref = any(x.role_has_count(g, single_grid=single_grid) for x in refs)
+            if not d.view_has_count(v):
                 (foot_bad if cnt_ref else cnt_chk).append(
-                    (d.line(v), v + (' 건수(Count) 합계 없음(참조 화면에 있음)' if cnt_ref else '')))
-        # 이번에 추가된 건수: 편집 안 되는 가장 앞 열(VisibleIndex)에, 표시는 '건'
+                    (d.line(v), v + (' missing Count summary (present in same-role sibling/original)' if cnt_ref else '')))
+        # Newly added Count summary: must sit on first non-editable visible column and end with '건'
         for c, _ in d.cols.get(v, []):
             s = summ.get(c, '')
-            if 'Count' not in s or (o is not None and 'Count' in o_summ.get(c, '')):
+            if ('SummaryItemType.Count' not in s and not re.search(r'\bCount\s*,', s)) or (
+                    o is not None and ('SummaryItemType.Count' in o_summ.get(c, '') or re.search(r'\bCount\s*,', o_summ.get(c, '')))):
                 continue
             target = first_locked(d, v)
             m = re.search(r'Count\s*,\s*"[^"]*"\s*,\s*"([^"]*)"', s)
             if target and c != target:
-                cnt_bad.append((d.line(c), '%s→%s(편집 안 되는 첫 열)' % (c, target)))
+                cnt_bad.append((d.line(c), '%s→%s (first non-editable column)' % (c, target)))
             if not m or '건' not in m.group(1):
-                cnt_bad.append((d.line(c), '%s 표시 "%s"(…건)' % (c, m.group(1) if m else '')))
+                cnt_bad.append((d.line(c), '%s format "%s" (must include "건")' % (c, m.group(1) if m else '')))
     for rp in added:
         if d.typ(rp).startswith(('RepositoryItem',) + ((CTRL_PREFIX + 'rps',) if CTRL_PREFIX else ())) and (rp not in reg or rp not in att):
-            edit_bad.append((d.line(rp), '%s %s' % (rp, '등록 안 됨' if rp not in reg else 'ColumnEdit 연결 없음')))
-    item('숫자 열 rpsSpin·코드 열 rpscbo, Repository 등록·연결', [x[0] for x in edit_bad],
+            edit_bad.append((d.line(rp), '%s %s' % (rp, 'not in RepositoryItems' if rp not in reg else 'no ColumnEdit link')))
+    item('Numeric rpsSpin / code rpscbo, Repository registration & ColumnEdit link', [x[0] for x in edit_bad],
          ', '.join(x[1] for x in edit_bad[:6]))
     if edit_chk:
-        r.append((CHECK, '코드 열(DIV/EMP/MAN)에 rpscbo 없음', [x[0] for x in edit_chk], ', '.join(x[1] for x in edit_chk[:6])))
-    item('그리드 푸터(합계 있는 뷰 ShowFooter, 참조 화면의 건수)', [x[0] for x in foot_bad], ', '.join(x[1] for x in foot_bad[:4]))
-    item('그리드 건수 위치·표시(편집 안 되는 첫 열, …건)', [x[0] for x in cnt_bad], ', '.join(x[1] for x in cnt_bad[:4]))
+        r.append((CHECK, 'Code column (DIV/EMP/MAN) without rpscbo', [x[0] for x in edit_chk], ', '.join(x[1] for x in edit_chk[:6])))
+    item('Grid footer (ShowFooter when summary exists; Count when same-role sibling has it)', [x[0] for x in foot_bad], ', '.join(x[1] for x in foot_bad[:4]))
+    item('Grid Count column & format (first non-editable column, "...건")', [x[0] for x in cnt_bad], ', '.join(x[1] for x in cnt_bad[:4]))
     if cnt_chk:
-        r.append((CHECK, '그리드 건수 합계 없음', [x[0] for x in cnt_chk], ', '.join(x[1] for x in cnt_chk[:4])
-                  + ': 행이 레코드인 목록이면 편집 안 되는 첫 열에 Count "{0:#,##0}건". 통계·집계 그리드면 넣지 않음'))
+        r.append((CHECK, 'No Count summary on grid', [x[0] for x in cnt_chk], ', '.join(x[1] for x in cnt_chk[:4])
+                  + ': add Count "{0:#,##0}건" on the first non-editable column only for record grids when the same-role sibling has one; omit on aggregate/statistics grids or when the sibling has none'))
     if sum_chk:
-        r.append((CHECK, '수량·금액 열 Sum 합계 없음', [x[0] for x in sum_chk], ', '.join(x[1] for x in sum_chk[:6])
-                  + '. 사용자 화면은 QTY 69%·AMT 85%에 Sum'))
+        r.append((CHECK, 'No Sum summary on QTY/AMT column', [x[0] for x in sum_chk], ', '.join(x[1] for x in sum_chk[:6])
+                  + '. Check same-role sibling (user screens put Sum on 69% of QTY and 85% of AMT columns)'))
 
     old_ev = {e for e, _ in o.events} if o else set()
-    item('InitializeComponent 안 새 이벤트 구독 없음(생성자에서 구독)', [ln for e, ln in d.events if e not in old_ev],
+    item('No new event subscriptions in InitializeComponent (wire in constructor)', [ln for e, ln in d.events if e not in old_ev],
          ', '.join(e for e, _ in d.events if e not in old_ev)[:200])
 
     if o:
@@ -406,28 +433,28 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
             diff = [k for k in sorted(set(a) | set(b)) if a.get(k, (None,))[0] != b.get(k, (None,))[0]
                     and k not in ('TabIndex',)]
             if diff:
-                r.append((CHECK, '기존 컨트롤 속성 변경: ' + n, [b[k][1] for k in diff if k in b],
+                r.append((CHECK, 'Existing control property changed: ' + n, [b[k][1] for k in diff if k in b],
                           ', '.join(('-' if k not in b else '+' if k not in a else '~') + k for k in diff[:8])
-                          + '. 요청한 변경인지 확인'))
+                          + '. Verify this change was requested'))
         gone = [n for n in o.types if n not in d.types]
         if gone:
-            r.append((CHECK, '삭제된 컨트롤', [], ', '.join(gone[:10])))
+            r.append((CHECK, 'Removed controls', [], ', '.join(gone[:10])))
     return r
 
 
 CS_RULES = [
-    (FAIL, 'PostEditor/CloseEditor/UpdateCurrentRow 추가 없음', r'\.(PostEditor|CloseEditor|UpdateCurrentRow)\(\)'),
-    (FAIL, '툴바 권한 P_* 대입 없음(권한은 프로그램 등록 테이블)',
+    (FAIL, 'No added PostEditor/CloseEditor/UpdateCurrentRow', r'\.(PostEditor|CloseEditor|UpdateCurrentRow)\(\)'),
+    (FAIL, 'No toolbar permission P_* assignment (permissions come from program registry)',
      r'\bP_(Add|Edit|Save|Delete|Copy|Print|Clear|Excel)\s*=(?!=)'),
-    (FAIL, 'ColumnFilterInfo/FilterInfo 필터 없음', r'ColumnFilterInfo|\.FilterInfo\s*=(?!=)'),
-    (FAIL, '포커스 강제(FocusedRowHandle = GetRowHandle/숫자) 없음',
+    (FAIL, 'No ColumnFilterInfo/FilterInfo filter', r'ColumnFilterInfo|\.FilterInfo\s*=(?!=)'),
+    (FAIL, 'No forced focus (FocusedRowHandle = GetRowHandle/number)',
      r'\.FocusedRowHandle\s*=(?!=)\s*(\w+\.GetRowHandle\(|-?\d+\s*;)'),
-    (FAIL, '열 MinWidth 코드 대입 없음', r'\.MinWidth\s*=(?!=)'),
-    (FAIL, '그룹 제목(grp….Text) 코드 대입 없음', r'\bgrp\w*\.Text\s*=(?!=)'),
-    (FAIL, 'MessageBox.Show 없음(Msg 계열)', r'\bMessageBox\.Show\('),
-    (FAIL, '람다·delegate 이벤트 구독 없음', r'\+=\s*(\([^)]*\)|\w+)\s*=>|\+=\s*delegate\b'),
-    (CHECK, 'FocusedRowHandle/FocusedColumn 대입 추가', r'\.Focused(RowHandle|Column)\s*=(?!=)'),
-    (CHECK, 'BestFitColumns 호출 추가', r'\.BestFitColumns\('),
+    (FAIL, 'No column MinWidth assignment in code', r'\.MinWidth\s*=(?!=)'),
+    (FAIL, 'No group title (grp*.Text) assignment in code', r'\bgrp\w*\.Text\s*=(?!=)'),
+    (FAIL, 'No MessageBox.Show (use Msg helpers)', r'\bMessageBox\.Show\('),
+    (FAIL, 'No lambda/delegate event subscriptions', r'\+=\s*(\([^)]*\)|\w+)\s*=>|\+=\s*delegate\b'),
+    (CHECK, 'Added FocusedRowHandle/FocusedColumn assignment', r'\.Focused(RowHandle|Column)\s*=(?!=)'),
+    (CHECK, 'Added BestFitColumns call', r'\.BestFitColumns\('),
 ]
 
 
@@ -439,7 +466,7 @@ def no_brace(lines):
         if m and m.group(2).count('(') == m.group(2).count(')'):
             tail = m.group(3)
             nxt = next((x.strip() for x in lines[i + 1:] if x.strip()), '')
-            # 같은 줄의 한 문장(`if (...) return;`)은 사용자 방식(기준 프로젝트 화면 29/30). 다음 줄 본문만 중괄호 필수
+            # Same-line one-liner (`if (...) return;`) is allowed; next-line body requires braces
             if not tail and not nxt.startswith('{'):
                 out.append(i)
         elif s == 'else' and not next((x.strip() for x in lines[i + 1:] if x.strip()), '').startswith(('{', 'if')):
@@ -457,13 +484,15 @@ def check_cs(raw, orig):
             hit = [i + 1 for i in no_brace(lines) if i in set(added)]
         else:
             hit = [i + 1 for i in added if re.search(pat, lines[i])]
+        if not hit and st == CHECK:
+            continue
         r.append((st if hit else PASS, name, hit, ''))
-    return [x for x in r if not (x[0] == PASS and x[1].endswith('추가'))]
+    return r
 
 
 def fmt_lines(ls, limit=12):
     s = ', '.join(str(x) for x in ls[:limit])
-    return ('줄 ' + s + (' 외 %d줄' % (len(ls) - limit) if len(ls) > limit else '')) if ls else ''
+    return ('lines ' + s + (' (+%d more)' % (len(ls) - limit) if len(ls) > limit else '')) if ls else ''
 
 
 def report(results):
@@ -488,12 +517,12 @@ def run(path, original=None, project=None, siblings=(), orig_text=None):
     defaults = dict(DEFAULTS)
     defaults.update(found)
     sibs = [Designer(read_text(s)) for s in siblings]
-    return check_designer(raw, orig, sibs, defaults, suffixes), 'designer(기본 크기: %s)' % (
-        '소스' if found else '내장 표')
+    return check_designer(raw, orig, sibs, defaults, suffixes), 'designer(defaults: %s)' % (
+        'source' if found else 'builtin')
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='ACE csharp 기계 점검')
+    ap = argparse.ArgumentParser(description='ACE csharp static checker')
     ap.add_argument('file')
     ap.add_argument('--original')
     ap.add_argument('--project')
@@ -507,7 +536,7 @@ def main(argv=None):
         print('ACE-CHECK: ERROR %s' % e)
         return 2
     lines, ok = report(results)
-    print('대상: %s (%s%s)' % (a.file, mode, ', 원본 대조' if a.original else ''))
+    print('Target: %s (%s%s)' % (a.file, mode, ', vs original' if a.original else ''))
     print('\n'.join(lines))
     return 0 if ok else 1
 

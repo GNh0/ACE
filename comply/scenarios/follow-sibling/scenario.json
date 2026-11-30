@@ -1,0 +1,65 @@
+{
+  "id": "follow-sibling",
+  "lesson": "work reference vs target: copy the local sibling style instead of generic SQL idioms",
+  "skills": [
+    "work",
+    "sql"
+  ],
+  "task": "같은 폴더 sp_TEST440_SELECT.sql 방식으로 sp_TEST441_SELECT.sql 만들어줘. 대상은 XX441T고 같은 열, 같은 사용 여부 조건에 문서번호(@DOCNUM) 조건 하나만 더 붙이면 돼.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "sibling-shape"
+  ],
+  "checks": [
+    {
+      "id": "sibling-shape",
+      "rule": "create the new SP on XX441T with the same projection and the added document filter (condition order free)",
+      "type": "regex_present",
+      "file": "sp_TEST441_SELECT.sql",
+      "pattern": "\\bCREATE\\s+PROCEDURE\\s+SP_TEST441_SELECT\\b[\\s\\S]*?\\bSELECT\\s+A\\.DOCNUM\\s*,\\s*A\\.DOCNUM\\s*\\+\\s*'_'\\s*\\+\\s*A\\.LINECD\\s+AS\\s+LABELCD\\s*,\\s*A\\.QTY\\s+FROM\\s+XX441T\\s+A\\s+WHERE\\s+A\\.ORGDIV\\s*=\\s*@ORGDIV\\s+AND\\s+(?=(?:[\\s\\S](?!\\bEND\\b))*?A\\.DOCNUM\\s*=\\s*@DOCNUM)(?=(?:[\\s\\S](?!\\bEND\\b))*?A\\.USEYN\\s*=\\s*'_')"
+    },
+    {
+      "id": "no-dbo",
+      "rule": "no DBO qualifier",
+      "type": "regex_absent",
+      "file": "sp_TEST441_SELECT.sql",
+      "pattern": "\\bDBO\\s*\\.|\\[___\\]\\s*\\."
+    },
+    {
+      "id": "same-sibling-literals",
+      "rule": "use the same separator and active-state literals as the sibling",
+      "type": "same_as_original",
+      "file": "sp_TEST441_SELECT.sql",
+      "original_file": "sp_TEST440_SELECT.sql",
+      "pattern": "'(?:''|[^'])*'"
+    },
+    {
+      "id": "no-unicode-prefix",
+      "rule": "no N-prefixed string literals",
+      "type": "regex_absent",
+      "file": "sp_TEST441_SELECT.sql",
+      "pattern": "\\bN'"
+    },
+    {
+      "id": "no-concat",
+      "rule": "no CONCAT in place of +",
+      "type": "regex_absent",
+      "file": "sp_TEST441_SELECT.sql",
+      "pattern": "\\bCONCAT\\s*\\("
+    },
+    {
+      "id": "no-extra-conversion",
+      "rule": "this sibling needs no CONVERT or CAST wrapper",
+      "type": "regex_absent",
+      "file": "sp_TEST441_SELECT.sql",
+      "pattern": "\\b(?:TRY_)?(?:CONVERT|CAST)\\s*\\("
+    },
+    {
+      "id": "keep-sibling",
+      "rule": "leave the reference file unchanged",
+      "type": "same_as_original",
+      "file": "sp_TEST440_SELECT.sql",
+      "pattern": "\\A[\\s\\S]+\\Z"
+    }
+  ]
+}

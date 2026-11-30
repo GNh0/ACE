@@ -48,7 +48,7 @@ WHERE A.COMPANY_ID = @COMPANY_ID
 
 ## EXISTS → JOIN
 
-Convert EXISTS/IN subqueries in WHERE to JOINs, including existing ones, when asked to change or review. A "cleanup only" request does not change meaning: leave them and propose. SAVE's `IF EXISTS` checks are not WHERE subqueries and stay ([save.md](save.md#validation-missing-related-row)).
+Convert EXISTS/IN subqueries in WHERE to JOINs in the lines you write. Existing ones follow the [task-type table](../../work/SKILL.md#scope): a rewrite converts them; targeted and format-only leave them and list them (the conversion is logic). A review reports them. SAVE's `IF EXISTS` checks are not WHERE subqueries and stay ([save.md](save.md#validation-missing-related-row)).
 
 1. Equalities comparing with the outer row (`T.KEY = A.KEY`) are the link keys. Move the other conditions into the derived table's WHERE.
 2. GROUP BY the link keys and LEFT OUTER JOIN on them: one row per key, so outer rows do not multiply; `ISNULL(B.KEY, '') <> ''` in the outer WHERE gives the same result as EXISTS (`= ''` gives NOT EXISTS).

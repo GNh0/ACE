@@ -4,7 +4,7 @@
 
 One hook gives the host one decision for both checks (deny if either check denies). Output: {"decision": "deny",
 "reason": ...} or {"decision": "ask"} (the host's normal permission flow; {} would deny, "allow" would skip
-approval). ACE_HOOK=off and any error of its own give "ask".
+approval). Guard parsing errors deny; ACE_HOOK=off gives "ask".
 """
 import json
 import os
@@ -15,21 +15,25 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import ace_antigravity  # noqa: E402
+import ace_db_guard  # noqa: E402
 
 
 def main():
     reason = None
-    try:
-        event = json.loads(sys.stdin.buffer.read().decode('utf-8-sig', 'replace') or '{}')
-        if isinstance(event, dict) and os.environ.get('ACE_HOOK', '').strip().lower() != 'off':
-            import ace_db_guard
+    if os.environ.get('ACE_HOOK', '').strip().lower() != 'off':
+        try:
+            event = json.loads(sys.stdin.buffer.read().decode('utf-8-sig'))
+            reason = ace_db_guard.decide(ace_antigravity.ag_guard_event(event))
+        except Exception:
+            reason = ace_db_guard.BAD_EVENT
+        if not reason:
             import ace_apply_gate
-            name, text, last, _ = ace_antigravity.ag_pre(event)
-            reason = ace_db_guard.decide({'tool_name': name, 'tool_input': text, '_last_user': last})
-            if not reason:
+            try:
                 reason = ace_apply_gate.decide_antigravity(event)
-    except Exception:
-        reason = None
+                if not reason:
+                    ace_antigravity.remember_whole_write(event)
+            except (OSError, ValueError):
+                pass
     sys.stdout.write(ace_antigravity.ag_answer(reason))
 
 

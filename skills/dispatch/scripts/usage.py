@@ -1,12 +1,11 @@
 """Remaining subscription usage of Claude Code, Codex and Antigravity. Read-only, standard library only.
 
-  python -B usage.py [--json] [--host claude,codex,agy]   (dispatch.py usage reads claude,codex by default:
-                                                          Antigravity takes no dispatch pieces since 2026-11-30)
+  python -B usage.py [--json] [--host claude,codex,agy]   (local reads only; no model turn)
 
 - Claude Code: `claude -p "/usage"` (a local slash command: no model turn, no tokens) → 5-hour and weekly percent.
 - Codex: the last `rate_limits` event in the newest ~/.codex/sessions/<y>/<m>/<d>/*.jsonl that has one, plus
   model / model_reasoning_effort from ~/.codex/config.toml (read only, never written).
-- Antigravity: `agy -p "/usage" --output-format json` (also a local command) → remaining fraction per model group.
+- Antigravity: `agy -p "/usage" --output-format json` (local slash command: no model turn) → remaining fraction per model group.
 
 Never opens auth.json, credential stores or tokens. A host that cannot be read reports status "unknown" with
 the reason. Every figure is normalised to `used_percent` (0-100) per window so hosts can be compared.

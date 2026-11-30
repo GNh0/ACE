@@ -7,7 +7,7 @@ A plugin for Claude Code, Codex and Google Antigravity that makes SQL Server pro
 Rules are split by level so that a task loads only the layers that apply and every rule has one obvious home:
 
 ```
-work      language-independent work method (instruction/change lists, scope, backups, reporting, cleanup, Compound)
+work      language-independent work method (work contract, task types, evidence per claim, per-instruction report, Compound)
   │
 sql       SQL Server language layer          csharp    C# + WinForms/DevExpress platform layer      pb   PowerBuilder analysis/migration
   │                                             │
@@ -22,7 +22,7 @@ A lower layer only adds; it links to the rule above instead of repeating it. Rul
 
 | Skill | For |
 | --- | --- |
-| `work` | Every development task: request breakdown, feature-level requests (new screen + SP + related objects), reference vs target, scope, `_BAK` backups, completion claims, work files, Compound procedure |
+| `work` | Every development task: the work contract before the first edit (instructions in the user's words, task type, what must not change, sibling file), intent ("~문 줘" = text only, short protests = fix the last result), one iron law with its excuse table, evidence per claim, the per-instruction finish report, feature-level requests, reference vs target, `_BAK` backups, work files, Compound procedure |
 | `sql` | Writing, cleaning up and reviewing queries, SELECT SPs and SAVE SPs |
 | `csharp` | WinForms/DevExpress screens, Designer, grids, reports, the generic screen ↔ SP contract table |
 | `pb` | PBL export, DataWindow analysis, migration to C#/SQL |
@@ -56,10 +56,10 @@ There are no subagents: the main agent reads the skills, does the work and the s
 
 | File | Does | Does not |
 | --- | --- | --- |
-| `skills/sql/scripts/check_sql.py` | Checks the layout and prohibition rules that can be judged reliably (transactions, lock hints, 120 chars, INSERT grid, uppercase, one SELECT column per line, `DBO.` on tables, CTE/`#temp` …; `CONCAT(`/`N'…'` as `[확인]`) and prints failing line numbers and `ACE-CHECK: PASS/FAIL n/m`. framework-specific items (`SY100T`, numbering loop, `--caller trn/SaveNoTrn`) are marked `# framework` | Business comments, unrequested validation, EDIT handling — judgement calls stay in SKILL.md |
+| `skills/sql/scripts/check_sql.py` | Checks the layout and prohibition rules that can be judged reliably (transactions, lock hints, 120 chars, INSERT grid, uppercase, one SELECT column per line, `DBO.` on tables and write targets, `CONCAT(`, `N'…'`, CTE/`#temp`, table variables in a SELECT SP, INNER JOINs to the profile's master tables …; with `--original`, lines already in the original show as `[확인]`) and prints failing line numbers and `ACE-CHECK: PASS/FAIL n/m`. A PASS proves layout only, never that the request was done. framework-specific items (`SY100T`, numbering loop, `--caller trn/SaveNoTrn`) are marked `# framework` | Business comments, unrequested validation, EDIT handling — judgement calls stay in SKILL.md |
 | `skills/sql/scripts/make_rollback_test.py` | Drafts a rollback test batch from the SP definition (arguments, XML path, `WITH` columns, WORKTYPE, target tables) | Never runs it; source data and keys stay `-- TODO:` |
 | `skills/csharp/scripts/check_designer.py` | `*.Designer.cs`: label alignment, default sizes and "shrunk to one width", overlap, height 25, prefixes and default names, `grd/gvw/col` naming, required block lines, column appearance, `rpsSpin`/`rpscbo` on numeric/code columns, footer count (missing: `[실패]` when the reference grid has one, else `[확인]`, ignored for statistics/aggregate grids; an added count must sit on the first non-editable column and end in `건`), `+=` in `InitializeComponent`; with `--original`, changed properties of existing controls as `[확인]`. Other `.cs`: added `CloseEditor`/`UpdateCurrentRow`, `P_*` flags, `FilterInfo`, forced focus, `MinWidth`, `grp….Text`, `MessageBox`, lambda subscriptions. Profile values (control prefix, default sizes, block lines, grid role names) come from `skills/erp/data/designer.json`; the project's own control sources (files starting with the profile prefix) win for sizes; a Designer without those control types skips these items | Choices that need the screen (a grid's role, whether a size comes from the named reference) are reported as `[확인]` |
-| `hooks/ace_stop_check.py` + host adapters `hooks/ace_hosts.py` (Claude Code, Codex), `hooks/ace_antigravity.py` (Stop, SubagentStop) | When `sql` (or `erp`) was used in the session: blocks once if this turn wrote or applied an SP with neither execution evidence (rollback test, `EXCEPT` comparison) nor `실행 검증: 하지 않음 - <이유>`, or if the SP file fails `check_sql.py`. When `csharp` (or `erp`) was used: blocks once if a `.cs` written in this turn fails `check_designer.py` (against the turn's original when it can be rebuilt) | Never injects reminder text; prints nothing when fine; never blocks twice for the same stop; a hook error never blocks work |
+| `hooks/ace_stop_check.py` + host adapters `hooks/ace_hosts.py` (Claude Code, Codex), `hooks/ace_antigravity.py` (Stop, SubagentStop) | When `sql` (or `erp`) was used in the session: blocks once if this turn wrote or applied an SP with neither execution evidence (rollback test, `EXCEPT` comparison) nor `실행 검증: 하지 않음 - <이유>`, or if the SP file fails `check_sql.py`. When `csharp` (or `erp`) was used: blocks once if a `.cs` written in this turn fails `check_designer.py` (against the turn's original when it can be rebuilt). The block message never offers "out of scope": lines the agent wrote are fixed; the original's lines are fixed in a cleanup/rewrite, or listed with a one-line question in a named fix | Never injects reminder text; prints nothing when fine; never blocks twice for the same stop; a hook error never blocks work |
 
 The hook reads each host's own record:
 
@@ -111,7 +111,7 @@ Per piece the run folder holds `prompt.md`, `raw.jsonl` (trace), `final.md`, `di
 
 ## API credit (credit)
 
-Optional and inert without a key, so ACE is safe to install for anyone. `skills/credit/scripts/credit_run.py` runs a brief with `claude -p` on an Anthropic API key read from an environment variable (default `ANTHROPIC_CREDIT_KEY`, registered by the user with `register_key.ps1`; hidden input, never printed or written by ACE), and falls back to the subscription when no key is set or the API answers "credit balance is too low" (marked for 24 h). While a key is usable, `hooks/ace_hints.py` adds one line on each prompt routing real work to `credit` or `dispatch`; it is silent otherwise, inside workers, and with `ACE_CREDIT=off`.
+Optional and inert without a key, so ACE is safe to install for anyone. `skills/credit/scripts/credit_run.py` runs a brief with `claude -p` on an Anthropic API key read from an environment variable (default `ANTHROPIC_CREDIT_KEY`, registered by the user with `register_key.ps1`; hidden input, never printed or written by ACE), and falls back to the subscription when no key is set or the API answers "credit balance is too low" (marked for 24 h). While a key is usable, `hooks/ace_hints.py` adds two lines to a prompt that reads as file work or a multi-file analysis, routing it to `credit` or `dispatch`; the `처리: 크레딧 $<cost>` line is written only when the credit was actually used. It is silent otherwise, inside workers, and with `ACE_CREDIT=off`.
 
 `dispatch` uses the same credit per piece (`"billing": "auto|credit|sub"`): Claude pieces on the Anthropic key; Codex pieces on an OpenAI API key passed only as that run's `CODEX_API_KEY` (source: a DPAPI vault named in the local config; API first, but a subscription whose weekly window resets within 48 h with more than 40 % left is used first); Antigravity always on its subscription. All personal settings live outside the repository in `~/.claude/ace/credit.json` (`anthropic_key_var`, `openai_vault`, `models`, `notes`); state and ledgers in `~/.claude/ace/credit/` and `~/.claude/ace/dispatch/`. Every run file is scrubbed of key-shaped strings, and worker environments never inherit API keys.
 
@@ -123,9 +123,9 @@ Each client normally starts one `npx mssql-mcp` per DB connection per session, s
 
 | Hook | Event | Does |
 | --- | --- | --- |
-| `hooks/ace_db_guard.py` | PreToolUse (MSSQL tools, shell) | Refuses data/object changes on DBs listed in `~/.claude/ace/config.json` (`{"protected_db": ["<MCP server name>"]}`); passes when the user's latest message names that DB (or 운영/live) with a change verb. @table/#temp writes are fine |
+| `hooks/ace_db_guard.py` | PreToolUse (MSSQL tools, shell) | Refuses data/object changes on DBs listed in `~/.claude/ace/config.json` (`{"protected_db": ["<MCP server name>"]}`); passes only when the user's latest message names that DB (or 운영/live) with an explicit run word (실행해, 반영해, 적용해, 돌려, 커밋해); "UPDATE문 줘/짜줘/보여줘" and "실행하지 말고" never pass. @table/#temp writes are fine |
 | `hooks/ace_apply_gate.py` | PreToolUse | Stops the first CREATE/ALTER of a real SP in a turn unless its DB hash was read first or the batch has a hash guard; a second attempt passes |
-| `hooks/ace_hints.py` | UserPromptSubmit, PostToolUse | A correction-like message → reminder to record the lesson; an MSSQL "No active database connection" → connect first |
+| `hooks/ace_hints.py` | UserPromptSubmit, PostToolUse | A correction (abuse, "뭐하냐", "~라니깐", "~했잖아", a bare "??"/";;"; a plain "왜 ~?" question is not one) → say what the last result got wrong, fix it, fix the same kind across the task's files, then record the lesson; an MSSQL "No active database connection" → connect first |
 | `hooks/ace_state.py` | PreCompact, SessionStart | Saves recent user requests, files written, SPs applied and last DB hashes to `~/.claude/ace/state/<folder>.md` before compaction; restores it at session start (≤ 3 days) |
 | `hooks/ace_stop_check.py` | Stop, SubagentStop | Execution evidence and checker failures, see above; .sql/.cs edited without an ACE skill, with a skill but no rule document opened before the first edit, or a framework screen without erp → block once |
 

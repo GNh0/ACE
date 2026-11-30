@@ -2,7 +2,7 @@
   "ace-db-guard": {
     "PreToolUse": [
       {
-        "matcher": "^run_command$|sql",
+        "matcher": "^(run_command|call_mcp_tool|write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content)$|sql",
         "hooks": [
           {"type": "command", "command": "python -B hooks/ace_ag_pretool.py", "timeout": 10}
         ]
@@ -25,7 +25,7 @@
   "ace-stop-check": {
     "PostToolUse": [
       {
-        "matcher": "^(view_file|read_file|write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content|run_command)$|sql",
+        "matcher": "^(view_file|read_file|write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content|run_command|call_mcp_tool)$|sql",
         "hooks": [
           {"type": "command", "command": "python -B hooks/ace_stop_check.py --host antigravity PostToolUse", "timeout": 10}
         ]

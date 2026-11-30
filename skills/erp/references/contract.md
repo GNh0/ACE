@@ -55,11 +55,11 @@ Rows 2, 5, 6, 8-11 matched and were left out here. Real answers never leave rows
 
 ## Impact before changing an SP
 
-Before changing an existing SP (its parameters, result columns, rows written or errors raised), list what depends on it, with evidence:
+Before changing an existing SP, list what depends on it, with evidence. This applies to any change of its parameters, result columns, rows written (tables, keys, values), numbering keys or `RAISERROR` conditions, even when the signature stays the same:
 
 - Screens: search the solution for the SP name (`.cs`, also `.Designer.cs` and string constants); note each call (`SaveTrn`/`SaveNoTrn`, `DbParameter` list, columns the grid binds).
 - Other SPs and functions: `SELECT OBJECT_NAME(object_id) FROM sys.sql_modules WHERE definition LIKE '%<SP name>%'` on the project DB.
 - Tables written: tables in INSERT/UPDATE/DELETE and the screens that read them (a changed key or sequence shows up there).
 
-Write the list before the change ("영향: 화면 A·B, SP C, 테이블 D") and mark what you could not verify as `미확인`. After the change, compare it with the real diff: every changed parameter, result column or raised error must appear in the list; the scenario table covers each affected caller. (Idea from ECC change-impact, MIT.)
+Write the list before the change ("영향: 화면 A·B, SP C, 테이블 D") and mark what you could not verify as `미확인`. After the change, compare it with the real diff: every changed parameter, result column, written row, numbering key or `RAISERROR` condition must appear in the list; the scenario table covers each affected caller. (Idea from ECC change-impact, MIT.)
 

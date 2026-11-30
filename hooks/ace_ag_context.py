@@ -1,19 +1,7 @@
-"""Antigravity context hints (the Claude/Codex ace_hints.py and ace_state.py SessionStart, as Antigravity events).
-
-  python -B hooks/ace_ag_context.py PreInvocation|SessionStart
-
-PreInvocation (before each model call): once per user request, when lastUserInput reads as a correction, injects the
-  lesson reminder; when a SQL tool failed with "No active database connection" (recorded by ace_stop_check's
-  PostToolUse), injects "connect first" once.
-SessionStart: when ~/.claude/ace/state/<folder key>.md exists for this workspace and is younger than 3 days (written
-  by Claude/Codex PreCompact or Antigravity Stop), injects it.
-Output: {"injectSteps": [{"systemMessage": {"systemMessage": ...}}]} or {}. ASCII JSON (the host reads UTF-8).
-Never blocks; ACE_HOOK=off turns it off.
-"""
-import datetime
-import io
+"""Antigravity adapter for the shared bootstrap and context hints."""
 import json
 import os
+import re
 import sys
 
 sys.dont_write_bytecode = True
@@ -25,54 +13,38 @@ import ace_hints  # noqa: E402
 import ace_state  # noqa: E402
 
 
-def load(conversation):
-    try:
-        with open(ace_antigravity._ag_state_path(conversation), encoding='utf-8') as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
-def save(conversation, state):
-    with open(ace_antigravity._ag_state_path(conversation), 'w', encoding='utf-8') as f:
-        json.dump(state, f, ensure_ascii=False)
-
-
 def pre_invocation(event):
     conversation = event.get('conversationId')
     if not isinstance(conversation, str) or not conversation:
         return []
-    import hashlib
-    last = str(event.get('lastUserInput') or '')
-    token = hashlib.sha256(last.encode('utf-8')).hexdigest()
-    state = load(conversation)
+    state = ace_antigravity.current_request(event, ace_antigravity.load(event), start=True)
     msgs, changed = [], False
-    if state.get('hinted') != token:
-        state['hinted'], changed = token, True
-        hint = ace_hints.prompt_hint({'prompt': last})
+    steps, previous = event.get('initialNumSteps'), state.get('initial_steps')
+    # The host has no compact event. A smaller visible trajectory or a leading /compact is observable here.
+    compacted = isinstance(steps, int) and isinstance(previous, int) and steps < previous
+    if compacted or (not state.get('hinted') and re.match(r'^\s*/compact(?:\s|$)', state['request'])):
+        msgs.extend(session_start(event))
+    if isinstance(steps, int) and (compacted or not state.get('hinted')):
+        state['initial_steps'], changed = steps, True
+    if not state.get('hinted'):
+        state['hinted'], changed = True, True
+        hint = ace_hints.prompt_hint({'prompt': state['request'], '_previous_edit': state['previous_edit']})
         if hint:
             msgs.append(hint)
-    if state.get('need_connect'):
-        tool = str(state.pop('need_connect'))
+    if state.get('tool_hint'):
+        msgs.append(state.pop('tool_hint'))
         changed = True
-        server = tool.split('.')[0] if '.' in tool else 'mssql'
-        msgs.append('[ACE] DB 연결이 없다. `%s`의 mssql_connect_database를 먼저 부르고 같은 쿼리를 다시 실행해라.' % server)
+    if not state.get('completed') and state.get('stop_notes'):
+        msgs.extend('[ACE] ' + note for note in state.pop('stop_notes'))
+        changed = True
     if changed:
-        save(conversation, state)
+        ace_antigravity.save(event, state)
     return msgs
 
 
 def session_start(event):
     folder = ace_antigravity.work_folder(event)
-    if not folder:
-        return []
-    path = os.path.join(ace_state.STATE_DIR, ace_state.key_of(folder) + '.md')
-    if not os.path.isfile(path):
-        return []
-    if datetime.datetime.now() - datetime.datetime.fromtimestamp(os.path.getmtime(path)) > ace_state.MAX_AGE:
-        return []
-    text = io.open(path, encoding='utf-8').read()[:4000]
-    return ['[ACE] 이전 작업 상태 파일(%s). 이어서 하는 작업이면 이 내용을 기준으로 삼아라:\n%s' % (path, text)]
+    return [ace_state.bootstrap(folder) if folder else ace_hints.BOOTSTRAP]
 
 
 def main(argv):

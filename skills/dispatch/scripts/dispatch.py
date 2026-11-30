@@ -1,22 +1,23 @@
-"""Hand pieces of a development task to Claude Code and Codex through their CLIs.
+"""Hand pieces of a development task to Claude Code, Codex, and Antigravity (via Orca).
 
-Antigravity is not a worker (2026-11-30): headless `agy -p` runs were reported to burn its subscription quota
-2.5-7x faster than interactive use (cold prompt cache per process), and wrapping `agy -p` is a grey area in its
-terms. A plan piece with "host": "agy" is refused. Antigravity can still be the orchestrator (it dispatches to
-Claude and Codex), and the user keeps it for interactive chats (an Orca tab).
+Antigravity runs only through Orca ("via": "orca", an Orca chat on the user's Google-account sign-in:
+`orca agent launch --agent antigravity --surface chat`), never headless `agy -p`. A plan piece with
+"host": "agy" and "via": "cli" is refused. Both read-only and editing Antigravity pieces are allowed
+(Orca cannot enforce read-only, so the brief states it and the orchestrator checks `git status` after).
 
   python -B dispatch.py usage [--json]                      remaining usage per host (see usage.py)
   python -B dispatch.py run plan.json [--out DIR] [--dry-run] run the pieces of a plan in parallel
-  python -B dispatch.py ledger [--last N]                   past pieces: host, model, effort, tokens, result
+  python -B dispatch.py orca-launch OUT ID [--again]        launch an Antigravity Orca chat without shell re-parsing
+  python -B dispatch.py ledger [--last N]                   past pieces: host, tier, model, effort, tokens, result
   python -B dispatch.py whoami                              which host is running this (the orchestrator)
   python -B dispatch.py skills [--json]                     installed skills per host; the ones only one host has
   python -B dispatch.py review OUT ID "통과"                 record a piece's check result (rewrites the log)
-  python -B dispatch.py collect OUT ID [--final-file F]     finish an Orca piece after its worker_done (diff, result)
+  python -B dispatch.py collect OUT ID --final-file F (--session-json S | --verify-orca)  finish an Orca piece
 
 plan.json:
   {"task": "short name", "decisions": "what the user and the orchestrator decided (goes into every brief)",
    "cwd": "the orchestrator's working folder (default: this process's cwd)",
-   "pieces": [{"id": "a", "host": "codex|claude", "model": "...", "effort": "low|medium|high|xhigh",
+   "pieces": [{"id": "a", "host": "codex|claude|agy", "tier": 2, "model": "...", "effort": "low|medium|high|xhigh",
                "dir": "C:/work/folder", "files": ["src/A.cs", "sql/*.sql"], "read_only": false,
                "needs_db": false, "timeout": 1800, "prompt": "..." | "prompt_file": "piece-a.md",
                "resume": "<worker session id of an earlier run of this piece: follow-up in that session>",
@@ -39,9 +40,11 @@ is "openai_vault" in ~/.claude/ace/credit.json (or ACE_OPENAI_VAULT); without it
 API first, except when the subscription's weekly window resets within BALANCE_HOURS with more than BALANCE_LEFT % left
 (that headroom would be lost): then the subscription. insufficient_quota marks the API exhausted for 24 h
 (openai-state.json) and an "auto" piece that changed nothing re-runs on the subscription.
-Via (where a piece runs): "cli" (default) runs headless here. "orca" (Codex or subscription Claude editing pieces, only
-inside Orca) is not run: `run` writes its brief and a before-snapshot and prints the `orca orchestration worker-start`
-command; the orchestrator starts it, ends its turn, and after worker_done runs `collect` for the diff and the result.
+Via (where a piece runs): "cli" (default for claude/codex) runs headless here. "orca" (default and only allowed
+via for agy; also available for Codex or subscription Claude editing pieces inside Orca) is not run directly: `run`
+writes its brief and a before-snapshot and prints the `orca` launch command (`orca agent launch --agent antigravity
+--surface chat` for agy, `orca orchestration worker-start` for claude/codex); the orchestrator starts it and runs
+`collect` for the diff and the result.
 
 Base instructions: Codex runs with -c model_instructions_file=<ACE>/skills/dispatch/base/codex.md (replaces Codex's
 default instructions; tools and sandbox stay Codex's). Claude keeps its default system prompt plus
@@ -92,6 +95,234 @@ LEDGER = os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'dispatch', 'le
 SKIP_DIRS = {'.git', '.svn', '.vs', 'bin', 'obj', 'node_modules', '__pycache__', 'packages'}
 TEXT_LIMIT = 2 * 1024 * 1024
 HOSTS = ('claude', 'codex', 'agy')
+TIERS = (1, 2, 3, 4)
+MODELS_CFG = os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'models.json')
+DEFAULT_TIER_MODELS = {
+    'agy': {
+        '1': 'gemini-4-carbon-high',
+        '2': 'gemini-4-neon-high',
+        '3': 'gemini-4-hydrogen-medium',
+        '4': 'gemini-4-hydrogen-low',
+    },
+    'claude': {
+        '1': 'claude-opus-5-5:high',
+        '2': 'claude-opus-5-5',
+        '3': 'claude-sonnet-5-5',
+        '4': 'claude-haiku-5-5',
+    },
+    'codex': {
+        '1': 'gpt-6.2-sol:xhigh',
+        '2': 'gpt-6.2-sol:high',
+        '3': 'gpt-6.2-sol:medium',
+        '4': 'gpt-6.2-sol:low',
+    },
+}
+CLAUDE_ALIASES = {'opus', 'sonnet', 'haiku'}
+CLAUDE_ID_RE = re.compile(r'^claude-[a-z0-9._-]+$', re.I)
+_HOST_MODEL_ERR = {}
+WIN_CMDLINE_LIMIT = 32766
+CMD_BAT_LIMIT = 8191
+
+
+def _clean_claude_model_id(val):
+    """Extract a `claude-*` model id (stripping optional `[...]` suffix such as `[1m]`), else None."""
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if '[' in s:
+        s = s.split('[', 1)[0].strip()
+    return s if CLAUDE_ID_RE.match(s) else None
+
+
+def _claude_settings_models():
+    """`claude-*` model ids declared in Claude Code settings files (never reads ACE models.json)."""
+    cfg_dir = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude')
+    out = set()
+    for name in ('settings.json', 'settings.local.json', 'remote-settings.json'):
+        path = os.path.join(cfg_dir, name)
+        try:
+            with open(path, encoding='utf-8-sig') as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        m = _clean_claude_model_id(data.get('model'))
+        if m:
+            out.add(m)
+        avail = data.get('availableModels')
+        if isinstance(avail, list):
+            for item in avail:
+                m = _clean_claude_model_id(item)
+                if m:
+                    out.add(m)
+        env = data.get('env')
+        if isinstance(env, dict):
+            for k in ('ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL',
+                      'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL'):
+                m = _clean_claude_model_id(env.get(k))
+                if m:
+                    out.add(m)
+    return out
+
+
+def _claude_cli_models(timeout=30):
+    """`claude-*` model ids reported by the local Claude CLI init event (local `/usage`: no model turn, cost 0)."""
+    exe = U.find_claude()
+    if not exe:
+        return set()
+    try:
+        stdout, _, _, timed_out = U.run_tree(
+            [exe, '-p', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--mcp-config',
+             '{"mcpServers":{}}'], '/usage', timeout=timeout, cwd=U._quiet_dir(),
+            env=child_env('claude', U.claude_env()))
+        if timed_out:
+            return set()
+    except Exception:
+        return set()
+    out = set()
+    for line in (stdout or '').splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get('type') == 'system' and d.get('subtype') == 'init':
+            m = _clean_claude_model_id(d.get('model'))
+            if m:
+                out.add(m)
+            for key in ('models', 'availableModels', 'available_models'):
+                vals = d.get(key)
+                if isinstance(vals, list):
+                    for item in vals:
+                        m = _clean_claude_model_id(item if isinstance(item, str) else
+                                                   (item.get('id') if isinstance(item, dict) else None))
+                        if m:
+                            out.add(m)
+    return out
+
+
+def builtin_host_models(host):
+    """Fixed built-in model ids for a host (never includes user overrides from models.json)."""
+    out = set(CLAUDE_ALIASES) if host == 'claude' else set()
+    for v in (DEFAULT_TIER_MODELS.get(host) or {}).values():
+        m, _ = parse_model_spec(v)
+        if m:
+            out.add(m)
+    return out
+
+
+def load_tier_models(path=None):
+    """Per-host tier -> model[:effort] map from ~/.claude/ace/models.json (or ACE_MODELS_JSON), falling back to SKILL defaults."""
+    cfg_path = path or os.environ.get('ACE_MODELS_JSON') or MODELS_CFG
+    merged = {h: dict(tiers) for h, tiers in DEFAULT_TIER_MODELS.items()}
+    try:
+        with open(cfg_path, encoding='utf-8-sig') as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            for h in HOSTS:
+                if isinstance(data.get(h), dict):
+                    for k, v in data[h].items():
+                        if isinstance(v, str) and v.strip():
+                            merged[h][str(k)] = v.strip()
+    except (OSError, ValueError):
+        pass
+    return merged
+
+
+def parse_model_spec(spec):
+    """Split 'model:effort' into (model, effort), or 'model' into (model, None)."""
+    if not isinstance(spec, str) or not spec.strip():
+        return None, None
+    s = spec.strip()
+    if ':' in s:
+        m, e = s.split(':', 1)
+        return m.strip() or None, e.strip() or None
+    return s, None
+
+
+def tier_default(host, tier, table=None):
+    """Return (model, effort) configured for host + tier (1..4)."""
+    tbl = table if table is not None else load_tier_models()
+    spec = (tbl.get(host) or {}).get(str(tier))
+    return parse_model_spec(spec)
+
+
+def host_models(host, table=None):
+    """Set of models listed by `host` locally (no model turn), or None if the host list cannot be queried.
+    Never uses models.json (`table`) as an allowlist."""
+    _HOST_MODEL_ERR.pop(host, None)
+    if host == 'agy':
+        exe = U.find_agy()
+        if not exe:
+            _HOST_MODEL_ERR['agy'] = 'agy CLI not found'
+            return None
+        try:
+            stdout, _, rc, timed_out = U.run_tree(
+                [exe, 'models'], timeout=U.AGY_START + 30, cwd=U._quiet_dir(), env=U.agy_env())
+            if timed_out:
+                _HOST_MODEL_ERR['agy'] = 'agy models timed out'
+                return None
+            if rc not in (0, None):
+                _HOST_MODEL_ERR['agy'] = 'agy models exited %s' % rc
+                return None
+            out = set()
+            for line in (stdout or '').splitlines():
+                s = line.strip()
+                if not s or s.lower().startswith(('fetching', 'available', 'model')):
+                    continue
+                tok0 = s.split('\t', 1)[0].strip().split()[0]
+                if tok0:
+                    out.add(tok0)
+            if not out:
+                _HOST_MODEL_ERR['agy'] = 'agy models returned no models'
+                return None
+            return out
+        except Exception as e:
+            _HOST_MODEL_ERR['agy'] = 'agy models failed: %s' % e
+            return None
+    if host == 'codex':
+        cx_home = os.environ.get('CODEX_HOME') or os.path.join(os.path.expanduser('~'), '.codex')
+        cache = os.path.join(cx_home, 'models_cache.json')
+        try:
+            with open(cache, encoding='utf-8-sig') as f:
+                data = json.load(f)
+            slugs = {m['slug'] for m in (data.get('models') or []) if isinstance(m, dict) and m.get('slug')}
+            if not slugs:
+                _HOST_MODEL_ERR['codex'] = 'models_cache.json has no models (%s)' % cache
+                return None
+            return slugs
+        except (OSError, ValueError) as e:
+            _HOST_MODEL_ERR['codex'] = 'cannot read models_cache.json (%s: %s)' % (cache, e)
+            return None
+    if host == 'claude':
+        return builtin_host_models('claude') | _claude_settings_models()
+    _HOST_MODEL_ERR[host] = 'unknown host %s' % host
+    return None
+
+
+def resolve_tier(piece, table=None):
+    """Validate required tier (1..4), fill default model/effort when omitted, warn on mismatch.
+    Returns (error_or_none, warning_or_none)."""
+    pid = piece.get('id')
+    tier = piece.get('tier')
+    if type(tier) is not int or tier not in TIERS:
+        return '%s: tier (1-4) is required' % pid, None
+    exp_model, exp_effort = tier_default(piece['host'], tier, table)
+    if not piece.get('model'):
+        if exp_model:
+            piece['model'] = exp_model
+        if exp_effort and not piece.get('effort'):
+            piece['effort'] = exp_effort
+        return None, None
+    warn = None
+    if exp_model and piece['model'] != exp_model:
+        warn = '%s: explicit model "%s" disagrees with tier %d default "%s" for %s' % (
+            pid, piece['model'], tier, exp_model, piece['host'])
+    elif exp_effort and not piece.get('effort'):
+        piece['effort'] = exp_effort
+    return None, warn
+
+
 CREDIT_DIR = os.environ.get('ACE_CREDIT_RUN') or os.path.join(os.path.dirname(os.path.dirname(HERE)), 'credit',
                                                                 'scripts')  # ACE's own skills/credit
 _CREDIT = []
@@ -265,19 +496,104 @@ def child_env(host, base=None):
     return env
 
 
+def claude_credit_exhausted():
+    """True when the Claude API credit key exists and is already marked exhausted before calling the API."""
+    c = credit()
+    if not c:
+        return False
+    key = c.get_key()
+    return bool(key) and c.route(key, c.load_state(), 'unchecked') == 'subscription (credit exhausted)'
+
+
+def _is_pre_exhausted(r):
+    """True when a piece ran on subscription because credit/API was already marked exhausted before any call."""
+    if r.get('billing') == 'credit':
+        return False
+    if r.get('credit_attempted') is True:
+        return False
+    spent = r.get('credit_attempt_usd')
+    if isinstance(spent, (int, float)) and spent > 0:
+        return False
+    fb = str(r.get('fallback') or '')
+    if r.get('credit_attempted') is False and fb:
+        return True
+    return fb in ('credit marked exhausted', 'API marked exhausted')
+
+
+def _has_api_tokens(r):
+    t = r.get('tokens') or {}
+    return bool(t.get('total') or t.get('input') or t.get('output'))
+
+
 def billing_text(r):
     if r.get('billing') == 'credit' and r.get('host') == 'codex':
-        return 'OpenAI API'
+        return 'OpenAI API' if _has_api_tokens(r) else '과금 미확인'
     if r.get('billing') == 'credit':
         cost = r.get('cost_usd')
-        return '크레딧 $%.2f' % cost if isinstance(cost, (int, float)) else '크레딧'
+        if isinstance(cost, (int, float)):
+            return '크레딧 $%.2f' % cost
+        return '크레딧 (금액 미상)' if _has_api_tokens(r) else '과금 미확인'
+    if _is_pre_exhausted(r):
+        return '구독(API 소진)' if r.get('host') == 'codex' else '구독(크레딧 소진)'
     spent = r.get('credit_attempt_usd')
     note = r.get('fallback') or ''
     if r.get('host') == 'codex' and r.get('fallback'):
-        note += ', API 시도 1회'  # Codex returns no cost figure
+        note += ', API 시도(과금 미확인)'
     elif isinstance(spent, (int, float)) and spent:
         note += '%s크레딧 시도 $%.2f' % (', ' if note else '', spent)
+    elif r.get('fallback'):
+        note += ', 과금 미확인'
     return '구독' + (' (%s)' % note if note else '')
+
+
+def billing_footer(results):
+    """Trailing `처리:` line grounded on billing evidence (cost_usd or recorded API usage), never route alone.
+    Returns '' when all pieces ran purely on subscriptions with no API/credit attempt or exhaustion fallback."""
+    credit_sum = 0.0
+    has_credit_cost = False
+    has_openai_usage = False
+    has_sub_exhausted = False
+    has_codex_sub_exhausted = False
+    has_unknown = False
+    for r in results:
+        if r.get('billing') == 'credit':
+            if r.get('host') == 'codex':
+                if _has_api_tokens(r):
+                    has_openai_usage = True
+                else:
+                    has_unknown = True
+            else:
+                cost = r.get('cost_usd')
+                if isinstance(cost, (int, float)):
+                    credit_sum += float(cost)
+                    has_credit_cost = True
+                else:
+                    has_unknown = True
+        else:
+            if _is_pre_exhausted(r):
+                if r.get('host') == 'codex':
+                    has_codex_sub_exhausted = True
+                else:
+                    has_sub_exhausted = True
+                continue
+            spent = r.get('credit_attempt_usd')
+            if isinstance(spent, (int, float)) and spent > 0:
+                credit_sum += float(spent)
+                has_credit_cost = True
+            elif r.get('fallback'):
+                has_unknown = True
+    parts = []
+    if has_credit_cost:
+        parts.append('크레딧 $%.2f' % credit_sum)
+    if has_openai_usage:
+        parts.append('OpenAI API')
+    if has_sub_exhausted:
+        parts.append('구독(크레딧 소진)')
+    if has_codex_sub_exhausted:
+        parts.append('구독(API 소진)')
+    if has_unknown:
+        parts.append('과금 미확인')
+    return ('처리: ' + ', '.join(parts)) if parts else ''
 
 
 # ---------------------------------------------------------------- orchestrator
@@ -297,17 +613,35 @@ def whoami():
 
 # ---------------------------------------------------------------- snapshot / diff
 
-EXCLUDE = []  # run folders (--out) inside a piece's dir: dispatch's own files, never a worker's change
+EXCLUDE = []  # run folders (--out) and their .log siblings inside a piece's dir: dispatch's own files, never a worker's change
 
 
-def snapshot(root):
+def exclude_out(out):
+    """Exclude a run's --out folder and its .log sibling from snapshots."""
+    if not out:
+        return
+    abs_out = os.path.abspath(out)
+    for item in (abs_out, abs_out + '.log'):
+        if item not in EXCLUDE:
+            EXCLUDE.append(item)
+
+
+def snapshot(root, exclude=None):
     snap = {}
-    skip = [os.path.normcase(os.path.abspath(x)) for x in EXCLUDE]
+    raw = list(EXCLUDE) + list(exclude or ())
+    skip = [os.path.normcase(os.path.abspath(x)) for x in raw if x]
     for dp, dns, fns in os.walk(root):
+        dp_abs = os.path.normcase(os.path.abspath(dp))
+        if any(dp_abs == s or dp_abs.startswith(s + os.sep) for s in skip):
+            dns[:] = []
+            continue
         dns[:] = [d for d in dns if d not in SKIP_DIRS
                   and os.path.normcase(os.path.abspath(os.path.join(dp, d))) not in skip]
         for fn in fns:
             p = os.path.join(dp, fn)
+            p_abs = os.path.normcase(os.path.abspath(p))
+            if any(p_abs == s or p_abs.startswith(s + os.sep) for s in skip):
+                continue
             rel = os.path.relpath(p, root).replace('\\', '/')
             try:
                 st = os.stat(p)
@@ -345,9 +679,16 @@ def compare(before, after):
     return changed
 
 
+def _norm_glob(g):
+    g = g.replace('\\', '/')
+    while g.startswith('./'):
+        g = g[2:]
+    return g.lstrip('/')
+
+
 def in_scope(rel, globs):
     rel = rel.replace('\\', '/')
-    return any(fnmatch.fnmatch(rel, g.replace('\\', '/').lstrip('./')) for g in globs)
+    return any(fnmatch.fnmatch(rel, _norm_glob(g)) for g in globs)
 
 
 # ---------------------------------------------------------------- hosts
@@ -405,15 +746,7 @@ def build(piece, prompt):
             return cmd, prompt, env
         return cmd, prompt, child_env('claude', U.claude_env())  # the signed-in subscription, no inherited key
     if host == 'agy':
-        cmd = [U.find_agy(), '-p', prompt, '--output-format', 'json', '--mode', 'plan' if ro else 'accept-edits',
-               '--print-timeout', '%ds' % int(piece.get('timeout') or 1800)]
-        if again:
-            cmd += ['--conversation', again]
-        if model:
-            cmd += ['--model', model]
-        if effort:
-            cmd += ['--effort', effort]
-        return cmd, None, child_env('agy', U.agy_env())
+        raise ValueError('Antigravity runs only via Orca ("via": "orca"), never headless agy -p')
     raise ValueError('unknown host ' + host)
 
 
@@ -434,9 +767,11 @@ def resume_cmd(host, sid, d):
     """How to reopen the worker's session. Exec/print runs are not listed in the hosts' app chat lists."""
     if not sid:
         return ''
+    if host == 'agy':
+        return shell_line([orca_exe(), 'agent', 'read', sid])
     if host == 'codex':
         return 'codex resume %s -C "%s"' % (sid, d)
-    return 'cd "%s" && %s %s' % (d, 'claude --resume' if host == 'claude' else 'agy --conversation', sid)
+    return 'cd "%s" && claude --resume %s' % (d, sid)
 
 
 def parse(host, stdout):
@@ -497,9 +832,10 @@ def parse(host, stdout):
 
 
 def run_piece(piece, out_dir):
+    exclude_out(out_dir)
     pdir = os.path.join(out_dir, piece['id'])
     os.makedirs(pdir, exist_ok=True)
-    prompt = piece.get('prompt') or open(piece['prompt_file'], encoding='utf-8').read()
+    prompt = piece.get('prompt') or open(piece['prompt_file'], encoding='utf-8-sig').read()
     prompt = framing(piece) + prompt
     if piece.get('via') == 'orca':
         return prepare_orca(piece, pdir, prompt)
@@ -507,12 +843,12 @@ def run_piece(piece, out_dir):
         f.write(prompt)
     if piece.get('_billing') == 'credit' and str(piece.get('billing') or 'auto').lower() == 'auto' \
             and billing_of(piece) != 'credit':
-        reason = 'API 소진 표시됨' if piece['host'] == 'codex' else '크레딧 소진 표시됨'
+        reason = 'API 소진' if piece['host'] == 'codex' else '크레딧 소진'
         if piece.get('_self') and not piece.get('_allow_self'):
             return finish(piece, pdir, prompt, [], '', '', '', {}, None,
-                          '%s: 구독 실행은 오케스트레이터 자신이라 하지 않음 — 여기서 처리하거나 "allow_self"' % reason,
+                          '%s: skipped subscription run on orchestrator host — handle here or set "allow_self": true' % reason,
                           1, False, 0, None)
-        piece['_billing'], piece['_fallback'] = 'sub', reason
+        piece['_billing'], piece['_fallback'], piece['_credit_attempted'] = 'sub', reason, False
     cmd, stdin_text, env = build(piece, prompt)
     before = snapshot(piece['dir'])
     timeout = int(piece.get('timeout') or 1800)
@@ -527,13 +863,14 @@ def run_piece(piece, out_dir):
     final, tokens, model_used, err = parse(piece['host'], stdout)
     sid = session_id(piece['host'], stdout)
     if piece.get('_billing') == 'credit':
+        piece['_credit_attempted'] = True
         fallback = credit_outcome(piece, err or ('exit %s' % rc if rc else ''), stderr, '', tokens, sid, dur, t0)
         others = piece.get('_others') or []
         own = lambda snap: {k: v for k, v in snap.items() if not in_scope(k, others)}  # noqa: E731
         if fallback and own(before) == own(after):  # this worker changed nothing: re-run on the subscription
             piece['_credit_spent'] = (piece.get('_credit_spent') or 0) + (tokens.get('api_equiv_usd') or 0)
             if piece.get('_self') and not piece.get('_allow_self'):
-                err = '%s: 구독 재실행은 오케스트레이터 자신이라 하지 않음 — 여기서 처리하거나 "allow_self"' % fallback
+                err = '%s: skipped subscription retry on orchestrator host — handle here or set "allow_self": true' % fallback
                 piece['_fallback'] = fallback
             else:
                 piece['_billing'], piece['_fallback'] = 'sub', fallback
@@ -593,7 +930,8 @@ def finish(piece, pdir, prompt, changed, stdout, stderr, final, tokens, model_us
     """Scope check, files, result.json and the ledger line for a finished piece (headless or Orca)."""
     scope = piece.get('files') or []
     # Pieces running at the same time in the same dir: their files are theirs, not this piece's violation.
-    others = piece.get('_others') or []
+    # Read-only Orca pieces have no sandbox enforcement and run on a clean baseline, so never filter changes via _others.
+    others = [] if (piece.get('read_only') and piece.get('via') == 'orca') else (piece.get('_others') or [])
     mine = [c for c in changed if piece.get('read_only') and not in_scope(c['file'], others)
             or not piece.get('read_only') and (in_scope(c['file'], scope) or not in_scope(c['file'], others))]
     patch = note + ''.join(c.pop('patch') for c in mine)  # only this piece's files, not a concurrent piece's
@@ -605,13 +943,14 @@ def finish(piece, pdir, prompt, changed, stdout, stderr, final, tokens, model_us
             f.write(text or '')
     status = 'timeout' if timed_out else 'error' if (err or rc) else 'scope-violation' if outside else 'done'
     billing = piece.get('_billing') or 'sub'
-    res = {'id': piece['id'], 'task': piece.get('_task'), 'host': piece['host'],
+    res = {'id': piece['id'], 'task': piece.get('_task'), 'host': piece['host'], 'tier': piece.get('tier'),
            'model': model_used or piece.get('model') or default_model(piece['host']),
            'effort': piece.get('effort') or default_effort(piece['host'], piece.get('model')), 'dir': piece['dir'], 'files': scope,
            'read_only': bool(piece.get('read_only')), 'status': status, 'returncode': rc, 'timed_out': timed_out,
            'error': err or (stderr.strip()[-300:] if rc else ''), 'duration_s': dur, 'tokens': tokens,
            'billing': billing, 'cost_usd': (tokens or {}).get('api_equiv_usd') if billing == 'credit' else None,
            'fallback': piece.get('_fallback'), 'via': piece.get('via') or 'cli',
+           'credit_attempted': piece.get('_credit_attempted'),
            'credit_attempt_usd': piece.get('_credit_spent') if billing != 'credit' else None,
            'changed': changed, 'outside_scope': outside, 'out': pdir, 'review': 'pending',
            'session_id': sid, 'resume': piece.get('_resume') or resume_cmd(piece['host'], sid, piece['dir']),
@@ -625,10 +964,33 @@ def finish(piece, pdir, prompt, changed, stdout, stderr, final, tokens, model_us
 # ---------------------------------------------------------------- Orca transport
 
 def orca_exe():
-    return os.environ.get('ORCA_CLI_COMMAND') or 'orca'
+    env_cmd = os.environ.get('ORCA_CLI_COMMAND')
+    if env_cmd:
+        return env_cmd
+    if os.name == 'nt':
+        import shutil
+        exe = shutil.which('orca.exe')
+        if exe:
+            return exe
+    return 'orca'
 
 
-def orca_command(piece, spec):
+def orca_launch_argv(piece, prompt_text):
+    """Exact argv list for `orca agent launch` (passed via subprocess directly without shell re-parsing)."""
+    cmd = [orca_exe(), 'agent', 'launch', '--environment', 'local', '--worktree', 'current',
+           '--agent', 'antigravity', '--surface', 'chat']
+    if piece.get('model'):
+        cmd += ['--model', piece['model']]
+        if piece.get('effort'):
+            cmd += ['--effort', piece['effort']]
+    cmd += ['--prompt', prompt_text, '--json']
+    return cmd
+
+
+def orca_command(piece, spec, out_dir=None):
+    if piece['host'] == 'agy':
+        out = os.path.normpath(out_dir or os.path.dirname(os.path.dirname(spec)))
+        return shell_line([sys.executable, '-B', os.path.abspath(__file__), 'orca-launch', out, piece['id']])
     cmd = [orca_exe(), 'orchestration', 'worker-start', '--environment', 'local', '--worktree', 'current',
            '--agent', piece['host'], '--spec-file', os.path.normpath(spec),
            '--task-title', '%s: %s' % (piece.get('_task') or 'dispatch', piece['id'])]
@@ -637,6 +999,216 @@ def orca_command(piece, spec):
         if piece.get('effort'):
             cmd += ['--effort', piece['effort']]
     return shell_line(cmd)
+
+
+def check_orca_launch(data):
+    """Verify `orca agent launch --json` opened a structured chat and delivered the prompt.
+    Returns (ok, session_handle, error_message)."""
+    if not isinstance(data, dict):
+        return False, None, 'orca agent launch returned non-object JSON'
+    if data.get('ok') is False:
+        return False, None, 'orca agent launch failed: %s' % (data.get('error') or data.get('message') or 'ok=false')
+    res = data.get('result') if isinstance(data.get('result'), dict) else data
+    launch = res.get('launch') if isinstance(res.get('launch'), dict) else res
+    outcome = launch.get('outcome') if isinstance(launch.get('outcome'), dict) else {}
+    kind = outcome.get('kind')
+    handle = outcome.get('handle') or launch.get('orcaSessionId') or res.get('orcaSessionId')
+    receipt = launch.get('receipt') if isinstance(launch.get('receipt'), dict) else {}
+    detail = receipt.get('detail') or ''
+    if kind != 'structured':
+        return False, handle, 'expected outcome.kind="structured" (chat), got %r%s' % (
+            kind, (' (%s)' % detail) if detail else '')
+    prompt_info = launch.get('prompt') if isinstance(launch.get('prompt'), dict) else {}
+    p_out = prompt_info.get('outcome')
+    if p_out not in ('journaled', 'delivered'):
+        return False, handle, 'prompt was not delivered to chat (prompt.outcome=%r)' % (p_out,)
+    if not handle:
+        return False, None, 'missing session handle in launch response'
+    return True, str(handle), ''
+
+
+def _norm_orca_sid(sid):
+    """Normalize Orca session id by stripping an optional `orca_session_id:` prefix."""
+    s = str(sid or '').strip()
+    if s.startswith('orca_session_id:'):
+        s = s[len('orca_session_id:'):].strip()
+    return s
+
+
+def _extract_orca_session_id(data):
+    """Extract the session id from an `orca agent read/list --json` payload (never top-level RPC `id`)."""
+    if not isinstance(data, dict):
+        return None
+    res = data.get('result') if isinstance(data.get('result'), dict) else data
+    for obj in (res, data):
+        if not isinstance(obj, dict):
+            continue
+        for k in ('orcaSessionId', 'sessionId', 'session_id', 'handle'):
+            v = obj.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    return None
+
+
+def _load_orca_launch_record(pdir, pend):
+    """Load and cross-check the launch record written by `orca-launch` (`launch.json` / `pending.json`).
+    Returns (record_dict_or_none, error_message_or_empty)."""
+    launch_path = os.path.join(pdir, 'launch.json')
+    file_rec = None
+    if os.path.isfile(launch_path):
+        try:
+            with open(launch_path, encoding='utf-8-sig') as f:
+                raw = json.load(f)
+            if not isinstance(raw, dict):
+                return None, 'launch.json is not a JSON object'
+            file_rec = raw
+        except (OSError, ValueError) as e:
+            return None, 'cannot read launch.json (%s)' % e
+    pend_rec = pend.get('launch') if isinstance(pend.get('launch'), dict) else None
+    if file_rec is not None and pend_rec is not None:
+        if bool(file_rec.get('ok')) != bool(pend_rec.get('ok')):
+            return None, 'launch.json and pending.json disagree on launch ok status'
+        fsid = _norm_orca_sid(file_rec.get('session_id'))
+        psid = _norm_orca_sid(pend_rec.get('session_id'))
+        if fsid and psid and fsid != psid:
+            return None, 'launch.json (%s) and pending.json (%s) disagree on session_id' % (
+                file_rec.get('session_id'), pend_rec.get('session_id'))
+    return (file_rec if file_rec is not None else pend_rec), ''
+
+
+def check_orca_cmdline_limit(argv, is_windows=None):
+    """Verify `orca agent launch` argv fits within the Windows CreateProcess / cmd.exe command-line limit.
+    `orca agent launch` only accepts `--prompt <text>` (no file/stdin flag), so oversized prompts must be
+    refused cleanly instead of crashing with WinError 206. Returns an error message or None."""
+    win = (os.name == 'nt') if is_windows is None else bool(is_windows)
+    if not win or not argv:
+        return None
+    limit = CMD_BAT_LIMIT if os.path.splitext(str(argv[0]))[1].lower() in ('.cmd', '.bat') else WIN_CMDLINE_LIMIT
+    cmdline_len = len(subprocess.list2cmdline(argv))
+    if cmdline_len > limit:
+        return (
+            'orca agent launch command line is %d chars, exceeding the Windows limit (%d chars); '
+            'orca agent launch only accepts --prompt <text> (no file/stdin option), so shorten the brief '
+            'or put long details in a file and point the prompt to it' % (cmdline_len, limit)
+        )
+    return None
+
+
+def check_orca_done(data, expected_session_id=None):
+    """Verify an Orca agent session reached state='done' with a non-empty final assistant answer, and when
+    `expected_session_id` is given, that the session JSON belongs to that exact session.
+    Returns (ok, final_text, error_message)."""
+    if not isinstance(data, dict):
+        return False, '', 'invalid Orca session JSON'
+    if data.get('ok') is False:
+        return False, '', 'Orca read failed: %s' % (data.get('error') or 'ok=false')
+    res = data.get('result') if isinstance(data.get('result'), dict) else data
+    state = res.get('state') if isinstance(res, dict) else None
+    if not state:
+        state = data.get('state')
+    if state != 'done':
+        return False, '', 'Orca session has not reached done (state=%r; missing means unknown, never done)' % (state,)
+    if expected_session_id:
+        actual_sid = _extract_orca_session_id(data)
+        if not actual_sid:
+            return False, '', 'Orca session JSON is missing session id (expected %r)' % (expected_session_id,)
+        if _norm_orca_sid(actual_sid) != _norm_orca_sid(expected_session_id):
+            return False, '', 'Orca session id mismatch: session JSON has %r, expected %r' % (
+                actual_sid, expected_session_id)
+    final = ''
+    for key in ('lastAssistantMessage', 'final', 'reply'):
+        v = res.get(key)
+        if isinstance(v, str) and v.strip():
+            final = v
+            break
+    if not final:
+        entries = res.get('entries') or res.get('messages') or []
+        if isinstance(entries, list):
+            for item in reversed(entries):
+                if not isinstance(item, dict):
+                    continue
+                role = str(item.get('role') or item.get('sender') or item.get('kind') or '').lower()
+                if role in ('assistant', 'agent', 'model', 'reply'):
+                    txt = item.get('text') or item.get('content') or item.get('body') or ''
+                    if isinstance(txt, str) and txt.strip():
+                        final = txt
+                        break
+    if not final.strip():
+        return False, '', 'Orca session reached done but has no non-empty final answer'
+    return True, final, ''
+
+
+def cmd_orca_launch(a):
+    """Launch a pending Antigravity Orca chat piece via subprocess argv (no shell re-parsing) and verify launch.
+    Reuses an existing successful launch record unless `--again` is passed."""
+    pdir = os.path.join(a.out, a.id)
+    pend_path = os.path.join(pdir, 'pending.json')
+    spec_path = os.path.join(pdir, 'prompt.md')
+    with open(pend_path, encoding='utf-8-sig') as f:
+        pend = json.load(f)
+    with open(spec_path, encoding='utf-8-sig') as f:
+        prompt_text = f.read()
+    piece = pend['piece']
+    if piece.get('host') != 'agy':
+        print('%s: orca-launch is only for Antigravity (host="agy") pieces' % a.id)
+        return 2
+    existing, lerr = _load_orca_launch_record(pdir, pend)
+    if not getattr(a, 'again', False) and not lerr and existing and existing.get('ok') is True and existing.get('session_id'):
+        print('%s: already launched chat session %s (reusing launch record; pass --again to relaunch)'
+              % (a.id, existing['session_id']))
+        return 0
+    argv = orca_launch_argv(piece, prompt_text)
+    lim_err = check_orca_cmdline_limit(argv)
+    if lim_err:
+        print('%s: refusing launch: %s' % (a.id, lim_err))
+        return 2
+    try:
+        proc = subprocess.run(argv, cwd=piece['dir'], capture_output=True, text=True, encoding='utf-8', errors='replace')
+    except OSError as e:
+        if getattr(e, 'winerror', None) == 206 or getattr(e, 'errno', None) == 36:
+            print('%s: refusing launch: prompt exceeds OS command-line limit (%s); shorten the brief or reference a file'
+                  % (a.id, e))
+            return 2
+        err = 'failed to run orca agent launch: %s' % e
+        launch_info = {'ok': False, 'session_id': None, 'error': err, 'returncode': None, 'stdout': '', 'stderr': ''}
+        with open(os.path.join(pdir, 'launch.json'), 'w', encoding='utf-8') as f:
+            json.dump(launch_info, f, ensure_ascii=False, indent=1)
+        pend['launch'] = {'ok': False, 'session_id': None, 'error': err}
+        with open(pend_path, 'w', encoding='utf-8') as f:
+            json.dump(pend, f, ensure_ascii=False, indent=1)
+        print('%s: launch failed: %s' % (a.id, err))
+        return 1
+    raw_out = (proc.stdout or '').strip()
+    data = None
+    if raw_out:
+        try:
+            data = json.loads(raw_out)
+        except ValueError:
+            for line in reversed(raw_out.splitlines()):
+                try:
+                    data = json.loads(line)
+                    break
+                except ValueError:
+                    continue
+    if proc.returncode != 0:
+        ok, handle, err = False, None, 'orca exited %d: %s' % (
+            proc.returncode, (proc.stderr or raw_out or '').strip()[-300:])
+    elif data is None:
+        ok, handle, err = False, None, 'orca agent launch did not return valid JSON'
+    else:
+        ok, handle, err = check_orca_launch(data)
+    launch_info = {'ok': ok, 'session_id': handle, 'error': err, 'returncode': proc.returncode,
+                   'stdout': raw_out, 'stderr': (proc.stderr or '').strip()}
+    with open(os.path.join(pdir, 'launch.json'), 'w', encoding='utf-8') as f:
+        json.dump(launch_info, f, ensure_ascii=False, indent=1)
+    pend['launch'] = {'ok': ok, 'session_id': handle, 'error': err}
+    with open(pend_path, 'w', encoding='utf-8') as f:
+        json.dump(pend, f, ensure_ascii=False, indent=1)
+    if not ok:
+        print('%s: launch failed: %s' % (a.id, err))
+        return 1
+    print('%s: launched chat session %s (outcome.kind=structured, prompt delivered)' % (a.id, handle))
+    return 0
 
 
 def shell_line(cmd):
@@ -654,8 +1226,12 @@ def prepare_orca(piece, pdir, prompt):
     if piece['host'] == 'codex':
         with open(BASE_CODEX, encoding='utf-8') as f:
             prompt = '## Worker rules (ACE)\n\n' + f.read().strip() + '\n\n' + prompt
-    prompt += ('\n\nWhen you are done, report with worker_done: what you changed and why, the files, '
-               'and how you verified it.\n')
+    if piece['host'] == 'agy':
+        prompt += ('\n\nWhen you are done, report in your final reply: what you changed (or checked) and why, '
+                   'the files, and how you verified it.\n')
+    else:
+        prompt += ('\n\nWhen you are done, report with worker_done: what you changed and why, the files, '
+                   'and how you verified it.\n')
     spec = os.path.join(pdir, 'prompt.md')
     with open(spec, 'w', encoding='utf-8') as f:
         f.write(prompt)
@@ -671,10 +1247,11 @@ def prepare_orca(piece, pdir, prompt):
     with open(os.path.join(pdir, 'pending.json'), 'w', encoding='utf-8') as f:
         json.dump({'piece': keep, 'hashes': {r: v[0] for r, v in snap.items()}, 'started': time.time()},
                   f, ensure_ascii=False, indent=1)
-    command = orca_command(piece, spec)
-    res = {'id': piece['id'], 'task': piece.get('_task'), 'host': piece['host'], 'model': piece.get('model'),
+    command = orca_command(piece, spec, os.path.dirname(pdir))
+    res = {'id': piece['id'], 'task': piece.get('_task'), 'host': piece['host'], 'tier': piece.get('tier'),
+           'model': piece.get('model'),
            'effort': piece.get('effort'), 'dir': piece['dir'], 'files': piece.get('files') or [],
-           'read_only': False, 'status': 'orca-pending', 'returncode': None, 'timed_out': False, 'error': '',
+           'read_only': bool(piece.get('read_only')), 'status': 'orca-pending', 'returncode': None, 'timed_out': False, 'error': '',
            'duration_s': 0, 'tokens': {}, 'billing': 'sub', 'cost_usd': None, 'fallback': None, 'via': 'orca',
            'changed': [], 'outside_scope': [], 'out': pdir, 'review': 'pending', 'session_id': None,
            'resume': '', 'prompt': prompt, 'final': '', 'orca': command, 'at': time.strftime('%Y-%m-%d %H:%M:%S')}
@@ -713,19 +1290,91 @@ def cmd_collect(a):
 
 
 def _collect(a):
-    """After an Orca worker's worker_done: diff against the before-snapshot, scope check, result, summary, log."""
+    """After an Orca worker's completion: verify launch record + matching done session, diff, scope check, log."""
     pdir = os.path.join(a.out, a.id)
-    with open(os.path.join(pdir, 'pending.json'), encoding='utf-8') as f:
+    with open(os.path.join(pdir, 'pending.json'), encoding='utf-8-sig') as f:
         pend = json.load(f)
-    with open(os.path.join(pdir, 'result.json'), encoding='utf-8') as f:
+    with open(os.path.join(pdir, 'result.json'), encoding='utf-8-sig') as f:
         prev = json.load(f)
     if prev.get('status') != 'orca-pending' and not a.again:
         print('%s was already collected (%s); pass --again to collect it once more' % (a.id, prev.get('status')))
         return 2
     piece = pend['piece']
-    EXCLUDE.append(a.out)
-    if a.dispatch:
-        piece['_resume'] = shell_line([orca_exe(), 'orchestration', 'worker-read', '--dispatch', a.dispatch])
+    launch_info, lerr = _load_orca_launch_record(pdir, pend)
+    if not a.failed:
+        if lerr:
+            print('%s: refusing collect: %s' % (a.id, lerr))
+            return 2
+        if not launch_info:
+            print('%s: refusing collect: missing launch record (launch.json / pending.json); run orca-launch first '
+                  'or pass --failed REASON' % a.id)
+            return 2
+        if not launch_info.get('ok'):
+            print('%s: refusing collect because orca-launch did not succeed (%s); pass --failed REASON to record failure'
+                  % (a.id, launch_info.get('error') or 'unknown error'))
+            return 2
+        launch_sid = str(launch_info.get('session_id') or '').strip()
+        if not launch_sid:
+            print('%s: refusing collect: launch record is missing session_id' % a.id)
+            return 2
+        if a.dispatch and _norm_orca_sid(a.dispatch) != _norm_orca_sid(launch_sid):
+            print('%s: refusing collect: --dispatch %r does not match recorded launch session %r'
+                  % (a.id, a.dispatch, launch_sid))
+            return 2
+        sid = launch_sid
+        session_json = getattr(a, 'session_json', None)
+        verify_orca = getattr(a, 'verify_orca', False)
+        if session_json:
+            try:
+                with open(session_json, encoding='utf-8-sig', errors='replace') as f:
+                    sdata = json.load(f)
+            except (OSError, ValueError) as e:
+                print('%s: refusing collect: cannot read session JSON %s (%s)' % (a.id, session_json, e))
+                return 2
+            ok, _, serr = check_orca_done(sdata, expected_session_id=launch_sid)
+            if not ok:
+                print('%s: refusing collect: %s' % (a.id, serr))
+                return 2
+        elif verify_orca:
+            try:
+                proc = subprocess.run([orca_exe(), 'agent', 'read', sid, '--json'], capture_output=True, text=True,
+                                      encoding='utf-8', errors='replace')
+            except OSError as e:
+                print('%s: refusing collect: failed to run orca agent read (%s)' % (a.id, e))
+                return 2
+            if proc.returncode != 0:
+                print('%s: refusing collect: orca agent read failed (exit %d): %s' % (
+                    a.id, proc.returncode, (proc.stderr or proc.stdout or '').strip()[-300:]))
+                return 2
+            try:
+                sdata = json.loads((proc.stdout or '').lstrip('\ufeff').strip())
+            except ValueError:
+                print('%s: refusing collect: orca agent read did not return valid JSON' % a.id)
+                return 2
+            ok, _, serr = check_orca_done(sdata, expected_session_id=launch_sid)
+            if not ok:
+                print('%s: refusing collect: %s' % (a.id, serr))
+                return 2
+        else:
+            print('%s: refusing collect: missing done-state verification; pass --session-json <read.json> or --verify-orca'
+                  % a.id)
+            return 2
+    else:
+        sid = a.dispatch or (launch_info.get('session_id') if launch_info else None)
+    final = ''
+    if a.final_file:
+        with open(a.final_file, encoding='utf-8-sig', errors='replace') as f:
+            final = f.read()
+    if not final.strip() and not a.failed:
+        print('%s: refusing collect: empty final report (%s); verify the Orca session reached done with a non-empty '
+              'final answer before collect' % (a.id, a.final_file))
+        return 2
+    exclude_out(a.out)
+    if sid:
+        if piece['host'] == 'agy':
+            piece['_resume'] = shell_line([orca_exe(), 'agent', 'read', sid])
+        else:
+            piece['_resume'] = shell_line([orca_exe(), 'orchestration', 'worker-read', '--dispatch', sid])
     bdir = os.path.join(pdir, 'before')
     before = {}
     for rel, h in pend['hashes'].items():
@@ -742,15 +1391,11 @@ def _collect(a):
             note += '# %s: changed outside the scope (no before copy kept)\n' % c['file']
             c['patch'] = ''
         changed.append(c)
-    final = ''
-    if a.final_file:
-        with open(a.final_file, encoding='utf-8', errors='replace') as f:
-            final = f.read()
     with open(os.path.join(pdir, 'prompt.md'), encoding='utf-8') as f:
         prompt = f.read()
     err = 'worker reported failure: %s' % a.failed if a.failed else ''
     res = finish(piece, pdir, prompt, changed, '', '', final, {}, piece.get('model'), err, 1 if err else 0, False,
-                 round(time.time() - pend['started'], 1), a.dispatch or None, note)
+                 round(time.time() - pend['started'], 1), sid or None, note)
     path = os.path.join(a.out, 'results.json')
     with open(path, encoding='utf-8') as f:
         results = json.load(f)
@@ -853,11 +1498,17 @@ def framing(piece):
     scope = ', '.join(piece.get('files') or []) or '(none)'
     lines = ['[dispatch piece %s] Work only in this folder: %s' % (piece['id'], piece['dir'])]
     if piece.get('read_only'):
-        lines.append('This piece is read-only: change no files; answer in your final message.')
+        if piece.get('via') == 'orca':
+            lines.append('This piece is read-only (not enforced by Orca): change, create, or delete no files; '
+                         'answer in your final message.')
+        else:
+            lines.append('This piece is read-only: change no files; answer in your final message.')
     else:
         lines.append('Change only these files: %s. Other files belong to other workers; leave them alone.' % scope)
     lines.append('Never write to a database (no INSERT/UPDATE/DELETE/ALTER/CREATE/EXEC on a server). '
                  'Do not commit, push or switch branches. End with a short summary of what you changed and why.')
+    if piece.get('via') == 'orca' and not piece.get('needs_db'):
+        lines.append('This piece has needs_db=false (Orca cannot disable MCP servers): do not call any database/MSSQL MCP tools.')
     if piece.get('skills'):
         names = piece['skills'] if isinstance(piece['skills'], list) else [piece['skills']]
         lines.append('Use these skills for this piece: %s.' % ', '.join(str(n) for n in names)
@@ -876,7 +1527,7 @@ def ledger(res):
         row = {k: res[k] for k in ('at', 'task', 'id', 'host', 'model', 'effort', 'status', 'duration_s', 'tokens',
                                    'session_id', 'resume',
                                    'dir', 'files', 'out')}
-        row.update({k: res.get(k) for k in ('billing', 'cost_usd', 'fallback', 'via')})
+        row.update({k: res.get(k) for k in ('tier', 'billing', 'cost_usd', 'fallback', 'via')})
         row['changed'] = len(res['changed'])
         with open(LEDGER, 'a', encoding='utf-8') as f:
             f.write(json.dumps(row, ensure_ascii=False) + '\n')
@@ -886,9 +1537,26 @@ def ledger(res):
 
 # ---------------------------------------------------------------- plan
 
-def validate(plan, me):
+def _dirs_overlap(dir_a, dir_b):
+    """True when dir_a and dir_b are the same folder, or one is a parent or child of the other."""
+    if not dir_a or not dir_b:
+        return False
+    a = os.path.normcase(os.path.abspath(dir_a))
+    b = os.path.normcase(os.path.abspath(dir_b))
+    try:
+        common = os.path.commonpath([a, b])
+    except ValueError:  # different drives on Windows
+        return False
+    return common == a or common == b
+
+
+def validate(plan, me, warnings=None):
     problems = []
+    warns = []
     sk_cache = None  # read once per plan, live; a "_skills" key in the plan file is ignored
+    tier_table = load_tier_models()
+    model_lists = {}
+    claude_cli_probed = False
     pieces = plan.get('pieces') or []
     ids = [p.get('id') for p in pieces]
     if not pieces:
@@ -896,10 +1564,42 @@ def validate(plan, me):
     if len(set(ids)) != len(ids) or None in ids:
         problems.append('every piece needs a unique id')
     for p in pieces:
+        p.pop('_warnings', None)
         h = p.get('host')
         if h not in HOSTS:
             problems.append('%s: host must be one of %s' % (p.get('id'), ', '.join(HOSTS)))
             continue
+        t_err, t_warn = resolve_tier(p, tier_table)
+        if t_err:
+            problems.append(t_err)
+        if t_warn:
+            warns.append(t_warn)
+            p.setdefault('_warnings', []).append(t_warn)
+        if p.get('model'):
+            if h not in model_lists:
+                model_lists[h] = host_models(h, tier_table)
+            listed = model_lists[h]
+            if listed is None:
+                reason = _HOST_MODEL_ERR.get(h) or ('cannot read %s host model list' % h)
+                if p['model'] not in builtin_host_models(h):
+                    problems.append(
+                        '%s: model "%s" refused for %s because the host model list could not be read (%s); '
+                        'cannot verify unknown model' % (p['id'], p['model'], h, reason))
+                else:
+                    w = '%s: could not verify model "%s" against %s host list (%s); allowing built-in default' % (
+                        p['id'], p['model'], h, reason)
+                    warns.append(w)
+                    p.setdefault('_warnings', []).append(w)
+            else:
+                if h == 'claude' and p['model'] not in listed and CLAUDE_ID_RE.match(p['model']) and not claude_cli_probed:
+                    claude_cli_probed = True
+                    cli_set = _claude_cli_models()
+                    if cli_set:
+                        listed = set(listed) | cli_set
+                        model_lists[h] = listed
+                if p['model'] not in listed:
+                    problems.append('%s: model "%s" is not listed by %s (check ~/.claude/ace/models.json or host models)'
+                                    % (p['id'], p['model'], h))
         bill = p.get('_billing') or billing_of(p)
         if str(p.get('billing') or 'auto').lower() not in ('auto', 'credit', 'sub'):
             problems.append('%s: billing must be auto, credit or sub' % p['id'])
@@ -916,15 +1616,17 @@ def validate(plan, me):
             for name in p['skills'] if isinstance(p['skills'], list) else [p['skills']]:
                 if not has_skill(sk, h, str(name)):
                     problems.append('%s: %s does not have the skill "%s" (dispatch.py skills)' % (p['id'], h, name))
-        via = p.get('via') or 'cli'
+        default_via = 'orca' if h == 'agy' else 'cli'
+        via = str(p.get('via') or default_via).lower()
         if via not in ('cli', 'orca'):
             problems.append('%s: via must be cli or orca' % p['id'])
+        if h == 'agy' and via != 'orca':
+            problems.append('%s: Antigravity runs only via Orca ("via": "orca"); headless agy -p is not allowed' % p['id'])
         if via == 'orca':
-            if h not in ('claude', 'codex'):
-                problems.append('%s: via orca takes codex or claude pieces'
-                                % p['id'])
-            if p.get('read_only'):
-                problems.append('%s: Orca cannot enforce read-only; run read-only pieces via cli' % p['id'])
+            if h not in ('claude', 'codex', 'agy'):
+                problems.append('%s: via orca takes codex, claude, or agy pieces' % p['id'])
+            if p.get('read_only') and h != 'agy':
+                problems.append('%s: Orca cannot enforce read-only for %s; run read-only pieces via cli' % (p['id'], h))
             if bill == 'credit':
                 problems.append('%s: Orca workers sign in with an account, not the API key; bill it "sub" or run '
                                 'it via cli' % p['id'])
@@ -941,14 +1643,10 @@ def validate(plan, me):
             problems.append('%s: prompt or prompt_file is required' % p['id'])
         if not p.get('read_only') and not p.get('files'):
             problems.append('%s: an editing piece needs its file scope ("files")' % p['id'])
-        if h == 'agy':
-            problems.append('%s: Antigravity is not a dispatch worker (headless agy -p burns its quota faster); '
-                            'give the piece to claude (read-only batch: claude-haiku-5-5 on the credit) or codex'
-                            % p['id'])
-            continue
-        exe = {'claude': U.find_claude, 'codex': U.find_codex, 'agy': U.find_agy}[h]()
-        if not exe:
-            problems.append('%s: %s CLI not found' % (p['id'], h))
+        if via == 'cli' and h in ('claude', 'codex'):
+            exe = {'claude': U.find_claude, 'codex': U.find_codex}[h]()
+            if not exe:
+                problems.append('%s: %s CLI not found' % (p['id'], h))
     edits = [p for p in pieces if not p.get('read_only') and p.get('files')]
     for i, a in enumerate(edits):
         for b in edits[i + 1:]:
@@ -956,9 +1654,29 @@ def validate(plan, me):
                 continue
             for ga in a['files']:
                 for gb in b['files']:
-                    if ga == gb or fnmatch.fnmatch(ga, gb) or fnmatch.fnmatch(gb, ga):
+                    na, nb = _norm_glob(ga), _norm_glob(gb)
+                    if na == nb or fnmatch.fnmatch(na, nb) or fnmatch.fnmatch(nb, na):
                         problems.append('%s and %s both edit %s' % (a['id'], b['id'], ga if ga == gb else ga + ' / ' + gb))
+    all_edits = [p for p in pieces if not p.get('read_only') and p.get('dir')]
+    for p in pieces:
+        h = p.get('host')
+        default_via = 'orca' if h == 'agy' else 'cli'
+        via = str(p.get('via') or default_via).lower()
+        if via == 'orca' and p.get('read_only') and p.get('dir'):
+            conflict = [q['id'] for q in all_edits if q is not p and _dirs_overlap(p['dir'], q['dir'])]
+            if conflict:
+                problems.append(
+                    '%s: read-only Orca piece cannot overlap folder %s (same, parent, or child) with editing piece(s) %s; '
+                    'run read-only Orca pieces in a separate plan after editing pieces finish so their baseline is clean'
+                    % (p['id'], p['dir'], ', '.join(conflict)))
+    plan['_warnings'] = warns
+    if warnings is not None:
+        warnings.extend(warns)
     return problems
+
+
+def _tier_label(t):
+    return 'T%d' % t if isinstance(t, int) and not isinstance(t, bool) else '-'
 
 
 def tok(t):
@@ -974,11 +1692,12 @@ def tok(t):
 
 def summary(task, results, me):
     head = ['# dispatch: %s' % (task or ''), '', '오케스트레이터: %s' % me, '',
-            '| 조각 | 호스트 | 모델 | 추론 | 결제 | 결과 | 변경 파일 | 범위 밖 | 토큰 | 시간(s) | 검사 | 세션 |',
-            '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+            '| 조각 | 호스트 | 티어 | 모델 | 추론 | 결제 | 결과 | 변경 파일 | 범위 밖 | 토큰 | 시간(s) | 검사 | 세션 |',
+            '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     for r in results:
-        head.append('| %s | %s%s | %s | %s | %s | %s | %d | %s | %s | %s | %s | %s |' % (
-            r['id'], r['host'], ' (orca)' if r.get('via') == 'orca' else '', r['model'] or '(기본)',
+        head.append('| %s | %s%s | %s | %s | %s | %s | %s | %d | %s | %s | %s | %s | %s |' % (
+            r['id'], r['host'], ' (orca)' if r.get('via') == 'orca' else '', _tier_label(r.get('tier')),
+            r['model'] or '(기본)',
             r['effort'] or '(기본)', billing_text(r), r['status'], len(r['changed']),
             ', '.join(r['outside_scope']) or '-', tok(r['tokens']), r['duration_s'], r['review'],
             r.get('session_id') or '-'))
@@ -987,8 +1706,17 @@ def summary(task, results, me):
             head.append('\n- %s 오류: %s' % (r['id'], r['error']))
     pending = [r for r in results if r['status'] == 'orca-pending']
     if pending:
-        head.append('\nOrca 워커로 시작할 조각 (한 셸 명령으로 함께 시작 → 턴 종료 → worker_done 후 collect):\n')
-        head += ['- %s: `%s`' % (r['id'], r.get('orca')) for r in pending]
+        workers = [r for r in pending if r['host'] != 'agy']
+        chats = [r for r in pending if r['host'] == 'agy']
+        if workers:
+            head.append('\nPieces to start as Orca workers (run together in one shell command -> end turn -> wait for worker_done with non-empty report -> run collect):\n')
+            head += ['- %s: `%s`' % (r['id'], r.get('orca')) for r in workers]
+        if chats:
+            head.append('\nPieces to start as Orca chats (run orca-launch -> verify outcome.kind=structured and prompt delivered -> wait until agent list/read shows state=done with non-empty reply -> check git status if read_only -> run collect):\n')
+            head += ['- %s: `%s`' % (r['id'], r.get('orca')) for r in chats]
+    foot = billing_footer(results)
+    if foot:
+        head.append('\n' + foot)
     return '\n'.join(head) + '\n'
 
 
@@ -998,9 +1726,10 @@ LOG_DIR = os.path.dirname(LEDGER)
 def log_text(out, task, results, me):
     lines = [summary(task, results, me), '실행 폴더: `%s`' % out, '']
     for r in results:
-        lines += ['## %s — %s / %s / %s → %s' % (r['id'], r['host'], r['model'] or '(기본)', r['effort'] or '(기본)',
-                                                 r['status']), '',
+        lines += ['## %s — %s / %s / %s / %s → %s' % (
+            r['id'], r['host'], _tier_label(r.get('tier')), r['model'] or '(기본)', r['effort'] or '(기본)', r['status']), '',
                   '- 폴더: `%s`' % r['dir'],
+                  '- 티어: %s' % _tier_label(r.get('tier')),
                   '- 범위: %s' % (', '.join(r['files']) or '(읽기 전용)'),
                   '- 세션: `%s`' % (r.get('session_id') or '-'),
                   '- 다시 열기: `%s`' % (r.get('resume') or '-'),
@@ -1063,7 +1792,7 @@ def cmd_review(a):
 
 
 def cmd_run(a):
-    with open(a.plan, encoding='utf-8') as f:
+    with open(a.plan, encoding='utf-8-sig') as f:
         plan = json.load(f)
     base = os.path.dirname(os.path.abspath(a.plan))
     ctx = orchestrator_context(plan, whoami())
@@ -1073,11 +1802,19 @@ def cmd_run(a):
         if p.get('prompt_file') and not os.path.isabs(p['prompt_file']):
             p['prompt_file'] = os.path.join(base, p['prompt_file'])
         p['dir'] = os.path.abspath(p.get('dir') or base)
-        p['via'] = str(p.get('via') or 'cli').lower()
+        default_via = 'orca' if p.get('host') == 'agy' else 'cli'
+        p['via'] = str(p.get('via') or default_via).lower()
         p['_billing'] = billing_of(p)
+        if p.get('host') == 'claude' and p['_billing'] == 'sub' and p['via'] != 'orca' \
+                and str(p.get('billing') or 'auto').lower() == 'auto' and claude_credit_exhausted():
+            p['_fallback'] = '크레딧 소진'
+            p['_credit_attempted'] = False
         p['_self'] = p.get('host') == whoami()
         p['_allow_self'] = bool(plan.get('allow_self'))
     for p in plan.get('pieces') or []:
+        if p.get('read_only') and p.get('via') == 'orca':
+            p['_others'] = []
+            continue
         same = [q for q in plan['pieces'] if q is not p and not q.get('read_only')
                 and os.path.normcase(q['dir']) == os.path.normcase(p['dir'])]
         p['_others'] = [g for q in same for g in (q.get('files') or [])]
@@ -1085,25 +1822,33 @@ def cmd_run(a):
     if os.environ.get('CREDIT_FIRST_CHILD') or os.environ.get('ACE_DISPATCH_CHILD'):
         print('PLAN REFUSED:\n- this is a dispatch/credit-first worker: do the work directly, never re-dispatch')
         return 2
-    problems = validate(plan, me)
+    warns = []
+    problems = validate(plan, me, warnings=warns)
     if problems:
         print('PLAN REFUSED:\n- ' + '\n- '.join(problems))
         return 2
+    for w in warns:
+        print('WARNING: ' + w)
     if a.dry_run:
         for p in plan['pieces']:
             if p.get('via') == 'orca':
-                print('%s [구독, orca]: %s' % (p['id'], orca_command(p, os.path.join('<out>', p['id'], 'prompt.md'))))
+                print('%s [%s, sub, orca, model=%s]: %s' % (
+                    p['id'], _tier_label(p.get('tier')), p.get('model') or '-',
+                    orca_command(p, os.path.join('<out>', p['id'], 'prompt.md'), '<out>')))
                 continue
             cmd, stdin_text, _ = build(p, framing(p) + (p.get('prompt') or '<prompt_file>'))
             shown = [c if len(c) < 120 else c[:60] + '…' for c in cmd]
-            print('%s [%s, %s]: %s%s' % (p['id'], billing_text({'billing': p['_billing'], 'host': p['host']}),
-                                         p.get('via') or 'cli',
-                                         ' '.join(shown), '  < stdin' if stdin_text else ''))
+            print('%s [%s, %s, %s]: %s%s' % (p['id'], _tier_label(p.get('tier')),
+                                             billing_text({'billing': p['_billing'], 'host': p['host'],
+                                                           'fallback': p.get('_fallback'),
+                                                           'credit_attempted': p.get('_credit_attempted')}),
+                                             p.get('via') or 'cli',
+                                             ' '.join(shown), '  < stdin' if stdin_text else ''))
         print('\n--- context block (new briefs) ---\n' + context_block(ctx))
         return 0
     out = a.out or os.path.join(tempfile.gettempdir(), 'ace-dispatch', time.strftime('%Y%m%d-%H%M%S'))
     os.makedirs(out, exist_ok=True)
-    EXCLUDE.append(out)
+    exclude_out(out)
     print('dispatch: %d pieces → %s' % (len(plan['pieces']), out), flush=True)
     with ThreadPoolExecutor(max(1, min(len(plan['pieces']), a.parallel))) as ex:
         futs = [ex.submit(run_piece, p, out) for p in plan['pieces']]
@@ -1324,11 +2069,12 @@ def cmd_ledger(a):
         print('no ledger yet: ' + LEDGER)
         return 0
     rows = rows[-a.last:]
-    print('| 시각 | 작업 | 조각 | 호스트 | 모델 | 추론 | 결제 | 결과 | 변경 | 토큰 | 시간(s) |')
-    print('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
+    print('| 시각 | 작업 | 조각 | 호스트 | 티어 | 모델 | 추론 | 결제 | 결과 | 변경 | 토큰 | 시간(s) |')
+    print('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
     for r in rows:
-        print('| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (
-            r.get('at'), r.get('task') or '', r.get('id'), r.get('host'), r.get('model') or '(기본)',
+        print('| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (
+            r.get('at'), r.get('task') or '', r.get('id'), r.get('host'), _tier_label(r.get('tier')),
+            r.get('model') or '(기본)',
             r.get('effort') or '(기본)', billing_text(r), r.get('status'), r.get('changed'), tok(r.get('tokens')), r.get('duration_s')))
     return 0
 
@@ -1338,12 +2084,16 @@ def main(argv):
     sub = ap.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('usage')
     s.add_argument('--json', action='store_true')
-    s.add_argument('--host', default='claude,codex', help='add agy to read Antigravity too')
+    s.add_argument('--host', default='claude,codex,agy', help='comma-separated hosts (default: claude,codex,agy)')
     s = sub.add_parser('run')
     s.add_argument('plan')
     s.add_argument('--out')
     s.add_argument('--parallel', type=int, default=4)
     s.add_argument('--dry-run', action='store_true')
+    s = sub.add_parser('orca-launch')
+    s.add_argument('out', help='dispatch run output folder')
+    s.add_argument('id', help='piece id to launch via orca agent launch')
+    s.add_argument('--again', action='store_true', help='launch a new session even if already launched')
     s = sub.add_parser('ledger')
     s.add_argument('--last', type=int, default=30)
     sub.add_parser('whoami')
@@ -1356,8 +2106,10 @@ def main(argv):
     s = sub.add_parser('collect')
     s.add_argument('out')
     s.add_argument('id')
-    s.add_argument('--final-file', required=True, help="the worker's report (worker_done / worker-read output)")
-    s.add_argument('--dispatch', help='the Orca dispatch id, for worker-read later')
+    s.add_argument('--final-file', required=True, help="the worker's non-empty report (worker_done / agent read output)")
+    s.add_argument('--dispatch', help='the Orca session/dispatch id, for agent read / worker-read later')
+    s.add_argument('--session-json', help='JSON file from `orca agent read <id> --json` to verify state=done and non-empty answer')
+    s.add_argument('--verify-orca', action='store_true', help='run `orca agent read <id> --json` and verify state=done before collecting')
     s.add_argument('--failed', metavar='REASON', help='the worker reported failure (worker_done says it failed)')
     s.add_argument('--again', action='store_true', help='collect a piece that was already collected')
     a = ap.parse_args(argv)
@@ -1370,6 +2122,8 @@ def main(argv):
         return cmd_review(a)
     if a.cmd == 'collect':
         return cmd_collect(a)
+    if a.cmd == 'orca-launch':
+        return cmd_orca_launch(a)
     if a.cmd == 'skills':
         return cmd_skills(a)
     return cmd_run(a) if a.cmd == 'run' else cmd_ledger(a)

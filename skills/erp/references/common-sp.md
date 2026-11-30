@@ -118,6 +118,6 @@ WHERE A.ORGDIV = @ORGDIV
 - LEFT OUTER JOIN `MS011T` on `MAINCD = 'code kind'` and the code value. PK is `(MAINCD, SUBCD)`, so rows do not multiply. Several code kinds: one JOIN per kind with separate aliases (`B`, `B1`).
 - One `MS095T` JOIN per name (registrant `B1`, modifier `B2` …); PROJECT_B SPs from 2026-07 do this (7 SPs vs 2 with the function).
 - Check row counts: `MS095T`'s PK is `(USERID, PRSNNUM)`; `USERID` is unique today but the PK does not guarantee it. Where duplicates are possible, JOIN a derived `SELECT T.ORGDIV, T.USERID, MAX(T.USERNM) AS USERNM FROM MS095T T GROUP BY T.ORGDIV, T.USERID` (XD600100).
-- Do not swap existing function calls and JOINs unless asked.
+- Existing function calls follow the [task-type table](../../work/SKILL.md#scope): a rewrite replaces them with the JOIN; targeted and format-only keep them and list them.
 
 Measured (PROJECT_B, SQL Server 2019, 2026-11-20, one name over all ~580k receipt rows): JOIN ~0.08 s; function (inlined, default) ~1.1 s; two functions (registrant + modifier) ~2.3 s vs two JOINs ~0.09 s; function with inlining off ~13.7 s. For 1,000 rows both took 0.2–0.3 s. On servers without inlining (2017 or older, or `SYS.SQL_MODULES.IS_INLINEABLE = 0`) the function is far slower, so JOIN is the default there.

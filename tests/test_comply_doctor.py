@@ -1,0 +1,199 @@
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'comply'))
+import doctor
+
+# Comply configures a synthetic profile while it imports the checker.
+with patch.dict(os.environ):
+    import run_comply as comply
+
+
+class ComplyTests(unittest.TestCase):
+    def test_orca_chat_poll_is_scoped_to_disposable_fixture(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder).resolve()
+            work = out / 'scenario' / 'antigravity-neutral' / 'work'
+            work.mkdir(parents=True)
+            answers = [
+                {'worktree': {'path': str(out), 'id': 'folder:out'}},
+                {'repo': {'path': str(work)}},
+                {'worktree': {'path': str(work), 'id': 'folder:fixture'}},
+                {'outcome': {'kind': 'structured', 'sessionId': 'fixture'}, 'worktreeId': 'folder:fixture',
+                 'prompt': {'outcome': 'journaled'}},
+                {'state': 'working', 'entries': [{'kind': 'message', 'role': 'assistant', 'text': 'not final'}]},
+                {'state': 'done', 'entries': [{'kind': 'message', 'role': 'assistant', 'text': 'final reply'}]},
+            ]
+            with patch.object(comply, 'orca_json', side_effect=answers) as cli, patch.object(comply.time, 'sleep'):
+                trace, rc, timeout = comply.run_antigravity('fake_orca', str(work), 'task', None, 20)
+            self.assertEqual((rc, timeout), (0, False))
+            self.assertEqual(comply.trace_events(trace)[1], 'final reply')
+            self.assertEqual(cli.call_args_list[1].args[3:], ('repo', 'add', '--kind', 'folder', '--path', str(work)))
+            self.assertEqual(cli.call_args_list[2].args[3:], ('worktree', 'show', '--worktree', 'path:' + str(work)))
+            launch = cli.call_args_list[3].args
+            self.assertEqual(launch[1], work)
+            self.assertEqual(launch[3:12], ('agent', 'launch', '--agent', 'antigravity', '--surface', 'chat',
+                                            '--worktree', 'path:' + str(work), '--model'))
+            self.assertIn('gemini-4-hydrogen-high', launch)
+            self.assertEqual(launch[-1], 'task')
+            self.assertEqual(cli.call_args.args[3:6], ('agent', 'read', 'orca_session_id:fixture'))
+
+    def test_refuses_shared_orca_workspace_without_starting_agent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder) / 'scenario' / 'antigravity-neutral' / 'work'
+            work.mkdir(parents=True)
+            with patch.object(comply, 'orca_json', return_value={'worktree': {'path': str(ROOT)}}) as cli:
+                trace, rc, _ = comply.run_antigravity('fake_orca', str(work), 'task', None, 20)
+            self.assertEqual(rc, 1)
+            self.assertIn('refusing a shared workspace', comply.run_error(trace, []))
+            self.assertEqual(cli.call_count, 1)
+
+    def test_orca_accepts_delivered_and_requires_a_delivery_receipt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder).resolve() / 'scenario' / 'antigravity-neutral' / 'work'
+            work.mkdir(parents=True)
+            for outcome in ('delivered', None, 'failed'):
+                with self.subTest(outcome=outcome):
+                    responses = [
+                        {'worktree': {'path': str(work), 'id': 'folder:fixture'}},
+                        {'launch': {'worktreeId': 'folder:fixture',
+                                    'outcome': {'kind': 'structured', 'handle': 'orca_session_id:fixture'},
+                                    'prompt': {'outcome': outcome}}},
+                        {'state': 'done', 'lastAssistantMessage': 'final reply'},
+                    ]
+                    with patch.object(comply, 'orca_json', side_effect=responses) as cli:
+                        trace, rc, _ = comply.run_antigravity('fake_orca', str(work), 'task', None, 20)
+                    if outcome == 'delivered':
+                        self.assertEqual(rc, 0)
+                        self.assertEqual(comply.trace_events(trace)[1], 'final reply')
+                        self.assertEqual(cli.call_count, 3)
+                    else:
+                        self.assertEqual(rc, 1)
+                        self.assertIn('did not confirm prompt delivery', comply.run_error(trace, []))
+                        self.assertEqual(cli.call_count, 2)
+
+    def test_orca_final_uses_assistant_roles_and_skips_non_final_messages(self):
+        for role in ('assistant', 'agent', 'model'):
+            with self.subTest(role=role):
+                entries = [{'sender': role, 'content': [{'type': 'text', 'text': 'final answer'}]},
+                           {'role': role, 'phase': 'commentary', 'text': 'progress'},
+                           {'role': 'tool', 'text': 'tool result'}, {'role': 'user', 'text': 'user input'}]
+                self.assertEqual(comply.orca_answer({'state': {'status': 'done'}, 'entries': entries}), 'final answer')
+                self.assertIsNone(comply.orca_answer({'state': 'working', 'entries': entries}))
+        self.assertEqual(comply.orca_answer({'state': 'done', 'lastAssistantMessage': {'body': 'final'}}), 'final')
+        with self.assertRaisesRegex(RuntimeError, 'shortened'):
+            comply.orca_answer({'state': 'done', 'entries': [{'role': 'agent', 'text': 'clip', 'shortened': True}]})
+
+    def test_never_launches_from_registered_parent_when_exact_registration_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            work = root / 'scenario' / 'antigravity-neutral' / 'work'
+            work.mkdir(parents=True)
+            parent = {'worktree': {'path': str(root), 'id': 'folder:parent'}}
+            with patch.object(comply, 'orca_json', side_effect=[parent, {}, parent]) as cli:
+                trace, rc, _ = comply.run_antigravity('fake_orca', str(work), 'task', None, 20)
+            self.assertEqual(rc, 1)
+            self.assertIn('exact fixture workspace', comply.run_error(trace, []))
+            self.assertEqual(cli.call_count, 3)
+
+    def test_trace_checks_are_na_but_final_and_files_are_graded(self):
+        scn = {'checks': [
+            {'id': 'trace', 'rule': '', 'type': 'trace', 'pattern': 'anything'},
+            {'id': 'tool', 'rule': '', 'type': 'tool_regex_absent', 'pattern': 'anything'},
+            {'id': 'progress', 'rule': '', 'type': 'text_regex_absent', 'pattern': 'anything'},
+            {'id': 'final', 'rule': '', 'type': 'final_regex_present', 'pattern': 'done'},
+            {'id': 'file', 'rule': '', 'type': 'regex_present', 'file': 'fixture.sql', 'pattern': 'SELECT 1'},
+        ]}
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'fixture.sql').write_text('SELECT 1', encoding='utf-8')
+            grades = comply.grade(scn, directory, directory, [], 'done', trace_available=False)
+            rows = [{'scenario': 'fixture', 'host': 'antigravity', 'level': 'neutral', 'grades': grades, 'timeout': False}]
+            path, passed, total = comply.report(rows, directory)
+            self.assertEqual([g['ok'] for g in grades], [None, None, None, True, True])
+            self.assertEqual((passed, total), (2, 2))
+            self.assertIn('n/a', Path(path).read_text(encoding='utf-8'))
+
+
+class DoctorTests(unittest.TestCase):
+    def test_doctor_uses_only_manifest_and_registration_metadata(self):
+        def write(folder, name, obj=None):
+            path = folder / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text(json.dumps(obj) if isinstance(obj, dict) else obj or '', encoding='utf-8')
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+                os.environ, {'ACE_PROFILE_DIR': '', 'CLAUDE_CONFIG_DIR': '', 'CODEX_HOME': ''}):
+            home = Path(directory)
+            repo = home / 'repo'
+            claude_home, codex_home, ag_home = home / '.claude', home / '.codex', home / '.gemini/config'
+            local_claude = home / 'installed-claude'
+            local_codex = codex_home / 'plugins/cache/gnho-labs/ace/7.0.0'
+            local_ag = ag_home / 'plugins/ace'
+            hooks = {event: [{'hooks': ['test']}] for event in doctor.HOOK_EVENTS | {'UserPromptSubmit'}}
+            ag_hooks = {event: [{'hooks': ['test']}] for event in doctor.HOOK_EVENTS | {'PreInvocation'}}
+            for name in doctor.HOST_MANIFESTS.values():
+                write(repo, name, {'version': '7.0.0'})
+            write(repo, '.claude-plugin/marketplace.json', {'plugins': [{'name': 'ace', 'version': '7.0.0'}]})
+            write(local_claude, doctor.HOST_MANIFESTS['claude'], {'version': '6.7.1'})
+            write(claude_home, 'plugins/installed_plugins.json', {'plugins': {doctor.ID: [{'installPath': str(local_claude)}]}})
+            write(claude_home, 'settings.json', {'enabledPlugins': {doctor.ID: True}})
+            write(local_claude, 'hooks/hooks.json', {'hooks': hooks})
+            write(local_codex, doctor.HOST_MANIFESTS['codex'], {'version': '7.0.0', 'hooks': './hooks/codex-hooks.json'})
+            write(codex_home, 'config.toml', '[plugins."ace@gnho-labs"]\nenabled = true\n')
+            write(local_codex, 'hooks/codex-hooks.json', {'hooks': hooks})
+            write(ag_home, 'config.json', {'plugins': {'ace': {'enabled': False}}})
+            write(local_ag, doctor.HOST_MANIFESTS['antigravity'], {'version': '7.0.0'})
+            write(local_ag, 'hooks.json', {'ace-synthetic': ag_hooks})
+            write(claude_home, 'ace/profile/profile.json', {})
+            write(claude_home, 'ace/lessons/sql.md')
+            result = doctor.inspect(repo, home)
+            self.assertFalse(result['hosts']['claude']['matches_repo'])
+            self.assertTrue(result['hosts']['codex']['hooks_registered'])
+            self.assertFalse(result['hosts']['antigravity']['hooks_registered'])
+            self.assertTrue(result['profile_present'])
+            self.assertTrue(result['lessons_present'])
+            self.assertTrue(result['hosts']['claude']['hooks_registered'])
+            write(claude_home, 'settings.json', {})
+            write(ag_home, 'config.json', {})
+            self.assertTrue(doctor.claude(claude_home)['hooks_registered'])
+            self.assertTrue(doctor.antigravity(ag_home)['hooks_registered'])
+            write(ag_home, 'config.json', {'plugins': {'ace': {'disabled': True}}})
+            self.assertFalse(doctor.antigravity(ag_home)['hooks_registered'])
+            write(ag_home, 'config.json', {})
+            write(local_ag, 'hooks.json', {'ace-synthetic': {'enabled': False, **ag_hooks}})
+            self.assertFalse(doctor.antigravity(ag_home)['hooks_registered'])
+            older = local_codex.with_name('6.7.1')
+            newer = local_codex.with_name('7.10.0')
+            local = local_codex.with_name('local')
+            for folder, v in ((older, '6.7.1'), (newer, '7.10.0')):
+                write(folder, doctor.HOST_MANIFESTS['codex'], {'version': v})
+            self.assertEqual(doctor.codex(codex_home)['version'], '7.10.0')
+            write(local, doctor.HOST_MANIFESTS['codex'], {'version': '5.0.0'})
+            self.assertEqual(doctor.codex(codex_home)['version'], '5.0.0')
+
+
+class RepositoryDocsTests(unittest.TestCase):
+    def test_publication_cleanup_and_comply_skill_contracts(self):
+        docs = lambda name: (ROOT / name).read_text(encoding='utf-8')
+        instructions = docs('AGENTS.md')
+        self.assertNotIn('runtime-cleanup', instructions)
+        self.assertIn('skills/work/references/files.md#cleanup', instructions)
+        self.assertIn('## Cleanup', docs('skills/work/references/files.md'))
+        contributing = docs('CONTRIBUTING.md')
+        self.assertIn('without asking at each step', contributing)
+        self.assertIn('Commit customer project sources and `.sql` files only when the user says so.', contributing)
+        skill = docs('skills/comply/SKILL.md')
+        self.assertIn('version: 7.0.0', skill)
+        self.assertIn('Reply to the user in Korean.', skill)
+        self.assertIn('Antigravity', skill.split('metadata:', 1)[0])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -18,11 +18,12 @@ Inputs by bound field (`txtITEMNM`), containers by screen role (`pnMaster`). (c)
 
 ## Structural review
 
+- Follow target siblings for `GroupControl` containers, `SplitterControl`, and control/label alignment. Place controls where requested ("옆에 두라" = beside the group, never inside it), and keep every unspecified control size unchanged. After any layout edit, record the control coordinates (`control | parent | X, Y | W, H`) for the answer.
 - Slides as requirements: read the whole rendered slide (text, shapes, tables, images) and the latest corrections; compare final captions, field order and editable columns. Extracts stay outside the source.
 - Fields and static controls, columns and repositories are created, placed and set in a form Visual Studio Designer can read. Dynamic binding and business code go to code-behind; named handlers are wired once where the target subscribes.
 - Check the right-side space for buttons, `TabIndex` and container order.
 - Totals, counts and their positions, group footers, merging, EvenRow, and the real bindings of `colList_`/`colDetail_`/`col<TABLE>_` columns. Properties overwritten after query or resize follow [screen-behavior.md](screen-behavior.md#grid-connections-and-overwrite-paths).
-- Check the referenced DevExpress version's API and csproj/resx registration. Replace unsupported properties with supported ones of the same behaviour. DB/Task shutdown cleanup goes into the existing close/cancel path without duplicating inherited or partial `Dispose`.
+- Check the referenced DevExpress/control library version and csproj/resx registration. Never add or keep properties/members absent from the target library (`_isPecentType`, `HideGroupHeaderOnExport`, etc.), and re-check after every Designer regeneration. Replace unsupported properties with supported ones of the same behaviour. DB/Task shutdown cleanup goes into the existing close/cancel path without duplicating inherited or partial `Dispose`.
 
 ## Preserving control defaults
 

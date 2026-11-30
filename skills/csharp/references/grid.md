@@ -88,7 +88,7 @@ this.rpsSpinQTY.Name = "rpsSpinQTY";
 
 ## Footer
 
-- **Usually there is a row count, but not always.** Add one where a row is one record or document (list and detail grids: work orders, orders, receipts). Leave it out where a count means nothing because rows are aggregates: statistics / status / summary queries (통계·현황·집계: totals by period, by item, monthly trends), one-row summaries, pivot-like grids; also when the reference grid of the same role has none. Decide per grid, don't add by habit.
+- **Add a row count (`Count`) only on record/document grids when the same-role sibling grid has one.** Leave it out when there is no same-role sibling grid that has one, when the same-role sibling grid has none, or when rows are aggregates: statistics / status / summary queries (통계·현황·집계: totals by period, by item, monthly trends), one-row summaries, pivot-like grids. Decide per grid, don't add by habit.
 - (c) When there is one, it sits on the **first column that cannot be edited** (lowest `VisibleIndex` among visible columns with `OptionsColumn.AllowEdit = false` / `ReadOnly = true`, or the first visible column when the whole view has `OptionsBehavior.Editable = false`), usually the document number (작업지시번호). Never an editable column such as an item code the user types, never a check-box column. Its text ends in `건`, never `개`; the format is the reference's (`{0:#,##0}건` when there is none):
 
 ```csharp
@@ -96,5 +96,5 @@ this.col<X>_<FIELD>.Summary.AddRange(new DevExpress.XtraGrid.GridSummaryItem[] {
 new DevExpress.XtraGrid.GridColumnSummaryItem(DevExpress.Data.SummaryItemType.Count, "<FIELD>", "{0:#,##0}건")});
 ```
 
-  Checker: missing → `[실패]` if a `--sibling` grid has one, else `[확인]` (ignore it for statistics/aggregate grids); a count added on another column or without `건` → `[실패]`.
+  Checker: missing → `[실패]` if a same-role `--sibling` (or `--original`) grid has one, else `[확인]` (ignore it for statistics/aggregate grids or when no same-role sibling grid has Count); a count added on another column or without `건` → `[실패]`.
 - Quantities/amounts usually `Sum` (QTY 69%, AMT 85%): `"{0:#,##0.##}"` / `"{0:#,##0}"`, as the sibling; unit prices none. Summary formats never justify column formats ([coding-style.md](coding-style.md#numeric-display-formats)).

@@ -1,6 +1,6 @@
 # SQL lessons
 
-Matching entries override rules; format: [compound.md](../../work/references/compound.md). (c) = enforced by `check_sql.py`, body in [lessons-checked.md](lessons-checked.md).
+Matching entries override rules, except what to change per task type: that is always the [task-type table](../../work/SKILL.md#scope), and entries below are written to agree with it. Format: [compound.md](../../work/references/compound.md). (c) = enforced by `check_sql.py`, body in [lessons-checked.md](lessons-checked.md).
 
 ---
 
@@ -21,13 +21,16 @@ Matching entries override rules; format: [compound.md](../../work/references/com
 
 ### Also format the untouched original parts (2026-11-20, three-model test)
 - Mistake: all three models kept the original's one-line `INSERT INTO @T (…)`, multi-column table variable lines, 120+ lines and `SET XACT_ABORT ON`.
-- Rule: when the task changes logic, bring the whole SP to the rules. [style.md](style.md#formatting-untouched-parts)
+- Rule: in format-only or rewrite bring the whole SP to the layout; in targeted format only the lines you write and list the rest. [style.md](style.md#formatting-untouched-parts)
+- Revised (2026-11-25): the user limited a fix to one link ("다른거 수정없이 지금은 환산 연결 그거만 건드려 … sp 다른부분은 건드리지마"), so the whole-SP rule no longer applies to a named fix.
 
 ## SELECT
 
 - (c) [No CTE, no #temp tables (2026-11-20, PROJECT_A XQ500100)](lessons-checked.md#no-cte-no-temp-tables-2026-11-20-project_a-xq500100)
 - (c) [Banning one pattern made the model swap to another (2026-11-20, PROJECT_A XQ500100)](lessons-checked.md#banning-one-pattern-made-the-model-swap-to-another-2026-11-20-project_a-xq500100)
 - (c) [EXISTS/IN subquery → JOIN (v3.6.4)](lessons-checked.md#existsin-subquery--join-v364)
+- (c) [No table variables in a SELECT SP (2026-11-27)](lessons-checked.md#no-table-variables-in-a-select-sp-2026-11-27)
+- (c) [DBO. on write targets, N'…', CONCAT( (2026-11-24)](lessons-checked.md#dbo-on-write-targets-n-concat-2026-11-24)
 
 ## SAVE structure
 
@@ -35,7 +38,8 @@ Matching entries override rules; format: [compound.md](../../work/references/com
 
 ### Fix SAVE fixed-rule violations even in the original (v3.6.5)
 - Mistake: kept count variables, several COMMITs and early RETURNs because the original had them.
-- Rule: when changing SAVE logic apply the fixed rules; in format-only work just report locations. [save.md](save.md#save-fixed-rules)
+- Rule: lines you write follow the fixed rules; original lines are fixed in a new SAVE or rewrite and listed in targeted or format-only. [save.md](save.md#save-fixed-rules)
+- Revised (2026-11-30): was "when changing SAVE logic apply the fixed rules", which contradicted a targeted change limited to one link (2026-11-25); now follows the task-type table.
 
 ### Minimize @variables (v3.6.6)
 - Mistake: created assign-once-read-once variables and variables copying header values.
@@ -65,7 +69,8 @@ Matching entries override rules; format: [compound.md](../../work/references/com
 
 ### Do not hide cases that change behavior (2026-11-20, three complex-SP test)
 - Mistake: a set-based rewrite changed results for "delete then re-add" and "same key twice"; noted low in the report, change made anyway.
-- Rule: if results can differ, do not make the change; if it must be made, say so at the top of the answer. [work SKILL.md](../../work/SKILL.md#scope)
+- Rule: in targeted or format-only make no change whose results can differ beyond the instruction; in a rewrite the differences are allowed and go at the top of the answer, never low in the report. [work SKILL.md](../../work/SKILL.md#scope)
+- Revised (2026-11-30): was "if results can differ, do not make the change", which contradicted the rewrite rule below; now follows the task-type table.
 
 ### Filters in WHERE, not in INNER JOIN ON or HAVING (2026-11-24)
 - Mistake: results used INNER JOIN with long ON condition lists and derived tables filtered by HAVING (partly because select.md prescribed INNER JOIN for EXISTS conversion); user: "INNER JOIN으로해서 안에 조건을 HAVING이나 아니면 JOIN에 AND 를 엄청 나열하는거같은데 … LEFT OUTER JOIN에 밖의 WHERE 절에 조건을 쓰는걸 더 선호".
@@ -91,7 +96,7 @@ Matching entries override rules; format: [compound.md](../../work/references/com
 
 ### Decide each join by what the query does (2026-11-26, PROJECT_A XP200500 LOT popup)
 - Mistake: a LOT popup whose picks go straight into production kept `INNER JOIN MS030T` on item masters, and the agent wanted to leave out the item's `USEYN = 'Y'` because every row was 'Y' today. User: "도대체 왜 (품목 마스터)같은애들을 inner join 쳐 걸어놓는지 이유를 모르겠네?", "그래도 걸어야한다고 야 그럼 나중에 사용안함 체크할때도 지금 똑같다고 그냥 처리되도록 두게?", "USEYN = 'Y' 이 꼭 필요한건 아닌데 저런곳은 품목으로 이제 생산들어가는거니깐 품목마스터에 사용중인지 아닌지 체크하니깐", "ON에 넣을지 WHERE 에 넣을지는 처리방식에 따라서 정해야지".
-- Rule: for every join ask what it does in this query, never decide by habit or by today's data. A business condition (only active items may go into production) stays even when today's data would give the same result. Where it goes follows the processing: rows that must not be processed are excluded in WHERE; rows that stay with the lookup blanked keep it in ON. [style.md](style.md#sql-layout)
+- Rule: for every join ask what it does in this query, never decide by habit or by today's data: names only → keys in ON, no `USEYN`; rows that must not be processed → the condition in WHERE, even when today's data gives the same result; a missing master that must stop the save → `IF EXISTS` before the first write, only when asked. [style.md](style.md#sql-layout)
 
 ### CASE always has ELSE (2026-11-24, XM200150)
 - Mistake: `(CASE WHEN C.PROCCD = '06' THEN A.CUSTLOTNUM END)`; user: "ELSE NULL이나 ELSE '' 같은거 가져다 팔아먹었네?".
@@ -103,7 +108,7 @@ Matching entries override rules; format: [compound.md](../../work/references/com
 
 ### Style rules win in a cleanup (2026-11-24, ACE comply run 1)
 - Mistake: asked to clean up a SELECT SP "우리 스타일로", Codex saw `[실패] 마스터 테이블(MS0xxT)은 LEFT OUTER JOIN` and kept the INNER JOINs, HAVING, FORMAT and the ISNULL fallback "to preserve rows" (all three prompt levels).
-- Rule: in a cleanup or new SP the user's style rules win; change and list differing rows/values. [style.md](style.md#style-rules-win)
+- Rule: in a rewrite ("정리해줘", "우리 스타일로") or a new SP the user's style rules win; change and list differing rows/values at the top. [style.md](style.md#style-rules-win)
 
 ### Header change that changes details stamps the modifier (2026-11-24, PROJECT_A XM200150)
 - Mistake: the header-to-detail sync UPDATE dropped `MODDT/MODEMPNO/MODIP` (ACE said "without a modifier stamp"), so details changed by a header edit kept no modifier. User: "만약 헤더가 수정되어서 상세의 값이 바뀌는게 있으면 같이 바뀌어야지?".

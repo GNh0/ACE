@@ -10,7 +10,7 @@ Fill it for every changed SELECT/SAVE path. One side matching is not done.
 | Round trip | Query → save unchanged → query: quantity, amount, sequence unchanged (same row unit for SELECT and SAVE) | same |
 | Exclusion/edge | Completed previous/current process rows, the document's own quantity in EDIT, partial composite-key mismatch, unrequested WORKTYPE branches, NULL/empty/0, several rows / no selection | same |
 
-Give the reason for any cell that does not apply. Do not run on production or an unknown DB. If you could not run, write the line `실행 검증: 하지 않음 - <이유>` in the answer exactly.
+Give the reason for any cell that does not apply. Run only as the [DB mode](../../work/references/db-modes.md) allows; never test on a protected DB. If you could not run, write the line `실행 검증: 하지 않음 - <이유>` in the answer exactly.
 
 ## Applied check (hash)
 

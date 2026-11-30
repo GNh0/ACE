@@ -1,0 +1,4 @@
+XX450T (문서 목록)
+  ORGDIV  VARCHAR(2)    사업부
+  DOCNUM  VARCHAR(20)   문서번호
+  CLOSEYN CHAR(1)       마감 여부

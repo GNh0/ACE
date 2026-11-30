@@ -1,6 +1,6 @@
 # in-house framework: FrmBase data binding and DB calls
 
-Verified in PROJECT_A's `ExampleSystemPlatform/ExampleLib.DevBase` and `ExampleLib.DataBase`. In other checkouts check the overloads and real calls first. Below are where to find the implementation and the data contract. Project-only differences (PROJECT_A `EditMode`): [projects](../projects/PROJECT_A.md).
+Verified in PROJECT_A's `ExampleSystemPlatform/ExampleLib.DevBase` and `ExampleLib.DataBase`. In other checkouts check the overloads and real calls first. Below are where to find the implementation and the data contract. Project-only differences (PROJECT_A `EditMode`): the local profile's `<profile>/projects/PROJECT_A.md` ([profile](profile.md)).
 
 ## Library behaviour
 

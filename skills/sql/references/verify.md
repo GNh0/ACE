@@ -1,18 +1,22 @@
 # Execution verification (EDD)
 
-Filling the scenario table is not verification. SAVE SPs with perfect static review have still failed when actually run. **If you can run it, running is the default; static review is only for when you cannot.**
+Filling the scenario table is not verification. SAVE SPs with perfect static review have still failed when actually run. **Running is the default whenever the DB mode allows it; static review is only for when it does not.**
 
 ## 1. Is it safe to run
 
-| Target DB | Do |
-| --- | --- |
-| The user called it a dev DB, or allowed test runs on it in this task | Verify by running |
-| Production, or unknown | Do not run. Static review only, evidence `미확인`. Ask the user to run |
+The [DB modes](../../work/references/db-modes.md) decide; read the user's words against that table before the first call:
 
-- Verification is a **read query**, or runs **inside a transaction that is fully rolled back**. Leave no data.
+| Mode | Verification here |
+| --- | --- |
+| text only | No run on any DB. Static review only, evidence `정적 대조` with the reason |
+| test with rollback (default) | Read queries, or one batch inside a transaction that is fully rolled back, on a non-protected DB. Leave no data |
+| keep test data | As above, but commit; report the DB and the keys left |
+| apply | Only the named objects/rows on the named DB; then the [applied check](verify-report.md#applied-check-hash) |
+
+A protected DB (`protected_db`) is never used for test runs; with no apply instruction on it, write `미확인` and the command the user can run.
 - During a rollback test the transaction locks target and numbering tables. Others use the same DB: keep it to one short batch and never leave a transaction open into the next call.
 - To run an SP not yet applied:
-  - With permission to apply to the dev DB, ALTER it and then test.
+  - In apply mode on that DB, ALTER it and then test.
   - Otherwise create `CREATE PROCEDURE #sp_XX000100_SAVE` (session temp procedure). Do not create new permanent objects.
   - `CREATE PROCEDURE` must be the first statement of its batch, so create and run in separate calls. A temp procedure is visible only to its session: check both calls have the same `@@SPID`.
   - Inside a temp procedure `OBJECT_NAME(@@PROCID)` is NULL, so `SP_LOG_XML` logs an empty SP name. It is rolled back, so fine.

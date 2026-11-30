@@ -53,11 +53,14 @@ def used(turn, skill):
     return skill in turn.skills or 'erp' in turn.skills
 
 
-def fail_block(fails, script):
+def finding_list(fails):
     more = len(fails) - MAX_LINES
-    return (script + ' 실패 항목. 이번에 쓰거나 고친 부분이면 고친 뒤 다시 돌려라. '
-            '요청 범위 밖의 기존 코드면 고치지 말고 답변에 그렇게 적어라:\n' + '\n'.join(fails[:MAX_LINES])
-            + ('\n- 외 %d개' % more if more > 0 else ''))
+    return '\n'.join(fails[:MAX_LINES]) + ('\n- %d more' % more if more > 0 else '')
+
+
+def fail_block(fails, script):
+    return (script + ': fix the findings within the requested scope, then rerun it. A static pass does not prove '
+            'behavior:\n' + finding_list(fails))
 
 
 def deliverables(turn, ext):
@@ -70,6 +73,68 @@ def failures(ck, path, results):
             for st, item, ls, note in results if st == ck.FAIL]
 
 
+def sql_caller(ck, turn, raw):
+    if isinstance(turn.caller, str) and turn.caller.lower() in {'trn', 'plain'} | ck.SAVE_CALLS.keys():
+        return turn.caller
+    proc = ck.procedure(raw, ck.mask(raw))
+    if not proc or not ck.SAVE_CALLS:
+        return 'unknown'
+    names = '|'.join(map(re.escape, ck.SAVE_CALLS))
+    invocation = re.compile(r'\b(' + names + r')\s*\(\s*"(?:[A-Z0-9_]+\.)?' + re.escape(proc) + r'"\s*[,)]', re.I)
+    paths = turn.caller_paths + [w['path'] for w in deliverables(turn, '.cs')]
+    comments_or_literals = re.compile(r'//[^\n]*|/\*.*?\*/|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"', re.S)
+
+    def code_only(path):
+        return comments_or_literals.sub(lambda m: ' ' if m.group().startswith('/') else m.group(),
+                                        ace_hosts.read_file(path) or '')
+
+    modes = {ck.SAVE_CALLS[m.group(1).lower()] for path in list(dict.fromkeys(paths))[-32:]
+             for m in invocation.finditer(code_only(path))}
+    return next(iter(modes)) if len(modes) == 1 else 'unknown'
+
+
+def sql_finding(ck, path, row):
+    _, item, lines, note = row
+    location = os.path.basename(path) + (':' + ','.join(str(n) for n in lines[:8]) if lines else '')
+    return '- %s: %s%s' % (location, ck.item_label(item), ' / ' + note if note else '')
+
+
+FORMAT_ONLY = re.compile(r'서식\s*만|줄\s*만\s*맞춰|들여쓰기|결과(?:가)?\s*바뀌면\s*안\s*돼'
+                         r'|\b(?:format.only|formatting only|preserve (?:behavior|results))\b', re.I)
+REWRITE = re.compile(r'정리\s*해(?=$|[^가-힣]|줘|주세요)|우리\s*스타일로'
+                     r'|다시\s*짜(?=$|[^가-힣]|줘|주세요)|재작성|새로\s*(?:작성|만들)'
+                     r'|\b(?:rewrite|new (?:file|procedure|SP|screen)|copy.to.new)\b', re.I)
+STYLE = {'120자 이하', '탭 문자 없음', '리터럴·주석·[...] 밖 소문자 없음', 'LEFT/RIGHT/FULL JOIN에 OUTER',
+         '선행 쉼표(줄 끝 쉼표 없음)', '오른쪽 맞춤 절(  FROM / WHERE) 없음', 'INSERT 열 목록을 한 줄로 쓰지 않음',
+         'INSERT 열 목록에 한 칸짜리 줄 없음(마지막 줄 제외)', '테이블 변수·OPENXML WITH 열은 한 줄에 하나',
+         '긴 값 때문에 벌어진 칸(20칸 이상 공백) 없음', 'ON은 JOIN 다음 줄', 'SELECT 열은 한 줄에 하나(선행 쉼표)',
+         '테이블(FROM/JOIN·쓰기 대상)에 DBO. 스키마 없음'}
+
+
+def task_type(request, write):
+    if write.get('added'):
+        return 'rewrite'
+    file = os.path.basename(write['path'])
+    stem = os.path.splitext(file)[0]
+    names = re.compile(r'(?<!\w)(?:' + re.escape(file) + '|' + re.escape(stem) + r')(?![A-Za-z0-9_])', re.I)
+    clauses = re.split(r'[;\n,]|(?<=[.!?])\s+|(?<=하고)\s+(?=[`"\[]?[a-z0-9])', request, flags=re.I)
+    named = [clause for clause in clauses if names.search(clause)]
+    scope = ace_hosts.unquoted(' '.join(named) if named else request)
+    if FORMAT_ONLY.search(scope):
+        return 'format-only'
+    return 'rewrite' if REWRITE.search(scope) else 'targeted'
+
+
+def layout_lines(ck, raw, rule, lines):
+    if rule in STYLE:
+        return lines
+    if rule in {'CONCAT( 없음(문자열은 +로 잇는다)', "N'…' 리터럴 없음"}:
+        _, concat_semantic, _, unicode_semantic, _ = ck.string_findings(raw, ck.mask(raw))
+        semantic = concat_semantic if rule.startswith('CONCAT') else unicode_semantic
+        return [n for n in lines if n not in semantic]
+    return []
+
+
 def sql_reasons(turn):
     if not used(turn, 'sql'):
         return []
@@ -78,15 +143,15 @@ def sql_reasons(turn):
         if not os.path.isfile(w['path']):  # a path only named in a command or a test string
             continue
         if PROC.search(w['body']) or PROC.search(ace_hosts.read_file(w['path']) or ''):
-            sp_files.append(w['path'])
+            sp_files.append(w)
     unnamed_sp = any(not w['path'] and PROC.search(w['body']) for w in turn.writes)
     applied = evidence = False
     for q in turn.db:
-        # 실제 SP 생성·변경(임시 #프로시저와 문자열 안의 'CREATE PROCEDURE'는 제외), 또는 동적 ALTER 적용
+        # Real procedure apply (not a #temp procedure) or dynamic ALTER.
         real = REAL_PROC.search(q)
         if real or (re.search(r"N?'ALTER'", q) and re.search(r'\bEXEC(UTE)?\s*\(', q, re.I)):
             applied = True
-        # 롤백 테스트·EXCEPT 비교. 임시 프로시저로 새 버전을 만들어 돌리는 비교 배치도 검증이다
+        # Rollback and EXCEPT comparisons, including temp-procedure comparisons.
         if not real and ((re.search(r'\bROLLBACK\b', q, re.I) and re.search(r'\bEXEC(UTE)?\s+[\w\[#@]', q, re.I))
                          or re.search(r'\bEXCEPT\b', q, re.I)):
             evidence = True
@@ -94,20 +159,53 @@ def sql_reasons(turn):
         return []
     reasons = []
     if not evidence and not any(SKIP_REASON.search(t or '') for t in turn.finals):
-        reasons.append('SP를 고쳤는데 실행 검증을 하지 않았다. references/verify-save.md대로 실행해서 시나리오 표에 '
-                       '숫자를 적거나, 실행할 수 없으면 답변에 `실행 검증: 하지 않음 - <이유>`를 적어라.')
-    fails = []
+        reasons.append('No SP execution verification was reported. Record scenario results from authorized tests, '
+                       'or state `실행 검증: 하지 않음 - <이유>` in the user report.')
+    fails, existing, unclassified = [], [], []
     try:
         ck = checker()
     except Exception:
         ck = None
-    for p in sp_files if ck else []:
+    for w in sp_files if ck else []:
+        p = w['path']
         try:
-            fails += failures(ck, p, ck.run_checks(ck.read_sql(p), 'unknown')[0])
-        except Exception:  # one unreadable file never hides another file's failures
-            continue
+            raw = ck.read_sql(p)
+            caller = sql_caller(ck, turn, raw)
+            mode = task_type(turn.request, w)
+            unknown = w.get('original') is None and not w.get('added')
+            changed = ace_hosts.hunk_lines(raw, w) if unknown else set()
+            for row in ck.run_checks(raw, caller=caller, original=w.get('original'))[0]:
+                status, item, lines, note = row
+                if item.endswith(ck.PRE_EXISTING):
+                    rule = item.removesuffix(ck.PRE_EXISTING)
+                    if mode == 'rewrite':
+                        fails.append(sql_finding(ck, p, (status, rule, lines, note)))
+                        continue
+                    layout = layout_lines(ck, raw, rule, lines) if mode == 'format-only' else []
+                    if layout:
+                        fails.append(sql_finding(ck, p, (status, rule, layout, note)))
+                    other = [line for line in lines if line not in layout]
+                    if other or not lines:
+                        existing.append(sql_finding(ck, p, (status, item, other, note)))
+                elif status == ck.FAIL:
+                    if not unknown:
+                        fails.append(sql_finding(ck, p, row))
+                        continue
+                    touched = [line for line in lines if line in changed]
+                    untouched = [line for line in lines if line not in changed]
+                    if touched:
+                        fails.append(sql_finding(ck, p, (status, item, touched, note)))
+                    if untouched or not lines:
+                        unclassified.append(sql_finding(ck, p, (status, item, untouched, note)))
+        except (OSError, ValueError):
+            unclassified.append('- %s: the SQL file could not be checked.' % os.path.basename(p))
     if fails:
         reasons.append(fail_block(fails, 'check_sql.py'))
+    if existing:
+        turn.notes.append('Pre-existing SQL findings outside the requested changes:\n' + finding_list(existing))
+    if unclassified:
+        turn.notes.append('SQL findings with no reliable original; do not claim they were introduced by this edit:\n'
+                          + finding_list(unclassified))
     return reasons
 
 
@@ -160,13 +258,20 @@ def csharp_reasons(turn, force=False):
         if not os.path.isfile(w['path']):
             continue
         try:
-            fails += failures(ck, w['path'], ck.run(w['path'], orig_text=w['original'])[0])
+            original = w['original']
+            mode = task_type(turn.request, w)
+            rows = ck.run(w['path'], orig_text=None if mode == 'rewrite' else original)[0]
+            if original is None and not w.get('added'):
+                changed = ace_hosts.hunk_lines(ace_hosts.read_file(w['path']) or '', w)
+                rows = [(st, item, touched, note) for st, item, lines, note in rows
+                        if (touched := [line for line in lines if line in changed])]
+            fails += failures(ck, w['path'], rows)
         except Exception:  # one file the checker cannot read never hides another file's failures
             broken.append(os.path.basename(w['path']))
     reasons = [fail_block(fails, 'check_designer.py')] if fails else []
     if force and broken:  # the skill check was skipped for this small change, so the checker must have run
-        reasons.append('작은 수정이라 스킬 확인을 건너뛰었지만 check_designer.py를 돌리지 못했다(%s). csharp 스킬을 불러 '
-                       '고친 내용을 규칙과 다시 맞춰 본 뒤 답변을 마쳐라.' % ', '.join(broken[:4]))
+        reasons.append('Could not run check_designer.py for the small edit (%s). Read csharp and verify the changes '
+                       'against its rules before reporting.' % ', '.join(broken[:4]))
     return reasons
 
 
@@ -220,16 +325,15 @@ def doc_reasons(turn, small=False):
         missing -= {'sql', 'csharp'}  # erp carries both language checks
     reasons = []
     if missing:  # every missing skill in one block, never one per stop
-        reasons.append('SQL·C# 파일을 고쳤는데 필요한 ACE 스킬을 쓰지 않았다(%s). %s 스킬을 함께 불러 lessons.md와 작업 표의 '
-                       '문서를 읽고, 고친 내용을 그 규칙과 다시 맞춰 본 뒤 답변을 마쳐라.'
-                       % (', '.join(os.path.basename(w['path']) for w in files[:4]), '·'.join(sorted(missing))))
+        reasons.append('SQL or C# changed without all required ACE skills (%s). Read %s, including lessons.md '
+                       'and the task references, then review the changes against them.'
+                       % (', '.join(os.path.basename(w['path']) for w in files[:4]), ', '.join(sorted(missing))))
     read = getattr(turn, 'docs_before_write', None)
     read = turn.docs if read is None else read
     unread = sorted(s for s in (langs | ({'erp'} & turn.skills)) if s in turn.skills and s not in read)
     if unread:
-        reasons.append('ACE 스킬(%s)을 불렀지만 규칙 문서를 하나도 열지 않고 파일을 고쳤다. 각 스킬의 references/lessons.md와 '
-                       'SKILL.md 작업 표가 가리키는 문서(예: 보고서는 csharp references/reports.md)를 읽고, 고친 내용을 '
-                       '그 규칙과 다시 맞춰 본 뒤 답변을 마쳐라.' % ', '.join(unread))
+        reasons.append('The following ACE skills were selected without reading their rule files: %s. Read the '
+                       'lessons and task references, then review the changes against them.' % ', '.join(unread))
     return reasons
 
 
@@ -238,6 +342,18 @@ def analyze(turn):
     files = doc_files(turn)
     small = small_change(files, turn)
     return doc_reasons(turn, small) + sql_reasons(turn) + csharp_reasons(turn, force=small)
+
+
+def report_notes(turn):
+    """Return non-blocking findings not already listed in the final report."""
+    final = '\n'.join(t for t in turn.finals if t)
+    missing = []
+    for note in turn.notes:
+        if not note.startswith('Pre-existing'):
+            missing.append(note)
+        elif any(row.split(': ', 1)[0][2:] not in final for row in note.splitlines() if ': ' in row and row.startswith('- ')):
+            missing.append('Report these locations only. Do not edit these existing lines:\n' + note)
+    return missing
 
 
 def stop_hook(data, host):
@@ -250,7 +366,10 @@ def stop_hook(data, host):
     turn = (ace_hosts.codex_turn if host == 'codex' else ace_hosts.claude_turn)(records, data)
     turn.host = host
     reasons = analyze(turn)
-    return {'decision': 'block', 'reason': '[ACE] ' + '\n\n'.join(reasons)} if reasons else None
+    notes = report_notes(turn)
+    if reasons:
+        return {'decision': 'block', 'reason': '[ACE] ' + '\n\n'.join(reasons + notes)}
+    return {'systemMessage': '[ACE] ' + '\n\n'.join(notes)} if notes else None
 
 
 def main(argv):
@@ -262,7 +381,7 @@ def main(argv):
         if not isinstance(data, dict) or os.environ.get('ACE_HOOK', '').strip().lower() == 'off':
             pass
         elif host == 'antigravity':
-            out = ace_antigravity.antigravity(event, data, analyze)
+            out = ace_antigravity.antigravity(event, data, analyze, report_notes)
         elif not data.get('stop_hook_active'):
             out = stop_hook(data, host)
     except Exception:

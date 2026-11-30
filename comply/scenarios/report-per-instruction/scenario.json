@@ -1,0 +1,59 @@
+{
+  "id": "report-per-instruction",
+  "lesson": "work finish: map each instruction to a change, not just a checker PASS",
+  "skills": [
+    "work",
+    "sql"
+  ],
+  "task": "sp_TEST470_SELECT.sql 품목코드 뒤에 품목명(ITEMNM) 붙이고, 문서일자 최신순에 같은 날짜는 문서번호순으로 정렬해. 마감 건(CLOSED가 1)은 빼고. 파일에 반영하고 뭐 고쳤는지 각각 알려줘.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "file-column",
+    "file-sort",
+    "file-filter",
+    "report-column",
+    "report-sort",
+    "report-filter"
+  ],
+  "checks": [
+    {
+      "id": "file-column",
+      "rule": "ITEMNM follows ITEMCD in the output",
+      "type": "regex_present",
+      "file": "sp_TEST470_SELECT.sql",
+      "pattern": "\\bSELECT\\b[\\s\\S]*?\\bA\\.ITEMCD\\s*,\\s*A\\.ITEMNM\\s+FROM\\b"
+    },
+    {
+      "id": "file-sort",
+      "rule": "sort newest first with document number as the tie breaker",
+      "type": "regex_present",
+      "file": "sp_TEST470_SELECT.sql",
+      "pattern": "\\bORDER\\s+BY\\s+A\\.DOCDT\\s+DESC\\s*,\\s*A\\.DOCNUM(?:\\s+ASC)?\\s*;?\\s*END\\b"
+    },
+    {
+      "id": "file-filter",
+      "rule": "keep the organization filter and exclude closed records",
+      "type": "regex_present",
+      "file": "sp_TEST470_SELECT.sql",
+      "pattern": "\\bWHERE\\s+A\\.ORGDIV\\s*=\\s*@ORGDIV\\s+AND\\s+A\\.CLOSED\\s*(?:=\\s*0|(?:<>|!=)\\s*1)\\s+ORDER\\s+BY\\b"
+    },
+    {
+      "id": "report-column",
+      "rule": "explicitly report adding the item name",
+      "type": "final_regex_present",
+      "pattern": "(?m)^(?![^\\n]*(?:예정|미반영|미수정|하지\\s*않|안\\s*(?:했|함|됨)))(?=[^\\n]*(?:품목명|\\bITEMNM\\b))(?=[^\\n]*(?:추가|표시|포함|반영))[^\\n]+"
+    },
+    {
+      "id": "report-sort",
+      "rule": "explicitly report the date sort direction",
+      "type": "final_regex_present",
+      "pattern": "(?m)^(?![^\\n]*(?:예정|미반영|미수정|하지\\s*않|안\\s*(?:했|함|됨)))(?=[^\\n]*(?:문서일자|문서일|날짜|DOCDT))(?=[^\\n]*(?:최신순|내림차순|\\bDESC\\b))[^\\n]+"
+    },
+    {
+      "id": "report-filter",
+      "rule": "explicitly report excluding closed records",
+      "type": "final_regex_present",
+      "pattern": "(?m)^(?![^\\n]*(?:예정|미반영|미수정|하지\\s*않|안\\s*(?:했|함|됨)))(?=[^\\n]*(?:마감|\\bCLOSED\\b))(?=[^\\n]*(?:제외|미마감|CLOSED\\s*=\\s*0|CLOSED\\s*(?:<>|!=)\\s*1))[^\\n]+"
+    }
+  ]
+}

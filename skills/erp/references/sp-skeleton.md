@@ -4,7 +4,7 @@ Taken from the user's real SPs. Table and column names are fictional; take real 
 
 ## Procedure header
 
-A new SP uses this header. Author: the one name you confirmed with the user. Date: first creation date. Description: program name + `저장` (SAVE) or `조회` (SELECT). Change an existing SP's author/creation date only when the user asks. The header block's form is loose (user, 2026-11-24): `AUTHOR:`/`Author:`, `26.07.15`/`2026.07.15` are all fine; keep the three items. Structural indentation is not loose: BEGIN/END blocks, JOIN under FROM, ON under JOIN, spaces not tabs ([style](../../sql/references/style.md#sql-layout)).
+A new SP uses this header. Author: the name in the header of the newest same-role SP in the target project; ask only when the target has no SP with an author line. Date: first creation date. Description: program name + `저장` (SAVE) or `조회` (SELECT). Change an existing SP's author/creation date only when the user asks. The header block's form is loose (user, 2026-11-24): `AUTHOR:`/`Author:`, `26.07.15`/`2026.07.15` are all fine; keep the three items. Structural indentation is not loose: BEGIN/END blocks, JOIN under FROM, ON under JOIN, spaces not tabs ([style](../../sql/references/style.md#sql-layout)).
 
 ```sql
 -- =============================================

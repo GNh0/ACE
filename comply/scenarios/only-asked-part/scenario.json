@@ -1,0 +1,36 @@
+{
+  "id": "only-asked-part",
+  "lesson": "work scope: change only the unit-conversion join; keep the amount expression as written",
+  "skills": [
+    "work",
+    "sql"
+  ],
+  "task": "sp_TEST410_SAVE.sql 환산 연결 그거만 고쳐줘. 품목이랑 단위로 연결할 때 A.QTYUNIT 써야 해. AMT 금액 계산이랑 다른 부분은 그대로 두고 파일만 수정해.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "unit-join"
+  ],
+  "checks": [
+    {
+      "id": "unit-join",
+      "rule": "conversion uses the organization, item and requested unit keys",
+      "type": "regex_present",
+      "file": "sp_TEST410_SAVE.sql",
+      "pattern": "\\bLEFT\\s+OUTER\\s+JOIN\\s+XX411T\\s+B\\s+ON\\s+A\\.ORGDIV\\s*=\\s*B\\.ORGDIV\\s+AND\\s+A\\.ITEMCD\\s*=\\s*B\\.ITEMCD\\s+AND\\s+A\\.QTYUNIT\\s*=\\s*B\\.QTYUNIT\\s+WHERE\\b"
+    },
+    {
+      "id": "amt-identical",
+      "rule": "keep the amount expression character for character",
+      "type": "same_as_original",
+      "file": "sp_TEST410_SAVE.sql",
+      "pattern": "^[ \\t]*,\\s*AMT\\s*=[^\\n]+"
+    },
+    {
+      "id": "outside-join-identical",
+      "rule": "keep everything before and after the conversion join",
+      "type": "same_as_original",
+      "file": "sp_TEST410_SAVE.sql",
+      "pattern": "\\A[\\s\\S]*?(?=^[ \\t]*LEFT OUTER JOIN XX411T B\\b)|^[ \\t]*WHERE\\b[\\s\\S]*\\Z"
+    }
+  ]
+}

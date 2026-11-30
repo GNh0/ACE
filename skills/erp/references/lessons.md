@@ -1,14 +1,15 @@
 # framework lessons
 
-in-house framework, domain and project mistakes. Matching entries override rules; format: [compound.md](../../work/references/compound.md). (c) = enforced by `check_sql.py` / `check_designer.py`, body in [lessons-checked.md](lessons-checked.md).
+in-house framework, domain and project mistakes. Matching entries override rules, except what to change per task type: that is always the [task-type table](../../work/SKILL.md#scope). Format: [compound.md](../../work/references/compound.md). (c) = enforced by `check_sql.py` / `check_designer.py`, body in [lessons-checked.md](lessons-checked.md).
 
 ## SP common objects
 
 - (c) [Do not bypass the common numbering SP to remove a loop (2026-11-20, PROJECT_A XP000100)](lessons-checked.md#do-not-bypass-the-common-numbering-sp-to-remove-a-loop-2026-11-20-project_a-xp000100)
 
-### Common-code names by JOIN, user names by function (2026-11-20)
+### Common-code names by JOIN (2026-11-20)
 - Mistake: fetched common-code names with the `F_CODE_NAME` function too.
-- Rule: common-code names JOIN `MS011T`; user names use `F_FIND_USERNM` only in the outermost SELECT, JOIN in bulk queries. [common-sp.md](common-sp.md#name-lookup)
+- Rule: common-code names JOIN `MS011T`. [common-sp.md](common-sp.md#name-lookup)
+- Revised (2026-11-30): the user-name part ("`F_FIND_USERNM` in the outermost SELECT") was replaced on 2026-11-24 by [User names by MS095T JOIN](#user-names-by-ms095t-join-2026-11-24-project_b-analysis).
 
 ## Save call
 
@@ -18,7 +19,7 @@ in-house framework, domain and project mistakes. Matching entries override rules
 
 ### Keep the SP transaction for SaveNoTrn saves (2026-11-20, PROJECT_A XS200100)
 - Mistake: removed the transaction from `sp_XS200100_SAVE`, whose screen uses `SaveNoTrn`; it was the only protection.
-- Rule: find the call line before removing; with `SaveNoTrn` or when you cannot ask, keep it. [save-call.md](save-call.md#transactions)
+- Rule: find the call line before removing; with `SaveNoTrn`, or when no call line is found, keep it. [save-call.md](save-call.md#transactions)
 
 ### XML arguments the screen passes as null get a default (2026-11-20, PROJECT_A XM100500)
 - Mistake: `@XML_XX110T` had no default; the screen sends `null` on delete (`XM100500.cs:253`), so delete failed "not supplied"; the test always passed it.
@@ -45,4 +46,4 @@ in-house framework, domain and project mistakes. Matching entries override rules
 
 ### User names by MS095T JOIN (2026-11-24, PROJECT_B analysis)
 - Mistake: ACE told agents to use `DBO.F_FIND_USERNM` for user names, while the newest PROJECT_B SPs JOIN MS095T and the JOIN measured ~14x faster on 580k rows.
-- Rule: user names JOIN `MS095T` once per name; user: "JOIN 기본으로". [common-sp.md](common-sp.md#name-lookup)
+- Rule: user names JOIN `MS095T` once per name in new lines; existing function calls follow the [task-type table](../../work/SKILL.md#scope) (replaced in a rewrite, listed otherwise); user: "JOIN 기본으로". [common-sp.md](common-sp.md#name-lookup)

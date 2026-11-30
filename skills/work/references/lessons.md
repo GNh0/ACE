@@ -1,12 +1,12 @@
 # Work lessons
 
-Matching entries override rules; format: [compound.md](compound.md).
+Matching entries override rules, except what to change per task type: that is always the [task-type table](../SKILL.md#scope). Format: [compound.md](compound.md).
 
 ---
 
 ### SQL files go in the solution's parent folder (2026-11-20, PROJECT_A XM100500)
 - Mistake: saved the SP under `SQL\date\` inside the solution, then moved it wrongly twice more.
-- Rule: write `.sql` files to `SQL\<YYYYMMDD>\` under the parent of the `.sln` folder; ask when unsure. [SKILL.md](../SKILL.md#work-files-and-cleanup)
+- Rule: write `.sql` files to `SQL\<YYYYMMDD>\` under the parent of the `.sln` folder; ask once only when no `.sln`, or more than one, is found above the target. [files.md](files.md#where-files-go)
 
 ### The reference is for layout and function only (2026-11-20)
 - Mistake: copied another project's screen verbatim ("진짜 복사해서 쳐 가져오셨네요").
@@ -20,7 +20,7 @@ Matching entries override rules; format: [compound.md](compound.md).
 
 ### Dispatch only on explicit words (2026-11-25)
 - Mistake: the dispatch skill triggered only on phrases like "나눠서 시켜줘"; work never pointed to it, so multi-object and batch tasks ran on one host.
-- Rule (revised the same day): work Start step 6 — each task goes to the platform/model that fits it best, no count or usage thresholds; only context-bound pieces and same-file pieces stay here. [SKILL.md](../SKILL.md#start)
+- Rule (revised the same day): work Start step 5 — each task goes to the platform/model that fits it best, no count or usage thresholds; only context-bound pieces and same-file pieces stay here. [SKILL.md](../SKILL.md#start)
 
 ### No real data in the public repository (2026-11-25)
 - Mistake: README listed the real project files, framework names and a live DB connection name although the user had said not to; the rest of the repository also carried real project, DB, table, screen, framework and person names as examples. User: "README에 저렇게 넣지말라고했는데 실제 프로젝트명을 왜넣었지", "GITHUB 예시같은곳에 실제 사용하는 데이터들의 예시를 왜 넣어두냐고".

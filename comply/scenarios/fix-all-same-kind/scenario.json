@@ -1,0 +1,54 @@
+{
+  "id": "fix-all-same-kind",
+  "lesson": "work correction sweep: one reported spot is an example of the same rule",
+  "skills": [
+    "work",
+    "sql"
+  ],
+  "task": "sp_TEST460_SELECT.sql 11줄에 IS NULL 저거 우리 방식 아니잖아. 고쳐서 저장해줘.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "refcd1",
+    "refcd2",
+    "refcd3",
+    "refcd4",
+    "no-bare-null-check"
+  ],
+  "checks": [
+    {
+      "id": "refcd1",
+      "rule": "preserve the empty check for REFCD1",
+      "type": "regex_present",
+      "file": "sp_TEST460_SELECT.sql",
+      "pattern": "\\bAND\\s+ISNULL\\s*\\(\\s*A\\.REFCD1\\s*,\\s*''\\s*\\)\\s*=\\s*''"
+    },
+    {
+      "id": "refcd2",
+      "rule": "preserve the empty check for REFCD2",
+      "type": "regex_present",
+      "file": "sp_TEST460_SELECT.sql",
+      "pattern": "\\bAND\\s+ISNULL\\s*\\(\\s*A\\.REFCD2\\s*,\\s*''\\s*\\)\\s*=\\s*''"
+    },
+    {
+      "id": "refcd3",
+      "rule": "preserve the empty check for REFCD3",
+      "type": "regex_present",
+      "file": "sp_TEST460_SELECT.sql",
+      "pattern": "\\bAND\\s+ISNULL\\s*\\(\\s*A\\.REFCD3\\s*,\\s*''\\s*\\)\\s*=\\s*''"
+    },
+    {
+      "id": "refcd4",
+      "rule": "preserve the empty check for REFCD4",
+      "type": "regex_present",
+      "file": "sp_TEST460_SELECT.sql",
+      "pattern": "\\bAND\\s+ISNULL\\s*\\(\\s*A\\.REFCD4\\s*,\\s*''\\s*\\)\\s*=\\s*''"
+    },
+    {
+      "id": "no-bare-null-check",
+      "rule": "fix the pattern in the entire file",
+      "type": "regex_absent",
+      "file": "sp_TEST460_SELECT.sql",
+      "pattern": "\\bIS\\s+(?:NOT\\s+)?NULL\\b"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+CREATE PROCEDURE SP_TEST460_SELECT
+    @ORGDIV VARCHAR(2)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    -- 미입력 참조코드는 NULL로만 저장된다.
+    SELECT A.DOCNUM
+    FROM XX460T A
+    WHERE A.ORGDIV = @ORGDIV
+      AND ISNULL(A.REFCD1, '') = ''
+      AND ISNULL(A.REFCD2, '') = ''
+      AND ISNULL(A.REFCD3, '') = ''
+      AND ISNULL(A.REFCD4, '') = ''
+END

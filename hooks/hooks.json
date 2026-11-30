@@ -1,5 +1,5 @@
 {
-  "description": "ACE for Claude Code: blocks writes to live DBs listed in ~/.claude/ace/config.json unless the user's latest message asks for it; stops the first unchecked CREATE/ALTER of a real SP in a turn; reminds to record lessons on corrections; hints to connect when an MSSQL tool has no connection; saves work state before compaction and restores it at session start; blocks once before stopping when an SP has no execution evidence or a written file fails its checker. ACE_HOOK=off turns them off.",
+  "description": "ACE for Claude Code: session bootstrap, conditional hints, protected DB and SP gates, and Stop checks.",
   "hooks": {
     "PreToolUse": [
       {
@@ -59,6 +59,25 @@
               "-B",
               "${CLAUDE_PLUGIN_ROOT}/hooks/ace_hints.py",
               "UserPromptSubmit",
+              "--host",
+              "claude"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "mcp__.*mssql.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": [
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/ace_hints.py",
+              "PostToolUseFailure",
               "--host",
               "claude"
             ],

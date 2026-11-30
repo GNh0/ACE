@@ -1,68 +1,71 @@
 ---
 name: sql
-description: SQL Server 쿼리·프로시저(SP)를 사용자 방식으로 작성·수정·정리·검토한다. SQL 정리, 쿼리 작성, 조회(SELECT) SP, 저장(SAVE) SP, T-SQL 리뷰 요청에 사용한다.
+description: Use before writing, changing, cleaning up or reviewing a SQL Server query or stored procedure — SELECT SPs, SAVE SPs, UPDATE and data-fix statements, T-SQL reviews ("SP 정리해줘", "조회 SP 만들어줘", "UPDATE문 줘", "우리 스타일로"). Not for C#-only screen changes or DB connection management (dbhub).
+metadata:
+  version: 7.0.0
 ---
 
 # SQL
 
-Follow the [work](../work/SKILL.md) skill (Korean replies, lessons, scope, finish, cleanup, Compound). Open only the references below, one per read. framework-based project (ExampleLib / FrmBase / PROJECT_*): also the [erp](../erp/SKILL.md) skill, **except format-only tasks**.
+Reply to the user in Korean. Follow [work](../work/SKILL.md) too: contract, [task types](../work/SKILL.md#scope), [DB modes](../work/references/db-modes.md), evidence, finish, lessons. Framework projects (ExampleLib / FrmBase / PROJECT_*): also [erp](../erp/SKILL.md), except for format-only objects. Open only the references the table names, one at a time.
 
 ## Start
 
 1. Read [lessons](references/lessons.md) and the local `sql.md` record.
-2. Changing an SP: read it all and its real caller (C#/PB). New SP: ask for the author and a same-role SP; read it fully (rules beat its formatting).
+2. Changing an SP: read all of it and its real caller (C#/PB). New SP: find a same-role SP in the target project yourself (same module, same SELECT/SAVE role, newest by the user) and read it to the end; no same-role SP → the nearest same-role file in the target, named in the contract; do not ask. Its way (calls, keys, helpers, naming) beats the examples here; only the (c) layout below wins over a sibling's old layout. Name it in `형제 파일`.
 
 | Task | Read |
 | --- | --- |
-| Format only (report logic; drop lock hints); no erp skill | [style](references/style.md), [style-insert](references/style-insert.md); aliases change: [style-alias](references/style-alias.md) |
-| SELECT, new SELECT SP (BOM/pivot: [complex-select](references/complex-select.md)) | [select](references/select.md), [style](references/style.md) |
+| format-only ("서식만", "줄만 맞춰"), no erp | [style](references/style.md), [style-insert](references/style-insert.md); aliases change (rewrite only): [style-alias](references/style-alias.md) |
+| SELECT, new SELECT SP (BOM, pivot: [complex-select](references/complex-select.md)) | [select](references/select.md), [style](references/style.md) |
 | New SAVE SP | [save](references/save.md) |
-| Change SAVE SP (allocation, quantity limits: [save-stock](references/save-stock.md)) | [save](references/save.md), [save-edit](references/save-edit.md) |
-| Run checks | [verify](references/verify.md), [verify-save](references/verify-save.md), [verify-report](references/verify-report.md) |
-| Change an existing SP: compare old vs new | `python <스킬 폴더>/scripts/make_compare_test.py --sp dbo.<SP> --new <new.sql> --cases <cases.json>` → one batch: new version as a temp proc, each case on both inside rollback, SAME/DIFF per case ([verify-save](references/verify-save.md#shape)) |
+| Change a SAVE SP (allocation, quantity limits: [save-stock](references/save-stock.md)) | [save](references/save.md), [save-edit](references/save-edit.md) |
+| Run checks on a DB | [verify](references/verify.md), [verify-save](references/verify-save.md), [verify-report](references/verify-report.md) |
+| Compare an existing SP before/after | `python <skill folder>/scripts/make_compare_test.py --sp dbo.<SP> --new <new.sql> --cases <cases.json>` → each case on both versions inside a rollback, SAME/DIFF ([verify-save](references/verify-save.md#shape)) |
+| New project or style reference DB | `python <skill folder>/scripts/mine_style.py <SP folder> [--author <name>]`; `rule`/`dont` rows become rules, `ask` rows go to the user one at a time |
 
-New project or style reference (a DB whose SPs show the user's style): count habits first with `python <스킬 폴더>/scripts/mine_style.py <SP 폴더> [--author <이름>]`; write `rule`/`dont` rows as rules, ask the user about `ask` rows one at a time, cite the golden files.
+## Logic and layout in SQL
 
-framework SP skeletons, common SPs (numbering, closing, names), transactions, null arguments, rollback-test XML: erp skill.
+What to change per object is the [task-type table](../work/SKILL.md#scope). For SQL, **logic** = join kind and join conditions, lock hints, ISNULL wraps, EXISTS/IN → JOIN, CTE/`#temp`/table-variable restructuring, `CONCAT(` → `+` when an argument can be NULL or non-text, `N'` removal on non-ASCII text, transaction code and the SAVE fixed rules. **Layout** = everything else, including dropping `DBO.` on tables and aliases kept as they are. So format-only keeps lock hints and lists them; rewrite removes them. Details: [style](references/style.md#style-rules-win).
 
-## Always-keep rules
+## Checked rules (c)
 
-(c) = checked by `check_sql.py`.
+(c) = `check_sql.py` fails it. Layout and example: [style](references/style.md#sql-layout), [style-insert](references/style-insert.md).
 
-- (c) Uppercase, leading commas, one SELECT column per line, left-aligned clauses, ON on its own line, `OUTER`, no `SELECT *`, no `DBO.` on tables, ≤120 chars. [style](references/style.md#sql-layout)
-- Keep column order, literals, comments; add no NULL replacement. Format-only keeps JOINs and conditions too. Cleanup/"우리 스타일로"/new SP: the style rules below win over the original (master LEFT, no fallback, CONVERT, outer WHERE); change and list differing rows/values, never keep a `[실패]` to preserve behavior. [style](references/style.md#style-rules-win)
-- `IF EXISTS` validations come first: all checks run before the first write; never write and then check ("롤백에 기대지 않는다"). [save](references/save.md#save-fixed-rules)
-- (c) Every `CASE` has an `ELSE`. [style](references/style.md#sql-layout)
-- `CONVERT` before `FORMAT`; `FORMAT` only for a fixed display format (padding, separators, mask). [style](references/style.md#sql-layout)
-- (c) No column fallback `ISNULL(B.X, A.X)` / `COALESCE(…)`: take the value from its one correct source. [style](references/style.md#sql-layout)
-- (c) A LEFT OUTER JOINed value used in a comparison or calculation is wrapped: `A.QTY > ISNULL(B.OUTQTY, 0)`, `ISNULL(B.QTY, 0) * ISNULL(B.UNP, 0)`; display columns may stay NULL. [style](references/style.md#sql-layout)
-- (c) Null/empty checks in conditions (incl. LEFT JOIN found/not found): `ISNULL(X, '') <> ''` / `= ''`; avoid `IS (NOT) NULL` and `NULLIF … IS NULL`. [style](references/style.md#sql-layout)
-- (c) No CTE or `#temp` tables: derived JOINs; table variables for staging. [style](references/style.md#sql-layout)
-- (c) INSERT grid: long value last on its line. [style-insert](references/style-insert.md#insert-column-grid)
-- Business comment above key conditions; (c) no derived `AS QTY`. [style-insert](references/style-insert.md#condition-comments)
-- Logic change: format untouched parts too. [style](references/style.md#formatting-untouched-parts)
-- (c) WHERE EXISTS/IN → JOIN; keep SAVE `IF EXISTS`. [select](references/select.md#exists--join)
-- Default `LEFT OUTER JOIN`; `INNER JOIN` only for the `@TMP` staging table in SAVE writes or rows the user called required. [style](references/style.md#sql-layout)
-- (c) Master tables (`MS020T`, `MS030T`, `MS0xxT`): `LEFT OUTER JOIN`, never INNER; required existence = an `IF EXISTS` check only when asked. [style](references/style.md#sql-layout)
-- ON = join keys only; filters and aggregate comparisons in the outer WHERE with `LEFT OUTER JOIN`, not long INNER JOIN ON lists or `HAVING`. [style](references/style.md#sql-layout)
-- (c) **No lock hints**, even from the original. [save](references/save.md#lock-hints)
-- (c) SAVE: no debug/preview result `SELECT`; `MODIP = @USERIP`; business `RAISERROR(…, 16, 1)`, closing `16, 9`; staging named `@TMP<TABLE>`. Optional, never a finding: the empty-XML `RETURN`, `SELECT *` vs a column list from OPENXML. [sp-save](../erp/references/sp-save.md)
-- (c) SAVE: no count/MAX-seq vars, intermediate tables, loops, NEW/EDIT copies; few `@vars`. [save](references/save.md#save-fixed-rules)
-- EDIT: `DEL` delete, only `MOD` UPDATE (pairs too), only `NEW` INSERT. [save-edit](references/save-edit.md#row-states-in-edit)
-- Saved detail row = DETAIL row unit. [save-edit](references/save-edit.md#same-row-unit-for-select-and-save)
-- No unrequested validation; propose it. [save](references/save.md#unrequested-validation)
-- Rollback test calls the SP like the screen. [verify-save](references/verify-save.md#must-keep)
+- (c) Uppercase outside literals and comments, leading commas, one SELECT column per line, left-aligned clauses, ON on the line after JOIN, `LEFT OUTER JOIN`, no `SELECT *`, ≤ 120 characters, no tabs.
+- (c) No `DBO.` on tables (FROM, JOIN, INSERT and UPDATE targets); function calls keep `DBO.F_…(`. No `N'…'` (except the statement for `sp_executesql`); `+` instead of `CONCAT(`.
+- (c) Every `CASE` has `ELSE`. Empty checks are `ISNULL(X, '') <> ''` / `= ''`, never `IS (NOT) NULL`. No column fallback `ISNULL(B.X, A.X)` / `COALESCE`. A LEFT OUTER JOINed value in a comparison or calculation is `ISNULL(X, 0)`.
+- (c) No CTE, no `#temp`. No table variable in a SELECT SP: one query with derived-table JOINs, `CROSS APPLY`, window functions. Table variables only for SAVE staging from OPENXML (`@TMP<TABLE>`).
+- (c) WHERE EXISTS/IN subqueries → JOIN (SAVE `IF EXISTS` stays). (c) No lock hints in lines you write.
+- (c) Master tables (local profile `master_table_regex` / `master_tables`; example profile `MS0xxT`) are never INNER JOINed; the form per join purpose: [join table](references/style.md#sql-layout).
+- (c) INSERT columns and values as a grid; derived totals named `OUTQTY`/`INQTY`, not `QTY`; a business comment above key conditions.
+- (c) SAVE: no debug `SELECT`, `MODIP = @USERIP`, business `RAISERROR(…, 16, 1)` and closing `16, 9`, no count or MAX-sequence variables, loops or intermediate tables. [save](references/save.md#save-fixed-rules), [sp-save](../erp/references/sp-save.md)
+- Number or date → text: `CONVERT` first; `FORMAT` only for a fixed display format. Never `CONVERT` into the type a value already has.
+
+<a id="judged-rules"></a>
+## Judged rules
+
+```
+Use the user's formulas and conditions and the sibling SP's way as given; filter rows or block a save only when what the query does requires it.
+```
+
+- A join is decided by what it does in this query ([join table](references/style.md#sql-layout)), never by today's data. INNER JOIN only for the `@TMP` staging table in SAVE writes and rows the user called required.
+- SAVE `IF EXISTS` checks all run before the first write. No unrequested validation; propose it. [save](references/save.md#save-fixed-rules)
+- EDIT: `DEL` deletes, only `MOD` updates (paired tables too), only `NEW` inserts. [save-edit](references/save-edit.md#row-states-in-edit)
+- Any UPDATE that changes values, data fixes included, sets `MODDT`, `MODEMPNO`, `MODIP`. The rollback test calls the SP the way the screen does. [verify-save](references/verify-save.md#must-keep)
+
+| Excuse | Reality |
+| --- | --- |
+| "The original had this INNER JOIN / layout / lock hint" | targeted: list it. format-only: layout fixed, logic (lock hints too) listed. rewrite: fix it and list rows that can differ |
+| "CTE was banned, so `#temp` / a table variable" | A SELECT is one query with derived tables, `CROSS APPLY`, window functions |
+| "I capped it so stock cannot go negative" | Use the user's formula as given; show the worrying rows as examples |
+| "Rollback testing is the rule" | The [DB mode](../work/references/db-modes.md) decides: "보고 싶다 / 남겨" keeps the data and reports DB and keys |
+| "ACE-CHECK PASS" | Layout only; the instruction's effect needs the work evidence table |
 
 ## Self-check
 
-Run the checker yourself every time; a host hook may not run.
+Run it yourself every time; a host hook may not run. **Checker PASS proves layout only, never done.**
 
-1. Check every rule and lesson; rules without (c): yes/no with evidence (caller file:line; hash if applied).
-2. Scenario table: [verify-report](references/verify-report.md). Run by default; else write exactly: `실행 검증: 하지 않음 - <이유>`
-3. Run, fix `[실패]`, rerun; paste the last line (`ACE-CHECK: PASS 22/22`); judge `[확인]` lines:
-
-   ```
-   python <스킬 폴더>/scripts/check_sql.py <최종.sql> --caller trn --original <원본 사본.sql>
-   ```
-
-   `--caller` is `SaveTrn`/`SaveNoTrn`/`unknown` (`unknown` when the caller is not known or the project has no such call).
+1. Rules without (c) and every matching lesson: yes/no with evidence (caller `file:line`; definition hash when applied).
+2. Scenario table: [verify-report](references/verify-report.md). Run it per the DB mode; otherwise write exactly `실행 검증: 하지 않음 - <이유>`.
+3. Run `python <skill folder>/scripts/check_sql.py <final.sql> --caller trn|plain|unknown --original <copy of the original.sql>`, fix `[실패]`, rerun, paste the last line (`ACE-CHECK: PASS 32/32`), judge each `[확인]` (lines already in the original) by the task-type table. `--caller`: `trn` = the save call owns the transaction (`SaveTrn`), `plain` = `SaveNoTrn`, `unknown` = caller not found or no such call.

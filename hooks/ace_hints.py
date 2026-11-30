@@ -1,32 +1,51 @@
-"""ACE context hints for Claude Code and Codex (ideas from ECC continuous-learning and mcp-health-check, MIT).
-
-  python -B ace_hints.py UserPromptSubmit|PostToolUse [--host claude|codex]
-
-UserPromptSubmit: when the user's message reads as a correction ("장난치니", "왜 이렇게 했어", "말했잖아", "넣지마" …),
-  adds one line reminding the agent to fix it and record the lesson (work skill, Compound). Phrases that also open an
-  ordinary request ("그게 아니라 ~되게", "~하지 마") count only when the agent changed files in the previous turn.
-  Also, while an API-credit key is registered (skills/credit) and not marked exhausted, one line routing real work
-  to the credit or dispatch; silent without a key, so the plugin is safe for anyone.
-PostToolUse: when an MSSQL MCP tool fails with "No active database connection", adds one line: connect first.
-Prints nothing otherwise; never blocks; ACE_HOOK=off turns it off.
-"""
+"""Shared ACE bootstrap and conditional context hints. These hooks never block."""
 import json
 import os
 import re
 import sys
 
-# Unambiguous corrections, and phrases that also open an ordinary request ("그게 아니라 조회 버튼 누를 때 조회되게",
-# "몇 번 실행돼?", 2026-11-27): the second kind counts only right after the agent's own edit.
+sys.dont_write_bytecode = True
+import ace_hosts as H
+
+BOOTSTRAP = (
+    '[ACE] Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits.\n'
+    'Reply to the user in Korean.\n'
+    'Start with work for edits; use sql for queries/SPs, csharp for WinForms/DevExpress, pb for PowerBuilder, '
+    'and erp for business screens/SPs. Read the selected skill’s lessons and task reference before editing.\n'
+    'Map every requested item to evidence; follow a same-role target sibling; make only the smallest requested change.'
+)
 STRONG = re.compile(
-    r'장난|왜\s*(이렇게|저렇게|그렇게|이걸|저걸|그걸|자꾸|또|안\s*하|했|넣|뺐|바꿨|썼)|말했잖|말했는데|말했지|아니라니까|아니라고|'
-    r'아니잖|틀렸|잘못\s*(했|됐|된|짰)|이상하게\s*(짜|했|되)|개같이|안\s*그렇냐|팔아먹|가져다\s*팔|선호하는?\s*편이\s*아니|'
-    r'별로\s*안\s*좋아|싫어하')
-WEAK = re.compile(r'그게\s*아니|하지\s*말라|하지\s*마|넣지\s*마|넣지마|쓰지\s*마|빼라고|빼야지|몇\s*번|왜\s*[^?\n]*\?\?')
-CORRECTION = re.compile(STRONG.pattern + '|' + WEAK.pattern)
-WRITE_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')
-TAIL_BYTES = 3 * 1024 * 1024  # the previous turn is at the end; never parse a whole long transcript in a 10 s hook
-LESSON = ('[ACE] 사용자 교정으로 보인다. 고친 뒤 work 스킬 Compound대로 `~/.claude/ace/lessons/<skill>.md`에 '
-          '기록하고 답변에 `교정 기록에 추가: <제목>`을 적어라. 같은 실수가 다른 파일에도 있는지 확인한다.')
+    r'씨발|시발|ㅅㅂ|ㅆㅂ|병신|ㅂㅅ|좆|존나|뒤질|돌대가리|빡대가리|개같|개새|미친|썅|ㅡㅡ|'
+    r'뭐\s*하냐|뭐\s*하는\s*거|뭐\s*하니|장난\s*(치|하냐|해)|너무하네|말\s*(을\s*)?(안|못)\s*(듣|알아)|생각이란|생각\s*좀|'
+    r'라니깐|라니까|라고\s*했잖|라고\s*했는데|했잖|랬잖|하랬|하라고\s*했|말했는데|말했지|냐고|묻잖|다\s*보라고|'
+    r'하지\s*않았(나|어|냐)|아니라고|아니잖|틀렸|잘못\s*(했|됐|된|짰)|이상하게\s*(짜|했|되)|안\s*그렇냐|팔아먹|가져다\s*팔|'
+    r'왜\s*(자꾸|또|계속)|왜\s*안\s*(하|해|함|했)|선호하는?\s*편이\s*아니|별로\s*안\s*좋아|싫어하')
+WEAK = re.compile(r'그게\s*아니|하지\s*말라|하지\s*마|넣지\s*마|넣지마|쓰지\s*마|빼라고|빼야지|몇\s*번|확인하라고|'
+                  r'왜\s*(이렇게|저렇게|그렇게)\s*(했|짰|만들|넣|썼|해\s*놨)|왜\s*[^?\n]*\?\?|라고\s*;;')
+ONLY_MARKS = re.compile(r'^[\s?？;!.ㅡ~]*$')
+WRITE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit'}
+TAIL_BYTES = 3 * 1024 * 1024
+LESSON = ('[ACE] Correction: name what was wrong in one line, fix it now, check and fix the same issue across '
+          'the task files, then record the lesson as directed by work.')
+CREDIT = '[ACE credit] API credit is available for file work; read credit for one task or dispatch for separate pieces.'
+FILES = re.compile(r'파일|소스|저장소|코드베이스|화면|디자이너|프로시저|\bSP(?![A-Za-z0-9])'
+                   r'|\b\w+\.(?:cs|sql|py|md|json|toml|xml|ts|js)\b|\b(?:files?|repo|codebase)\b', re.I)
+EDITS = re.compile(r'(?:수정|변경|작성|추가|삭제|정리|구현|이관|전환|변환|리팩터링)\s*(?:해|하고|하자|하세요|부탁)'
+                   r'|고쳐|바꿔|만들어|넣어|빼\s*줘|옮겨|지워|\b(?:edit|modify|fix|update|write|create|remove)\b', re.I)
+ANALYSIS = re.compile(r'분석|검토|리뷰|조사|확인|\b(?:analyze|review|inspect)\b', re.I)
+MULTIPLE = re.compile(r'여러|전체|전부|모든|각\s*파일|[두세네]\s*파일|[2-9]\s*(?:개|파일)|저장소|코드베이스'
+                      r'|\b(?:multiple|all|across|repo|codebase)\b', re.I)
+TEXT_ONLY = re.compile(r'(?:(?:UPDATE|DELETE|INSERT|SELECT|ALTER)\s*문|쿼리|구문|스크립트|SQL)\s*(?:을|를|만)?'
+                       r'\s*(?:줘|주세요|줄래|달라|짜\s*줘|보여|만들어\s*(?:줘|줄래))', re.I)
+QUESTION = re.compile(r'[?？]|왜\s|어떻게|뭐[야지]|인가요|했어\s*$|했나요|줄래|'
+                      r'^\s*(?:why|how|what|can|could|would|did|does|is|should)\b', re.I)
+POLITE = re.compile(r'(?:해|고쳐|바꿔|만들어)\s*(?:(?:줄래|주실래)요?|주실\s*수\s*있나요)\s*[?？]?\s*$')
+SCREEN_ID = r'(?<![A-Z0-9_])[A-Z]{2}\d{6}(?![A-Z0-9_])'
+SHELL_EDIT = re.compile(r'\bapply_patch\b|(?:Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|New-Item|'
+                        r'\bsed\s+-i|\btee\b|WriteAll(?:Text|Lines|Bytes))\s+[^;\n]+', re.I)
+FAILED = re.compile(r'"?(?:exit_code|exitCode)"?\s*[:=]\s*[1-9]|verification failed|failed to apply|^error:', re.I | re.M)
+PATCH_OK = re.compile(r'\bSuccess\. (?:Updated|Added|Deleted)|\bApplied patch\b', re.I)
+SHELL_OK = re.compile(r'"?(?:exit_code|exitCode)"?\s*[:=]\s*0\b|Process exited with code 0\b', re.I)
 
 
 def text_of(data):
@@ -36,167 +55,184 @@ def text_of(data):
     return str(p)
 
 
-CREDIT = ('[ACE credit] API 크레딧을 쓸 수 있다. 파일을 고치거나 만드는 작업, 여러 파일을 읽는 분석이면 직접 하지 말고 보낸다. '
-          '서로 다른 파일로 나눌 수 있거나 Codex가 더 맞는 조각이 있으면 ace:dispatch(billing auto: Claude 조각은 '
-          'Anthropic 크레딧, Codex 조각은 OpenAI API 우선·균형, Orca 안이면 지켜볼 편집 조각은 via orca), 나눌 것 없는 단일 작업은 '
-          'ace:credit 절차대로 `python -B "%s" run --brief <파일> --cwd <프로젝트> --model <모델>`. 이 대화 맥락이 꼭 필요한 일, '
-          '운영 DB 변경, 질문·짧은 답만 여기서 한다. 보낸 결과는 직접 확인하고 답변 끝에 `처리: 크레딧 $<비용>` 또는 '
-          '`처리: 구독(<이유>)`을 적어라.')
+def user_words(t):
+    t = H.unquoted(t)
+    return t if len(t) <= 800 else t[:300] + '\n' + t[-200:]
+
+
+def screen_id():
+    directory = os.environ.get('ACE_PROFILE_DIR') or os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'profile')
+    try:
+        with open(os.path.join(directory, 'profile.json'), encoding='utf-8-sig') as f:
+            profile = json.load(f)
+        return re.compile(profile.get('screen_id_regex') or SCREEN_ID, re.I)
+    except (OSError, ValueError, AttributeError, TypeError, re.error):
+        return re.compile(SCREEN_ID, re.I)
+
+
+def looks_like_work(t):
+    # An affirmative file-edit clause can be followed by a request for SQL text.
+    t = re.sub(r'\x60([^\x60\n]+\.(?:cs|sql|py|md|json|toml|xml|ts|js))\x60', r'\1', t, flags=re.I)
+    t = user_words(t)
+    screen = None
+    for clause in re.split(r'[\n,;!]|(?<=하고)\s+|\s+and\s+', t):
+        intent = POLITE.sub('해', clause)
+        if (QUESTION.search(intent) or TEXT_ONLY.search(clause)
+                or re.search(r'하지\s*(?:마|말|않)|\b(?:do not|don.t)\b', clause, re.I)
+                or not (EDITS.search(clause) or (ANALYSIS.search(clause) and MULTIPLE.search(clause)))):
+            continue
+        if FILES.search(clause):
+            return True
+        screen = screen or screen_id()
+        if screen.search(clause):
+            return True
+    return False
 
 
 def credit_hint():
-    """The credit reminder, only while a key is registered and the credit is not marked exhausted. Silent for
-    anyone without a key, inside a credit or dispatch worker, and with ACE_CREDIT=off. No network call."""
-    if os.environ.get('CREDIT_FIRST_CHILD') or os.environ.get('ACE_DISPATCH_CHILD'):
+    if any(os.environ.get(k) for k in ('CREDIT_FIRST_CHILD', 'ACE_DISPATCH_CHILD')):
         return None
-    here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'skills', 'credit', 'scripts')
+    scripts = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'skills', 'credit', 'scripts')
     try:
-        sys.dont_write_bytecode = True
-        if here not in sys.path:
-            sys.path.insert(0, here)
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
         import credit_run as c
         key = c.get_key()
-        if not key or c.route(key, c.load_state(), 'unchecked') != 'credit':
-            return None
-        return CREDIT % os.path.join(here, 'credit_run.py')
+        if key and c.route(key, c.load_state(), 'unchecked') == 'credit':
+            return CREDIT
     except Exception:
         return None
 
 
-def tail_records(path):
-    """The JSON records in the last TAIL_BYTES of a transcript (the first, partial line is dropped)."""
+def tail_records(path, strict=False):
     with open(path, 'rb') as f:
-        f.seek(0, 2)
-        size = f.tell()
+        size = f.seek(0, 2)
         start = max(0, size - TAIL_BYTES)
-        prev = b'\n'
         if start:
             f.seek(start - 1)
-            prev = f.read(1)
-        f.seek(start)
-        data = f.read(min(size, TAIL_BYTES))
-    lines = data.split(b'\n')
-    if prev != b'\n':  # the cut fell inside a record
-        lines = lines[1:]
+            if f.read(1) != b'\n':
+                if not f.readline(TAIL_BYTES).endswith(b'\n'):
+                    return []
+        else:
+            f.seek(0)
+        data = f.read(TAIL_BYTES)
     out = []
-    for line in lines:
-        try:
-            d = json.loads(line.decode('utf-8', 'replace'))
-        except ValueError:
+    for line in data.split(b'\n'):
+        if not line.strip():
             continue
-        if isinstance(d, dict):
+        try:
+            d = json.loads(line)
+        except (ValueError, UnicodeError):
+            if strict:
+                raise
+            continue
+        if isinstance(d, dict) and not d.get('isSidechain'):
             out.append(d)
+        elif strict and not isinstance(d, dict):
+            raise ValueError('expected a transcript record')
     return out
 
 
-FAILED = re.compile(r'"?(exit_code|exitCode)"?\s*[:=]\s*[1-9]|verification failed|failed to apply|\berror\b', re.I)
-APPLY_PATCH = re.compile(r'^\s*(?:(?:bash|sh|zsh)\s+-l?c\s+)?["\']?apply_patch\b')
-
-
 def agent_wrote_before(data):
-    """Did the agent change files (a successful edit) in the turn before this prompt? None when unknown."""
+    """Require both an edit call and a successful matching result in the previous turn."""
+    if '_previous_edit' in data:
+        return data['_previous_edit'] is True
     path = os.path.expanduser(str(data.get('transcript_path') or ''))
     if not path or not os.path.isfile(path):
-        return None
-    sys.dont_write_bytecode = True
-    here = os.path.dirname(os.path.abspath(__file__))
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    import ace_hosts as H
-    recs = [d for d in tail_records(path) if not d.get('isSidechain')]
-    if H.detect_host(recs) == 'codex':
-        def is_user(d):
-            p = d.get('payload') if isinstance(d.get('payload'), dict) else {}
-            return d.get('type') == 'response_item' and p.get('type') == 'message' and p.get('role') == 'user' \
-                and H._codex_user(p)
-        users = [i for i, d in enumerate(recs) if is_user(d)]
-        def is_agent(d):
-            p = d.get('payload') if isinstance(d.get('payload'), dict) else {}
-            return d.get('type') == 'response_item' and (
-                p.get('type') in ('function_call', 'custom_tool_call', 'local_shell_call')
-                or (p.get('type') == 'message' and p.get('role') == 'assistant'))
-        acted = [i for i, d in enumerate(recs) if is_agent(d)]
-        end = len(recs)
-        if users and (not acted or users[-1] > acted[-1]):  # the current prompt is already the last record
-            end, users = users[-1], users[:-1]
-        begin = users[-1] if users else 0
-        outputs = {}
-        for d in recs[begin:end]:
-            p = d.get('payload') if isinstance(d.get('payload'), dict) else {}
-            if p.get('type') in ('function_call_output', 'custom_tool_call_output'):
-                outputs[p.get('call_id')] = json.dumps(p.get('output'), ensure_ascii=False)
-        for d in recs[begin:end]:
-            p = d.get('payload') if isinstance(d.get('payload'), dict) else {}
-            call = H._codex_call(p) if d.get('type') == 'response_item' else None
-            if not call:
-                continue
-            out = outputs.get(p.get('call_id'), '')
-            if FAILED.search(out):
-                continue
-            if call[0] == 'apply_patch' or APPLY_PATCH.search(call[1]) or H.SHELL_WRITE.search(call[1]):
-                return True
         return False
-    entries = [d for d in recs if d.get('type') in ('user', 'assistant') and isinstance(d.get('message'), dict)]
-    end = len(entries)
-    if entries and H._claude_real_user(entries[-1]):  # the current prompt is already recorded
-        end -= 1
-    users = [i for i, d in enumerate(entries[:end]) if H._claude_real_user(d)]
-    begin = users[-1] if users else 0
-    failed = set()
-    for d in entries[begin:end]:
-        c = d['message'].get('content') if d.get('type') == 'user' else None
-        for x in c if isinstance(c, list) else []:
-            if isinstance(x, dict) and x.get('type') == 'tool_result' and x.get('is_error'):
-                failed.add(x.get('tool_use_id'))
-    for d in entries[begin:end]:
-        c = d['message'].get('content') if d.get('type') == 'assistant' else None
-        for x in c if isinstance(c, list) else []:
-            if not (isinstance(x, dict) and x.get('type') == 'tool_use') or x.get('id') in failed:
+    recs = tail_records(path)
+    boundaries = [(i, t) for i, d in enumerate(recs) if (t := H.user_message(d))]
+    end = len(recs)
+    if boundaries and boundaries[-1][1].strip() == text_of(data).strip():
+        i = boundaries[-1][0]
+        if not any(d.get('type') == 'assistant' or (d.get('type') == 'response_item'
+                   and not H.user_message(d)) for d in recs[i + 1:]):
+            end = i
+            boundaries.pop()
+    begin = boundaries[-1][0] + 1 if boundaries else 0
+    window = recs[begin:end]
+    if H.detect_host(recs) == 'codex':
+        payloads = [d['payload'] for d in window if d.get('type') == 'response_item'
+                    and isinstance(d.get('payload'), dict)]
+        calls = {}
+        for p in payloads:
+            tid = p.get('call_id')
+            if not tid:
                 continue
-            cmd = str((x.get('input') or {}).get('command', ''))
-            if x.get('name') in WRITE_TOOLS or (x.get('name') in ('Bash', 'PowerShell') and H.SHELL_WRITE.search(cmd)):
-                return True
+            call = H._codex_call(p)
+            if call:
+                name, text = call
+                if name == 'apply_patch' or H.PATCH.search(text):
+                    calls[tid] = PATCH_OK
+                elif SHELL_EDIT.search(text):
+                    calls[tid] = SHELL_OK
+            elif (tid in calls and p.get('type') in ('function_call_output', 'custom_tool_call_output')
+                  and not p.get('is_error')):
+                out = p.get('output')
+                response = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+                if calls[tid].search(response) and not FAILED.search(response):
+                    return True
+        return False
+    calls = {}
+    for d in window:
+        msg = d.get('message')
+        c = msg.get('content') if isinstance(msg, dict) else None
+        for x in c if isinstance(c, list) else []:
+            if not isinstance(x, dict):
+                continue
+            if d.get('type') == 'assistant' and x.get('type') == 'tool_use' and x.get('id'):
+                name = x.get('name')
+                command = (x.get('input') or {}).get('command', '')
+                if name in WRITE_TOOLS or (name in ('Bash', 'PowerShell') and SHELL_EDIT.search(command)):
+                    calls[x['id']] = name
+            elif d.get('type') == 'user' and x.get('type') == 'tool_result' and not x.get('is_error'):
+                name = calls.get(x.get('tool_use_id'))
+                result = ' '.join(H.strings(x.get('content')))
+                if name and not FAILED.search(result) and (name in WRITE_TOOLS or SHELL_OK.search(result)
+                                                           or PATCH_OK.search(result)):
+                    return True
     return False
 
 
 def correction(data, t):
-    if STRONG.search(t):
-        return True
-    if not WEAK.search(t):
+    if any(os.environ.get(k) for k in ('CREDIT_FIRST_CHILD', 'ACE_DISPATCH_CHILD')):
         return False
+    t = user_words(t)
+    signal = ((ONLY_MARKS.fullmatch(t) and re.search(r'\?\?|？？|;;', t))
+              or STRONG.search(t) or WEAK.search(t))
     try:
-        return agent_wrote_before(data) is True  # unknown transcript: an ambiguous phrase is a plain request
-    except Exception:
+        return bool(signal and agent_wrote_before(data))
+    except (OSError, ValueError, TypeError, AttributeError, ImportError):
         return False
 
 
 def prompt_hint(data):
     t = text_of(data)
-    if not t.strip() or t.lstrip().startswith('<'):
+    if not t.strip() or H.NOT_USER.match(t):
         return None
-    hints = [h for h in (LESSON if correction(data, t) else None, credit_hint()) if h]
-    return '\n'.join(hints) or None
+    if correction(data, t):
+        return LESSON
+    return credit_hint() if looks_like_work(t) else None
 
 
 def tool_hint(data):
     name = str(data.get('tool_name') or '')
-    if 'mssql' not in name.lower():
+    if 'sql' not in name.lower():
         return None
-    resp = json.dumps(data.get('tool_response') or data.get('tool_output') or '', ensure_ascii=False)
-    if 'No active database connection' not in resp and 'connect_database first' not in resp:
+    response = json.dumps(data.get('error') or data.get('tool_response') or data.get('tool_output') or '', ensure_ascii=False)
+    if not re.search(r'No active database connection|connect_database first', response, re.I):
         return None
-    server = name.split('__')[1] if name.count('__') >= 2 else 'mssql'
-    return '[ACE] DB 연결이 없다. `mcp__%s__mssql_connect_database`를 먼저 부르고 같은 쿼리를 다시 실행해라.' % server
+    return '[ACE] The SQL tool has no active connection. Connect on its MCP server before retrying.'
 
 
 def main(argv):
-    event = next((a for a in argv if a in ('UserPromptSubmit', 'PostToolUse')), '')
+    event = next((a for a in argv if a in ('UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure')), '')
     try:
-        data = json.loads(sys.stdin.buffer.read().decode('utf-8-sig', 'replace') or '{}')
+        data = json.loads(sys.stdin.buffer.read().decode('utf-8-sig') or '{}')
         if not isinstance(data, dict) or os.environ.get('ACE_HOOK', '').strip().lower() == 'off':
             return 0
         event = event or str(data.get('hook_event_name') or '')
-        hint = prompt_hint(data) if event == 'UserPromptSubmit' else tool_hint(data) if event == 'PostToolUse' else None
+        hint = prompt_hint(data) if event == 'UserPromptSubmit' else tool_hint(data)
     except Exception:
         return 0
     if hint:

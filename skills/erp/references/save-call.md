@@ -10,12 +10,12 @@ How the framework screen's `db` call decides the SAVE SP's transaction and argum
 | --- | --- |
 | `db.SaveTrn("sp_…_SAVE", …)` | None. Remove it if the original has it |
 | `db.SaveNoTrn("sp_…_SAVE", …)` | **Do not remove.** Keep the original `BEGIN TRY / BEGIN TRANSACTION / COMMIT / CATCH ROLLBACK` |
-| Another SP or external system, or caller not found | Do not remove; ask the user. If you cannot ask, **do not remove** |
+| Another SP or external system, or caller not found | **Do not remove.** Write in the report which caller you looked for and where |
 
 - A failed check is always `RAISERROR('message', 16, 1); RETURN;` (closing checks: `16, 9`, [common-sp](common-sp.md)).
 - `SaveTrn` opens a transaction before the call, commits on success and rolls back on an exception. A `ROLLBACK` inside the SP then also ends the outer transaction and raises error 266 (transaction count mismatch).
 - `SaveNoTrn` has no transaction. Removing the SP's transaction leaves earlier writes behind when a write fails midway (truncation, NOT NULL, deadlock…). Moving checks before the writes does not remove this risk.
-- When you find a save called with `SaveNoTrn`, write the caller location (file, line) and propose switching the call to `SaveTrn` and then removing the SP's transaction. Change neither the screen nor the SP until the user agrees.
+- When you find a save called with `SaveNoTrn`, write the caller location (file, line) and propose switching the call to `SaveTrn` and then removing the SP's transaction. Only that switch waits for the user: keep the call and the SP transaction as they are until the user agrees, and do the rest of the requested edits now.
 - One project can mix both (see `<profile>/projects/<PROJECT>.md`). Do not assume from another screen.
 
 ## Arguments the screen may pass as null

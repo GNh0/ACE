@@ -4,7 +4,7 @@ How framework screens save and delete. List-screen skeleton: [screen-skeleton.md
 
 ## Saving rules
 
-- **Save with `db.SaveTrn`.** It begins, commits and rolls back the transaction. No transaction in the screen and none in a new SP. `SaveNoTrn` has no transaction: never for new saves. If an existing screen saves with `SaveNoTrn`, the SP's transaction is its only protection: keep it, only propose switching to `SaveTrn`, and change neither side before the user agrees ([save-call.md](save-call.md#transactions)).
+- **Save with `db.SaveTrn`.** It begins, commits and rolls back the transaction. No transaction in the screen and none in a new SP. `SaveNoTrn` has no transaction: never for new saves. If an existing screen saves with `SaveNoTrn`, the SP's transaction is its only protection: keep it and propose switching to `SaveTrn`; only that switch waits for the user, other requested edits go ahead ([save-call.md](save-call.md#transactions)).
 - `dt.TableName` becomes the SAVE SP's XML path `/ROOT/<TableName>`; take the name from the SP's `OPENXML` path.
 - Choose rows with the row-state argument of `DataUtil.TableToXml(dt, DataRowState…)`. Never compare original values column by column.
 - Delete = `gvw.DeleteSelectedRows()` (rows become Deleted) then save. Never loop over selected rows deleting them.

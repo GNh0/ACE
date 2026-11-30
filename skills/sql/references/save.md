@@ -4,7 +4,7 @@ Examples are fictional contracts. Take real keys, types, state letters and XML p
 
 ## SAVE fixed rules
 
-Apply these whenever you write a new SAVE or change a SAVE's logic, even if the user did not mention them. Fix the original too when it has another form. If you were asked only to format, do not change them; report their locations. Exception: lock hints are removed even in format-only work, and you list where. `check_sql.py` checks most of this table.
+Apply these to every line you write in a SAVE, even if the user did not mention them. Original lines follow the [task-type table](../../work/SKILL.md#scope): a new SAVE or a rewrite fixes them all; a targeted change lists them under `범위 밖 위반`; a format-only object lists them too (lock hints included: they are logic). `check_sql.py` checks most of this table.
 
 | Forbidden | Instead |
 | --- | --- |
@@ -56,7 +56,7 @@ A failed check ends inside its branch with `RAISERROR … RETURN` (`SaveTrn` rol
 
 ## Lock hints
 
-Never use lock hints (`UPDLOCK`, `HOLDLOCK`, …). Remove them even from the original or reference SP. Keep one only if the user asked for it in this task.
+Never use lock hints (`UPDLOCK`, `HOLDLOCK`, …) and never copy one from a reference SP. In the original they are logic (they change the rows read or the locking of concurrent saves): a rewrite removes them; a format-only object keeps them and lists where; a targeted change writes none in its own lines and lists the rest. Keep one only if the user asked for it in this task.
 
 ## Operation ownership
 

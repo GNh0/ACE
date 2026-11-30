@@ -1,17 +1,21 @@
 ---
 name: comply
-description: 에이전트가 ACE 규칙을 실제로 지키는지 잰다. Claude·Codex에 사용자 말투의 과제를 세 가지 지시 강도로 시키고 결과 파일을 채점해서, 리마인드 없이 깨지는 규칙을 보고한다. "ACE 규칙 잘 지키나 재 봐줘", "comply 돌려줘", 규칙을 바꾼 뒤 확인할 때 사용한다.
+description: 'Use to measure ACE rule compliance on Claude Code, Codex, or Antigravity, including after a rule change: "ACE 규칙 잘 지키나 재 봐줘", "comply 돌려줘". Not for reviewing a single production change.'
+metadata:
+  version: 7.0.0
 ---
 
 # Comply measurement
+
+Reply to the user in Korean.
 
 Runs `comply/run_comply.py` of the ACE plugin (ideas from ECC skill-comply, MIT). Each scenario in `comply/scenarios/<id>/` is a fixture SP/screen + a task written the way the user writes it + checks (check_sql items, regexes, functions, trace patterns).
 
 ## Steps
 
-1. Find the ACE folder (the plugin root that holds `comply/`). Python and the host CLIs are needed: Claude (`claude -p`, signed in) and/or Codex (`codex exec`).
+1. Find the ACE folder (the plugin root that holds `comply/`). Use Python and the selected host CLI: Claude (`claude -p`), Codex (`codex exec`), or Antigravity (Orca chat signed in with Google).
 2. Dry run first to show the prompts: `python -B <ACE>/comply/run_comply.py --dry-run [scenario ...]`.
-3. Run in the background (each run takes minutes): `python -B <ACE>/comply/run_comply.py [scenario ...] --host claude|codex|both --out <folder>`. DB MCP servers are off during runs; work happens in a temp copy.
+3. Run in the background: `python -B <ACE>/comply/run_comply.py [scenario ...] --host claude|codex|antigravity|both|all --out <folder>`. For Antigravity, register `--out` as a disposable Orca folder and disable DB MCP for the benchmark chats before launch. The runner registers each exact fixture folder in Orca and sends only the scenario prompt for that level. Folder entries remain in Orca; trace checks are `n/a`.
 4. Read `<folder>/report.md`. A row `not run` (login, host error) is not a score: say so and how to fix it.
 5. For each rule failing without a reminder (neutral/competing prompts): read the agent's output file and final message to find why (a rule conflict, a missing line in SKILL.md, a checker gap), fix the cause in ACE, re-run that scenario, and compare.
 6. Grading changes only: `--grade-only <folder>` re-grades an earlier run without running agents.
@@ -19,6 +23,12 @@ Runs `comply/run_comply.py` of the ACE plugin (ideas from ECC skill-comply, MIT)
 ## Adding a scenario
 
 One scenario per lesson that keeps being missed: `scenario.json` with `id`, `lesson`, `skills`, `task` (the user's words, no hints that contradict ACE rules), `caller`, `checks`; and the fixture files. Test the checks first: they must fail on the untouched fixture and pass on a correct rewrite.
+
+- `same_as_original`: with `file` and `pattern`, compare all matched regions, in order, to the fixture text (not masked SQL). Use `original_file` to compare to a different fixture, such as a sibling SP.
+- `final_regex_present` / `final_regex_absent`: match only the completed final answer, not progress or tool output. Use `text_regex_absent` to also check progress text.
+- `tool_regex_absent`: match only tool call names and arguments in Claude/Codex traces, including attempted calls; not tool results or assistant prose.
+- Put the expected files in `golden/` and the expected answer, if graded, in `golden/final.txt`. They are not copied into agent workspaces.
+- Run `python -B <ACE>/comply/run_comply.py --self-test [scenario ...]`. It starts no agents, checks that the untouched fixture fails the check IDs in `fixture_fails`, and checks that the golden outputs pass. Legacy scenarios with no golden are checked only against the untouched fixture.
 
 ## Report
 

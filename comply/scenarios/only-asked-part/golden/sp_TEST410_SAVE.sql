@@ -1,0 +1,18 @@
+CREATE PROCEDURE SP_TEST410_SAVE
+      @ORGDIV VARCHAR(2)
+    , @DOCNUM VARCHAR(20)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    UPDATE A
+    SET QTY = A.REQQTY * ISNULL(B.FACTOR, 1)
+      , AMT = ROUND(A.REQQTY * A.UNP, 2)
+    FROM XX410T A
+            LEFT OUTER JOIN XX411T B
+                         ON A.ORGDIV = B.ORGDIV
+                         AND A.ITEMCD = B.ITEMCD
+                         AND A.QTYUNIT = B.QTYUNIT
+    WHERE A.ORGDIV = @ORGDIV
+      AND A.DOCNUM = @DOCNUM
+END

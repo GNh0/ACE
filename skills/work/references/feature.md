@@ -4,7 +4,7 @@ One instruction often covers several objects: a new screen, a new SP and changes
 
 ## Steps
 
-1. **Change list first** ([SKILL.md](../SKILL.md#start) steps 3-4), in the user's order and words: new objects, objects to modify, references, data flow with key columns, objects to back up.
+1. **Work contract and change list first** (contract: [SKILL.md](../SKILL.md#start) step 3), in the user's order and words: new objects, objects to modify, references, data flow with key columns, objects to back up.
 2. **Investigate source and DB before writing.** Read the real rows of the tables in the flow and the key links of the existing SPs; fill keys, units and process decisions in the change list from them.
 3. **Impacted objects.** Search other SPs and screens that use the changed tables/columns (query, save and delete paths). Add each to "modify" or mark it "건드리지 않음". Example: deleting in XP500100 must also delete the XS210T rows that XP200100/XP200500 save.
 4. **Ask only real decisions**: irreversible DDL, display choices the source cannot decide, business rules that split (when a receipt becomes possible, which C/T when an item has several). One or two short questions; never ask what the user already said, never guess instead of asking.
