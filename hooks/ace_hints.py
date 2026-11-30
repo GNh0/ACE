@@ -37,7 +37,7 @@ def text_of(data):
 
 
 CREDIT = ('[ACE credit] API 크레딧을 쓸 수 있다. 파일을 고치거나 만드는 작업, 여러 파일을 읽는 분석이면 직접 하지 말고 보낸다. '
-          '서로 다른 파일로 나눌 수 있거나 Codex·Antigravity가 더 맞는 조각이 있으면 ace:dispatch(billing auto: Claude 조각은 '
+          '서로 다른 파일로 나눌 수 있거나 Codex가 더 맞는 조각이 있으면 ace:dispatch(billing auto: Claude 조각은 '
           'Anthropic 크레딧, Codex 조각은 OpenAI API 우선·균형, Orca 안이면 지켜볼 편집 조각은 via orca), 나눌 것 없는 단일 작업은 '
           'ace:credit 절차대로 `python -B "%s" run --brief <파일> --cwd <프로젝트> --model <모델>`. 이 대화 맥락이 꼭 필요한 일, '
           '운영 DB 변경, 질문·짧은 답만 여기서 한다. 보낸 결과는 직접 확인하고 답변 끝에 `처리: 크레딧 $<비용>` 또는 '

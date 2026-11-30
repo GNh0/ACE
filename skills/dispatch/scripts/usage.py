@@ -1,6 +1,7 @@
 """Remaining subscription usage of Claude Code, Codex and Antigravity. Read-only, standard library only.
 
-  python -B usage.py [--json] [--host claude,codex,agy]
+  python -B usage.py [--json] [--host claude,codex,agy]   (dispatch.py usage reads claude,codex by default:
+                                                          Antigravity takes no dispatch pieces since 2026-11-30)
 
 - Claude Code: `claude -p "/usage"` (a local slash command: no model turn, no tokens) → 5-hour and weekly percent.
 - Codex: the last `rate_limits` event in the newest ~/.codex/sessions/<y>/<m>/<d>/*.jsonl that has one, plus

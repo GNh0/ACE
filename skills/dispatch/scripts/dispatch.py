@@ -1,4 +1,9 @@
-"""Hand pieces of a development task to Claude Code, Codex and Antigravity through their subscription CLIs.
+"""Hand pieces of a development task to Claude Code and Codex through their CLIs.
+
+Antigravity is not a worker (2026-11-30): headless `agy -p` runs were reported to burn its subscription quota
+2.5-7x faster than interactive use (cold prompt cache per process), and wrapping `agy -p` is a grey area in its
+terms. A plan piece with "host": "agy" is refused. Antigravity can still be the orchestrator (it dispatches to
+Claude and Codex), and the user keeps it for interactive chats (an Orca tab).
 
   python -B dispatch.py usage [--json]                      remaining usage per host (see usage.py)
   python -B dispatch.py run plan.json [--out DIR] [--dry-run] run the pieces of a plan in parallel
@@ -11,7 +16,7 @@
 plan.json:
   {"task": "short name", "decisions": "what the user and the orchestrator decided (goes into every brief)",
    "cwd": "the orchestrator's working folder (default: this process's cwd)",
-   "pieces": [{"id": "a", "host": "codex|claude|agy", "model": "...", "effort": "low|medium|high|xhigh",
+   "pieces": [{"id": "a", "host": "codex|claude", "model": "...", "effort": "low|medium|high|xhigh",
                "dir": "C:/work/folder", "files": ["src/A.cs", "sql/*.sql"], "read_only": false,
                "needs_db": false, "timeout": 1800, "prompt": "..." | "prompt_file": "piece-a.md",
                "resume": "<worker session id of an earlier run of this piece: follow-up in that session>",
@@ -33,15 +38,14 @@ launcher's own scheme) and passed only as CODEX_API_KEY to that `codex exec`; ne
 is "openai_vault" in ~/.claude/ace/credit.json (or ACE_OPENAI_VAULT); without it Codex stays on its subscription. "auto" =
 API first, except when the subscription's weekly window resets within BALANCE_HOURS with more than BALANCE_LEFT % left
 (that headroom would be lost): then the subscription. insufficient_quota marks the API exhausted for 24 h
-(openai-state.json) and an "auto" piece that changed nothing re-runs on the subscription. Antigravity: subscription only.
+(openai-state.json) and an "auto" piece that changed nothing re-runs on the subscription.
 Via (where a piece runs): "cli" (default) runs headless here. "orca" (Codex or subscription Claude editing pieces, only
 inside Orca) is not run: `run` writes its brief and a before-snapshot and prints the `orca orchestration worker-start`
 command; the orchestrator starts it, ends its turn, and after worker_done runs `collect` for the diff and the result.
 
 Base instructions: Codex runs with -c model_instructions_file=<ACE>/skills/dispatch/base/codex.md (replaces Codex's
 default instructions; tools and sandbox stay Codex's). Claude keeps its default system prompt plus
---append-system-prompt base/claude-append.md (never --system-prompt). Antigravity's cannot be replaced from the CLI
-(rules files and ACP only append), so it gets read-only pieces only.
+--append-system-prompt base/claude-append.md (never --system-prompt).
 Context block (every new brief): the plan's decisions, the orchestrator's memory paths (Claude
 ~/.claude/projects/<key>/memory/MEMORY.md, Codex ~/.codex/memories/ and AGENTS.md), the ACE state file
 ~/.claude/ace/state/<key>.md inlined (max 3000 chars), the orchestrator's transcript path, and this ACE folder.
@@ -52,11 +56,8 @@ Every piece runs headless in its `dir`:
            Codex app first, since the standalone one fails on the app's config.toml; config.toml is never written)
   claude : claude -p --output-format stream-json --verbose --permission-mode acceptEdits|plan --model --effort
            [--strict-mcp-config --mcp-config {"mcpServers":{}}]      (prompt on stdin)
-  agy    : agy -p <prompt> --output-format json --mode accept-edits|plan --model --effort --print-timeout
-           (personal account: Vertex/Cloud variables are dropped for the run)
 Each worker runs in a job object: its whole process tree (MCP servers too) is killed when it ends
-or times out. DB MCP servers are off unless the piece says needs_db; Antigravity's live-DB guard is checked only on run_command, so a needs_db piece
-is refused there. Codex and Claude keep ACE hooks/ace_db_guard.py when the plugin and its hooks are installed.
+or times out. DB MCP servers are off unless the piece says needs_db. Codex and Claude keep ACE hooks/ace_db_guard.py when the plugin and its hooks are installed.
 
 Checks before running: the hosts exist, no two pieces share a file (same dir, overlapping globs), the
 orchestrator's own host is only used when the plan asks for it. After each piece: the trace (raw.jsonl), the final
@@ -920,7 +921,7 @@ def validate(plan, me):
             problems.append('%s: via must be cli or orca' % p['id'])
         if via == 'orca':
             if h not in ('claude', 'codex'):
-                problems.append('%s: via orca takes codex or claude pieces (Antigravity stays headless, read-only)'
+                problems.append('%s: via orca takes codex or claude pieces'
                                 % p['id'])
             if p.get('read_only'):
                 problems.append('%s: Orca cannot enforce read-only; run read-only pieces via cli' % p['id'])
@@ -940,11 +941,11 @@ def validate(plan, me):
             problems.append('%s: prompt or prompt_file is required' % p['id'])
         if not p.get('read_only') and not p.get('files'):
             problems.append('%s: an editing piece needs its file scope ("files")' % p['id'])
-        if h == 'agy' and p.get('needs_db'):
-            problems.append('%s: Antigravity live-DB guard not checked on MCP tools; give DB pieces to codex or claude' % p['id'])
-        if h == 'agy' and not p.get('read_only'):
-            problems.append('%s: Antigravity takes read-only pieces only (its base instructions cannot be '
-                            'replaced); give edits to codex or claude' % p['id'])
+        if h == 'agy':
+            problems.append('%s: Antigravity is not a dispatch worker (headless agy -p burns its quota faster); '
+                            'give the piece to claude (read-only batch: claude-haiku-5-5 on the credit) or codex'
+                            % p['id'])
+            continue
         exe = {'claude': U.find_claude, 'codex': U.find_codex, 'agy': U.find_agy}[h]()
         if not exe:
             problems.append('%s: %s CLI not found' % (p['id'], h))
@@ -1337,7 +1338,7 @@ def main(argv):
     sub = ap.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('usage')
     s.add_argument('--json', action='store_true')
-    s.add_argument('--host', default='claude,codex,agy')
+    s.add_argument('--host', default='claude,codex', help='add agy to read Antigravity too')
     s = sub.add_parser('run')
     s.add_argument('plan')
     s.add_argument('--out')
