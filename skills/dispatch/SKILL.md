@@ -12,7 +12,7 @@ Split tasks across **Claude Code**, **Codex**, and **Antigravity** (equal worker
 Script: `python -B <ACE>/skills/dispatch/scripts/dispatch.py <usage|skills|models|run|orca-launch|collect|review|ledger|whoami>`
 
 ## 1. Read usage
-Run once per task (in background): `dispatch.py whoami`, `credit_run.py status` ([credit](../credit/SKILL.md)), `dispatch.py skills` (live per-host skills; never route from memory), `dispatch.py usage` (no model turns), and `dispatch.py models`. Move multi-file or Tier 1–2 pieces off any host with ≥ 85% used on any window or status `unknown`.
+Run once per task (in background): `dispatch.py whoami`, `credit_run.py status` ([credit](../credit/SKILL.md)), `dispatch.py skills` (live per-host skills; never route from memory), `dispatch.py usage` (no model turns), and `dispatch.py models`. `run` moves `billing: auto` pieces off a host with a window ≥ 85% (Tier 1–2 also on `unknown`) and Claude pieces off a Claude orchestrator while the credit is exhausted, printing `ROUTING:`; `"host_fixed": true` keeps a piece.
 
 ## 2. Split
 Follow [work](../work/SKILL.md). Each piece gets:

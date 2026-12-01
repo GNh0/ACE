@@ -1557,6 +1557,53 @@ def _dirs_overlap(dir_a, dir_b):
     return common == a or common == b
 
 
+FULL_PERCENT = 85  # a window used at or above this is treated as no headroom
+
+
+def auto_reroute(plan, me, usage_rows=None):
+    """Move `billing: auto` pieces off a host that cannot take them now, instead of failing at run time.
+
+    A piece moves when its host has a window at or above FULL_PERCENT (any tier when a window is full,
+    tiers 1-2 also when the host's usage is unknown), or when it is a Claude piece on a Claude
+    orchestrator without `allow_self` while the API credit is exhausted. The target is the other host
+    with the most headroom that is not full; the model is re-resolved from the tier. `"host_fixed": true`
+    keeps a piece where it is. Returns ROUTING lines.
+    """
+    pieces = [p for p in plan.get('pieces') or [] if p.get('host') in HOSTS
+              and str(p.get('billing') or 'auto').lower() == 'auto' and not p.get('host_fixed')]
+    if not pieces or (usage_rows is None and os.environ.get('ACE_TEST_NO_USAGE')):
+        return []
+    rows = usage_rows if usage_rows is not None else U.read_all()
+    room = {h: U.headroom(u) for h, u in zip(HOSTS, rows)}  # None = unknown
+    full = {h for h, r in room.items() if r is not None and r <= 100 - FULL_PERCENT}
+    lines = []
+    for p in pieces:
+        h, tier = p['host'], int(p.get('tier') or 3)
+        reason = None
+        if h in full:
+            reason = '%s 사용량 %s%% 이상' % (h, FULL_PERCENT)
+        elif room.get(h) is None and tier <= 2:
+            reason = '%s 사용량 확인 불가' % h
+        elif h == 'claude' and me == 'claude' and not plan.get('allow_self') and claude_credit_exhausted():
+            reason = 'Claude 크레딧 소진, 오케스트레이터와 같은 구독'
+        if not reason:
+            continue
+        options = [x for x in HOSTS if x != h and x not in full and room.get(x) is not None
+                   and not (x == 'claude' and me == 'claude' and not plan.get('allow_self'))]
+        if not options:
+            lines.append('%s: %s, 옮길 호스트가 없어 그대로 둡니다' % (p.get('id'), reason))
+            continue
+        target = max(options, key=lambda x: room[x])
+        p['host'] = target
+        p.pop('model', None)
+        if target == 'agy':
+            p['via'] = 'orca'
+        elif str(p.get('via') or '').lower() == 'orca' and h == 'agy':
+            p['via'] = 'cli'
+        lines.append('%s: %s → %s (%s)' % (p.get('id'), h, target, reason))
+    return lines
+
+
 def validate(plan, me, warnings=None):
     problems = []
     warns = []
@@ -1942,6 +1989,8 @@ def cmd_run(a):
         print('PLAN REFUSED:\n- this is a dispatch/credit-first worker: do the work directly, never re-dispatch')
         return 2
     warns = []
+    for line in auto_reroute(plan, me):
+        print('ROUTING: ' + line)
     problems = validate(plan, me, warnings=warns)
     if problems:
         print('PLAN REFUSED:\n- ' + '\n- '.join(problems))

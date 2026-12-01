@@ -14,6 +14,7 @@ SCRIPTS = os.path.dirname(HERE)
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
+os.environ.setdefault('ACE_TEST_NO_USAGE', '1')  # no live usage reads (auto_reroute) in tests
 import dispatch as D  # noqa: E402
 
 
