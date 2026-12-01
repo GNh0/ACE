@@ -8,9 +8,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const CONF = path.join(DIR, "connections.json");
+const GUARD = path.join(DIR, "ace_db_guard.py");
+const fileHash = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+let policyVersion = null;
+try { policyVersion = `${fileHash(fileURLToPath(import.meta.url))}:${fileHash(GUARD)}`; }
+catch { /* An incomplete deployment must not advertise an active policy. */ }
 const als = new AsyncLocalStorage();
 let conf = { port: 8765, connections: {} };
 
@@ -61,7 +67,7 @@ const ALLOWED_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 function checkSql(connection, config, params) {
     return new Promise((resolve) => {
         const python = JSON.parse(fs.readFileSync(path.join(DIR, "guard-python.json"), "utf8"));
-        const child = execFile(python, ["-B", path.join(DIR, "ace_db_guard.py"), "--hub"],
+        const child = execFile(python, ["-B", GUARD, "--hub"],
             { windowsHide: true, timeout: 5000, env: { ...process.env, ACE_DBHUB_DIR: DIR } }, (error, stdout) =>
                 resolve(error ? stdout.trim() || "[ACE] Blocked: database policy check failed." : null));
         child.stdin.on("error", () => {}); // The exit callback handles a broken pipe.
@@ -96,6 +102,7 @@ const server = http.createServer(async (req, res) => {
                 pid: process.pid,
                 uptime_sec: Math.round(process.uptime()),
                 memory_mb: Math.round(process.memoryUsage().rss / 1048576),
+                policy_version: policyVersion,
                 connections: Object.keys(conf.connections),
                 open_pools: db.allStates(),
             });

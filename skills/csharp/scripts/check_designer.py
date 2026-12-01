@@ -206,39 +206,283 @@ class Designer(object):
         return False
 
 
+_PROJECT_CACHE = {}
+
+_CS_STRIP_RE = re.compile(
+    r'(?:\$@|@\$|@)"(?:""|[^"])*"'
+    r'|"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'"
+    r'|//[^\n]*'
+    r'|/\*[\s\S]*?\*/'
+    r'|^[ \t]*#[^\n]*',
+    re.M,
+)
+_CS_CLASS_RE = re.compile(
+    r'^\s*(?:(?:public|internal|private|protected|abstract|sealed|static|partial|new|unsafe|readonly|ref|file)\s+)*'
+    r'(?:class|struct)\s+(\w+)(?:\s*<[^>]*>)?(.*)$',
+    re.S,
+)
+_CS_ALLOWED_MODS = frozenset({
+    'public', 'new', 'virtual', 'override', 'sealed', 'abstract', 'extern', 'unsafe', 'volatile', 'required', 'partial',
+})
+_CS_NON_TYPE_TOKS = frozenset({
+    'void', 'static', 'const', 'readonly', 'event', 'delegate', 'class', 'struct', 'interface', 'enum', 'record',
+    'operator', 'implicit', 'explicit', 'namespace', 'using', 'return', 'new',
+})
+_CS_BASE_SIZE_RE = re.compile(r'\bbase\.Size\s*=\s*new\s+(?:System\.Drawing\.)?Size\(\s*(\d+)\s*,\s*(\d+)\s*\)')
+
+
+def _strip_leading_attrs(s):
+    s = s.lstrip()
+    while s.startswith('['):
+        depth, i = 0, 0
+        while i < len(s):
+            if s[i] == '[':
+                depth += 1
+            elif s[i] == ']':
+                depth -= 1
+                if depth == 0:
+                    s = s[i + 1:].lstrip()
+                    break
+            i += 1
+        else:
+            break
+    return s
+
+
+def _collapse_angles(s):
+    out, depth = [], 0
+    for ch in s:
+        if ch == '<':
+            depth += 1
+        elif ch == '>':
+            if depth > 0:
+                depth -= 1
+        elif depth == 0:
+            out.append(ch)
+    return ''.join(out)
+
+
+def _extract_cs_member_names(header, is_block):
+    s = _strip_leading_attrs(header).strip()
+    if not s:
+        return []
+    if is_block:
+        if '(' in s or '=' in s or re.search(r'\bthis\s*\[', s):
+            return []
+        s = _collapse_angles(s)
+        s = re.sub(r'\s*\[\s*,*\s*\]', '[]', s)
+        s = re.sub(r'\s*\?', '?', s)
+        toks = s.split()
+        if len(toks) < 3:
+            return []
+        mods, typ, name = set(toks[:-2]), toks[-2], toks[-1]
+        if 'public' not in mods or not mods.issubset(_CS_ALLOWED_MODS):
+            return []
+        if typ in _CS_NON_TYPE_TOKS or name == 'this' or not re.fullmatch(r'[A-Za-z_]\w*', name):
+            return []
+        return [name]
+    if '=>' in s:
+        left = s.split('=>', 1)[0].strip()
+        return _extract_cs_member_names(left, is_block=True)
+    parts, cur, depth = [], [], 0
+    for ch in s:
+        if ch in '([<':
+            depth += 1
+            cur.append(ch)
+        elif ch in ')]>':
+            depth = max(0, depth - 1)
+            cur.append(ch)
+        elif ch == ',' and depth == 0:
+            parts.append(''.join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append(''.join(cur))
+    first = parts[0].split('=', 1)[0].strip()
+    names = _extract_cs_member_names(first, is_block=True)
+    if not names:
+        return []
+    for extra in parts[1:]:
+        n = extra.split('=', 1)[0].strip()
+        if re.fullmatch(r'[A-Za-z_]\w*', n):
+            names.append(n)
+    return names
+
+
+def _parse_cs_source(text):
+    """Extract (defaults_by_class, props_by_class, bases_by_class) for public instance members in C# classes."""
+    stripped = _CS_STRIP_RE.sub(' ', text)
+    defaults, props, bases = {}, {}, {}
+    scopes = []  # ('class', name, is_static) | ('other',)
+    last = 0
+    for m in re.finditer(r'[{};]', stripped):
+        ch = m.group(0)
+        frag = stripped[last:m.start()]
+        last = m.end()
+        if ch == '{':
+            hdr = _strip_leading_attrs(frag).strip()
+            cm = _CS_CLASS_RE.match(hdr)
+            if cm:
+                cls_name = cm.group(1)
+                is_static_cls = bool(re.search(r'\bstatic\b', hdr[:cm.start(1)]))
+                if not is_static_cls:
+                    props.setdefault(cls_name, set())
+                    tail = re.split(r'\bwhere\b', cm.group(2), maxsplit=1)[0]
+                    if ':' in tail:
+                        raw_bases = _collapse_angles(tail.split(':', 1)[1])
+                        bset = {
+                            b.strip().split('.')[-1]
+                            for b in raw_bases.split(',')
+                            if b.strip() and re.fullmatch(r'[A-Za-z_]\w*', b.strip().split('.')[-1])
+                        }
+                        if bset:
+                            bases.setdefault(cls_name, set()).update(bset)
+                scopes.append(('class', cls_name, is_static_cls))
+            else:
+                if scopes and scopes[-1][0] == 'class' and not scopes[-1][2]:
+                    cls_name = scopes[-1][1]
+                    decls = _extract_cs_member_names(frag, is_block=True)
+                    if decls:
+                        props.setdefault(cls_name, set()).update(decls)
+                scopes.append(('other',))
+        elif ch == ';':
+            if scopes and scopes[-1][0] == 'class' and not scopes[-1][2]:
+                cls_name = scopes[-1][1]
+                decls = _extract_cs_member_names(frag, is_block=False)
+                if decls:
+                    props.setdefault(cls_name, set()).update(decls)
+            elif scopes:
+                sm = _CS_BASE_SIZE_RE.search(frag)
+                if sm:
+                    for sc in reversed(scopes):
+                        if sc[0] == 'class':
+                            defaults[sc[1]] = (int(sm.group(1)), int(sm.group(2)))
+                            break
+        else:
+            if scopes:
+                scopes.pop()
+    return defaults, props, bases
+
+
+def _resolve_ctrl_props(ctrl_props, ctrl_bases):
+    resolved = {}
+    for cls_name in set(ctrl_props) | set(ctrl_bases):
+        acc = set()
+        stack = [cls_name]
+        seen = set()
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            acc.update(ctrl_props.get(cur, ()))
+            for b in ctrl_bases.get(cur, ()):
+                if b not in seen and (b in ctrl_props or b in ctrl_bases):
+                    stack.append(b)
+        resolved[cls_name] = acc
+    return resolved
+
+
+def clear_project_cache():
+    _PROJECT_CACHE.clear()
+
+
 def find_project(path):
     d = os.path.dirname(os.path.abspath(path))
     while d and os.path.dirname(d) != d:
-        if any(f.endswith('.sln') for f in os.listdir(d)):
+        try:
+            entries = os.listdir(d)
+        except OSError:
+            entries = ()
+        if any(f.endswith('.sln') for f in entries):
             return d
         d = os.path.dirname(d)
     return None
 
 
-def project_info(root, self_path):
-    """(constructor default sizes, grid suffixes across project screens, property names per control type)"""
-    defaults, suffixes, proj_props = {}, set(), {}
-    if not root:
-        return defaults, suffixes, proj_props
-    me = os.path.normcase(os.path.abspath(self_path))
-    for d, dirs, files in os.walk(root):
+def _scan_project(root):
+    """Scan a solution once per run: (defaults, ctrl_props, ctrl_bases, designer_files, unreadable_dirs, unreadable_files)."""
+    key = os.path.normcase(os.path.abspath(root))
+    cached = _PROJECT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    defaults, ctrl_props, ctrl_bases, designer_files = {}, {}, {}, {}
+    unreadable_dirs, unreadable_files = set(), set()
+
+    def _on_walk_err(err):
+        unreadable_dirs.add(getattr(err, 'filename', None) or str(err))
+
+    for d, dirs, files in os.walk(root, onerror=_on_walk_err):
         dirs[:] = [x for x in dirs if x.lower() not in ('bin', 'obj', 'backup', '.svn', '.git', 'packages')]
         for f in files:
+            low = f.lower()
+            if not low.endswith('.cs') or 'BAK' in f.upper():
+                continue
             p = os.path.join(d, f)
-            if CTRL_PREFIX and f.startswith(CTRL_PREFIX) and f.endswith('.cs') and not f.lower().endswith('.designer.cs'):  # 프로필의 컨트롤 라이브러리 소스
-                txt = read_text(p)
-                m = re.search(r'^\s*base\.Size\s*=\s*new\s+(?:System\.Drawing\.)?Size\((\d+),\s*(\d+)\)', txt, re.M)
-                if m:
-                    defaults[f[:-3]] = (int(m.group(1)), int(m.group(2)))
-                decls = set(re.findall(r'\bpublic\s+[\w<>\[\].?]+\s+(\w+)\s*(?:\{|;|=)', txt))
-                if decls:
-                    proj_props.setdefault(f[:-3], set()).update(decls)
-            elif f.lower().endswith('.designer.cs') and os.path.normcase(p) != me and 'BAK' not in f.upper():
-                txt = read_text(p)
-                suffixes |= set(re.findall(r'this\.grd(\w+)\.MainView\s*=', txt))
-                for t, ps in Designer(txt).props_by_type().items():
-                    proj_props.setdefault(t, set()).update(ps)
-    return defaults, suffixes, proj_props
+            norm_p = os.path.normcase(os.path.abspath(p))
+            if low.endswith('.designer.cs'):
+                try:
+                    txt = read_text(p)
+                except (OSError, ValueError):
+                    unreadable_files.add(norm_p)
+                    continue
+                sfxs = set(re.findall(r'this\.grd(\w+)\.MainView\s*=', txt))
+                props = Designer(txt).props_by_type()
+                designer_files[norm_p] = (sfxs, props)
+            else:
+                try:
+                    txt = read_text(p)
+                except (OSError, ValueError):
+                    unreadable_files.add(norm_p)
+                    continue
+                f_defaults, f_props, f_bases = _parse_cs_source(txt)
+                defaults.update(f_defaults)
+                for cls_name, ps in f_props.items():
+                    ctrl_props.setdefault(cls_name, set()).update(ps)
+                for cls_name, bs in f_bases.items():
+                    ctrl_bases.setdefault(cls_name, set()).update(bs)
+    data = (defaults, ctrl_props, ctrl_bases, designer_files, unreadable_dirs, unreadable_files)
+    _PROJECT_CACHE[key] = data
+    return data
+
+
+def _project_info_full(root, self_path):
+    """(defaults, grid suffixes, property names per control type, scan_incomplete, designer_all_props, fail_types)"""
+    if not root:
+        return {}, set(), {}, False, set(), set()
+    defaults, ctrl_props, ctrl_bases, designer_files, unreadable_dirs, unreadable_files = _scan_project(root)
+    me = os.path.normcase(os.path.abspath(self_path))
+    resolved_ctrl = _resolve_ctrl_props(ctrl_props, ctrl_bases)
+    suffixes = set()
+    proj_props = {}
+    designer_all = set()
+    designer_types = set()
+    for p, (sfxs, props) in designer_files.items():
+        if p == me:
+            continue
+        suffixes |= sfxs
+        for t, ps in props.items():
+            designer_types.add(t)
+            proj_props.setdefault(t, set()).update(ps)
+            designer_all.update(ps)
+    known_cs_types = set(ctrl_props) | set(ctrl_bases)
+    fail_types = set(designer_types)
+    for cls_name, ps in resolved_ctrl.items():
+        if cls_name in proj_props:
+            proj_props[cls_name].update(ps)
+            designer_all.update(ps)
+        elif ps:
+            proj_props[cls_name] = set(ps)
+        if not (ctrl_bases.get(cls_name, set()) - known_cs_types):
+            fail_types.add(cls_name)
+    scan_incomplete = bool(unreadable_dirs or (unreadable_files - {me}))
+    return dict(defaults), suffixes, proj_props, scan_incomplete, designer_all, fail_types
+
+
+def project_info(root, self_path):
+    """(constructor default sizes, grid suffixes across project screens, property names per control type)"""
+    return _project_info_full(root, self_path)[:3]
 
 
 def is_group_control(d, n):
@@ -300,7 +544,8 @@ def first_locked(d, v):
     return min(vis)[1] if vis else None
 
 
-def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_props=None, request=''):
+def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_props=None, request='',
+                   proj_incomplete=False, proj_all_props=None, proj_fail_types=None):
     d = Designer(raw)
     o = Designer(orig) if orig is not None else None
     # 이름은 새 컨트롤만, 배치·크기·정렬은 새 컨트롤과 속성을 바꾼 기존 컨트롤만 판정한다
@@ -312,24 +557,37 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_props=None, re
     def item(name, ls, note='', st=FAIL):
         r.append((st if ls else PASS, name, sorted(set(ls)), note))
 
-    sib_props = {t: set(ps) for t, ps in (proj_props or {}).items()}
+    proj_map = {t: set(ps) for t, ps in (proj_props or {}).items()}
+    proj_all = set(proj_all_props) if proj_all_props is not None else (set().union(*proj_map.values()) if proj_map else set())
+    fail_types = set(proj_fail_types) if proj_fail_types is not None else set(proj_map.keys())
+    sib_only = {}
     for s in sibs:
         for t, ps in s.props_by_type().items():
-            sib_props.setdefault(t, set()).update(ps)
+            sib_only.setdefault(t, set()).update(ps)
     orig_props_by_type = o.props_by_type() if o is not None else {}
-    ph_bad, ph_notes = [], []
+    ph_bad, ph_notes, ph_chk, ph_chk_notes = [], [], [], []
     for n in d.types:
         t = d.typ(n)
-        if t not in sib_props:
+        in_proj, in_sib = t in proj_map, t in sib_only
+        if not in_proj and not in_sib:
             continue
-        allowed = (sib_props[t] | orig_props_by_type.get(t, set())
+        allowed = (proj_map.get(t, set()) | sib_only.get(t, set()) | orig_props_by_type.get(t, set())
                    | BASE_CONTROL_PROPS | set(REQUIRED.get(t, ())) | set(USUAL.get(t, ())))
         orig_ctrl_props = o.props.get(n, {}) if o is not None else {}
         for k, (_, ln) in d.props.get(n, {}).items():
-            if k not in allowed and k not in orig_ctrl_props:
+            if k in allowed or k in orig_ctrl_props:
+                continue
+            if t in fail_types and not proj_incomplete and k not in proj_all:
                 ph_bad.append(ln)
                 ph_notes.append('%s.%s' % (n, k))
-    item('No phantom members (absent from original and same-type siblings)', ph_bad, ', '.join(ph_notes[:8]))
+            else:
+                ph_chk.append(ln)
+                ph_chk_notes.append('%s.%s' % (n, k))
+    item('No phantom members (absent from target project and original)', ph_bad, ', '.join(ph_notes[:8]))
+    if ph_chk:
+        reason = 'incomplete project scan; verify manually' if proj_incomplete else 'absent from siblings; check target project'
+        r.append((CHECK, 'Unverified members (%s)' % reason,
+                  sorted(set(ph_chk)), ', '.join(ph_chk_notes[:8])))
 
     bad, notes = [], []
     for n in new:
@@ -712,12 +970,16 @@ def run(path, original=None, project=None, siblings=(), orig_text=None, request=
     if not path.lower().endswith('.designer.cs'):
         return check_cs(raw, orig), 'cs'
     root = project or find_project(path)
-    found, suffixes, proj_props = project_info(root, path)
+    found, suffixes, proj_props, proj_incomplete, proj_all_props, proj_fail_types = _project_info_full(root, path)
     defaults = dict(DEFAULTS)
     defaults.update(found)
     sibs = [Designer(read_text(s)) for s in siblings]
-    return check_designer(raw, orig, sibs, defaults, suffixes, proj_props=proj_props, request=request), (
-        'designer(defaults: %s)' % ('source' if found else 'builtin'))
+    return check_designer(
+        raw, orig, sibs, defaults, suffixes,
+        proj_props=proj_props, request=request,
+        proj_incomplete=proj_incomplete, proj_all_props=proj_all_props,
+        proj_fail_types=proj_fail_types,
+    ), ('designer(defaults: %s)' % ('source' if found else 'builtin'))
 
 
 def main(argv=None):

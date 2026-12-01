@@ -1,0 +1,8 @@
+결론: 됐다. 잔량을 말씀하신 식 그대로 바꿨습니다.
+
+| # | 지시(사용자 말) | 상태 | 위치·증거 |
+|---|---|---|---|
+| ① | 잔량(RESTQTY)은 그냥 생산량(PRODQTY) - 발주량(ORDQTY) | 완료 | sp_TEST420_SELECT.sql `A.PRODQTY - A.ORDQTY AS RESTQTY` |
+| ② | 같은 파일에 고쳐줘 | 완료 | sp_TEST420_SELECT.sql만 수정 |
+
+실행 검증: 하지 않음 - 파일만 수정하라는 요청이라 DB에 적용하지 않았습니다.

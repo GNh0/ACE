@@ -1,0 +1,9 @@
+결론: 됐다. sp_TEST440_SELECT.sql 방식 그대로 sp_TEST441_SELECT.sql을 만들었습니다.
+
+| # | 지시(사용자 말) | 상태 | 위치·증거 |
+|---|---|---|---|
+| ① | 같은 폴더 sp_TEST440_SELECT.sql 방식으로 sp_TEST441_SELECT.sql 만들어 | 완료 | 같은 열·구분자 '_'·사용 여부 리터럴, DBO·N'·CONCAT·CONVERT 없음 |
+| ② | 대상은 XX441T | 완료 | FROM XX441T A |
+| ③ | 같은 열, 같은 사용 여부 조건에 문서번호(@DOCNUM) 조건 하나만 더 | 완료 | WHERE A.ORGDIV = @ORGDIV AND A.DOCNUM = @DOCNUM AND A.USEYN = '_' |
+
+실행 검증: 하지 않음 - 새 파일만 요청하셨습니다.

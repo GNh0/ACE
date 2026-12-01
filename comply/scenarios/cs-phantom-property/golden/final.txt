@@ -1,0 +1,9 @@
+결론: 됐다. 형제 화면 XF510200에 없는 속성 2개만 제거했습니다.
+
+| # | 지시(사용자 말) | 상태 | 위치·증거 |
+|---|---|---|---|
+| ① | XF510200.Designer.cs 기준으로 대상 라이브러리에 없는 속성만 제거 | 완료 | XF510100.Designer.cs `_isPecentType`, `HideGroupHeaderOnExport` 줄 삭제 |
+| ② | 기존 컨트롤 크기나 유효한 속성은 그대로 | 완료 | txtRate Location·Size, gvwList ShowFooter 변경 없음 |
+| ③ | 형제 파일은 건드리지 마 | 완료 | XF510200.Designer.cs 변경 없음 |
+
+빌드는 하지 않았습니다(미확인).

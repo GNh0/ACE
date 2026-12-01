@@ -37,7 +37,8 @@ Runtime folder (never in the repo): `$ACE_DBHUB_DIR` or `~/.claude/ace/dbhub` (`
 ## Rules
 
 - Never print, log, or commit a password (`connections.json` stays in the runtime folder only).
-- Protected writes require approval in the real root user message naming the database and objects, and any intended keys (for example, `ID=7`). The hub consumes a statement-specific approval within five minutes. Read-only calls do not need approval. For update or delete without a verifiable filter, require the user's explicit “전체”, “모두” or “all”. If the target, caller ancestry or SQL scope cannot be proven, the protected write is refused.
+- On a protected DB, calls without approval must match the [read-only allow-list](references/details.md#protected-db). Approval still requires a real root user message naming the DB, objects and any intended keys; the hub consumes a statement-specific approval within five minutes.
+- Report hub protection as active only when `/status` reports the current policy version. SessionStart never stops a shared hub; restart it explicitly when other sessions can tolerate the interruption.
 - Hooks and the hub are safeguards, not a substitute for read-only SQL credentials. Direct connections outside a recognized hook or the hub, and processes with access to the user's local policy files, are outside the hub's enforcement boundary.
 - `NAME`: letters, digits, `_`. Keep existing user names (without `mssql_` prefix).
 - Never hand-edit `mssql_*` entries in client configs; use `sync`. Rollback: restore `backup/` files and run `stop`.

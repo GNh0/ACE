@@ -44,6 +44,7 @@ LOG = os.path.join(RT, 'hub.log')
 TASK = 'ace-dbhub'
 WIN = os.name == 'nt'
 PREFIX = 'mssql_'
+GUARD = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'hooks', 'ace_db_guard.py'))
 CLAUDE = os.path.join(HOME, '.claude.json')
 CODEX = os.path.join(os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex'), 'config.toml')
 AGY = os.path.join(HOME, '.gemini', 'config', 'mcp_config.json')
@@ -260,16 +261,16 @@ def spawn():
     node = node_bin()
     if not node:
         raise RuntimeError('node not found')
-    log = open(LOG, 'ab')
-    kw = dict(cwd=RT, stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
-    if WIN:
-        flags = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
-        try:
-            subprocess.Popen([node, 'hub.mjs'], creationflags=flags | 0x01000000, **kw)  # + CREATE_BREAKAWAY_FROM_JOB
-        except OSError:
-            subprocess.Popen([node, 'hub.mjs'], creationflags=flags, **kw)
-    else:
-        subprocess.Popen([node, 'hub.mjs'], start_new_session=True, **kw)
+    with open(LOG, 'ab') as log:
+        kw = dict(cwd=RT, stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
+        if WIN:
+            flags = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+            try:
+                subprocess.Popen([node, 'hub.mjs'], creationflags=flags | 0x01000000, **kw)  # + CREATE_BREAKAWAY_FROM_JOB
+            except OSError:
+                subprocess.Popen([node, 'hub.mjs'], creationflags=flags, **kw)
+        else:
+            subprocess.Popen([node, 'hub.mjs'], start_new_session=True, **kw)
 
 
 def start(wait=8.0):
@@ -284,24 +285,27 @@ def start(wait=8.0):
     return False
 
 
-def stop():
-    st = running()
+def stop(port=None):
+    port = port or port_of()
+    st = running(port)
     if not st:
         return False
     pid = int(st.get('pid') or 0)
-    if pid:
-        if WIN:
-            subprocess.run(['taskkill', '/pid', str(pid), '/f'], capture_output=True)
-        else:
-            try:
-                os.kill(pid, 15)
-            except OSError:
-                pass
+    if pid <= 0:
+        return False
+    if WIN:
+        if subprocess.run(['taskkill', '/pid', str(pid), '/f'], capture_output=True).returncode:
+            return False
+    else:
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            return False
     for _ in range(20):
-        if not running():
+        if not port_open(port):
             return True
         time.sleep(0.2)
-    return not running()
+    return not port_open(port)
 
 
 def autostart(port):
@@ -331,6 +335,19 @@ def file_hash(p):
         return ''
 
 
+def policy_version():
+    hashes = (file_hash(os.path.join(SRC, 'hub.mjs')), file_hash(GUARD))
+    return ':'.join(hashes) if all(hashes) else None
+
+
+def current_policy(status):
+    expected = policy_version()
+    return bool(expected and isinstance(status, dict) and status.get('policy_version') == expected)
+
+
+POLICY_STALE = 'This ACE protection policy is not active in the running hub. Run dbhub.py restart when safe.'
+
+
 def deploy_code():
     """Copy hub code into the runtime and (re)apply the patches. Returns True when something changed."""
     os.makedirs(RT, exist_ok=True)
@@ -339,10 +356,9 @@ def deploy_code():
         if file_hash(os.path.join(SRC, f)) != file_hash(os.path.join(RT, f)):
             shutil.copy2(os.path.join(SRC, f), os.path.join(RT, f))
             changed = True
-    guard = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'hooks', 'ace_db_guard.py'))
     installed_guard = os.path.join(RT, 'ace_db_guard.py')
-    if file_hash(guard) != file_hash(installed_guard):
-        shutil.copy2(guard, installed_guard)
+    if file_hash(GUARD) != file_hash(installed_guard):
+        shutil.copy2(GUARD, installed_guard)
         changed = True
     python_config = os.path.join(RT, 'guard-python.json')
     if read_json(python_config) != sys.executable:
@@ -392,6 +408,11 @@ def cmd_install(args):
             conf['connections'].setdefault(n, c)
     added = merge(conf['connections'], discover())
     os.makedirs(RT, exist_ok=True)
+    port = port_of(conf)
+    st = running(port)
+    if st and not current_policy(st) and not stop(port):
+        out('Error: the existing hub did not stop; the new policy is not active.')
+        return 1
     changed = deploy_code()
     if not os.path.isdir(os.path.join(RT, 'node_modules', 'mssql-mcp')):
         out('npm install (mssql-mcp %s) ...' % MSSQL_MCP)
@@ -408,6 +429,9 @@ def cmd_install(args):
         return 1
     if not start():
         out('Error: the hub did not start. See %s.' % LOG)
+        return 1
+    if not current_policy(running()):
+        out('Error: ' + POLICY_STALE)
         return 1
     out('Hub running: http://127.0.0.1:%d' % port_of(conf))
     cmd_check(['--fix'])
@@ -819,12 +843,14 @@ def cmd_protect(args, on):
     prot = protected()
     nxt = sorted(set(prot) | set(args)) if on else [x for x in prot if x not in args]
     if nxt == prot:
-        out('No change. Protected: %s' % (', '.join(prot) or '(none)'))
+        out('No change. Configured protection: %s' % (', '.join(prot) or '(none)'))
+        if prot:
+            out('ACE protection policy: active.' if current_policy(running()) else POLICY_STALE)
         return 0
     set_protected(nxt)
-    out('Protection %s: %s. Current list: %s' % ('added' if on else 'removed', ', '.join(args), ', '.join(nxt) or '(none)'))
-    if on:
-        out('Protected writes require fresh ACE approval for the named database, objects and any specified keys.')
+    out('Configured protection %s: %s. Current list: %s' % ('added' if on else 'removed', ', '.join(args), ', '.join(nxt) or '(none)'))
+    if nxt:
+        out('ACE protection policy: active.' if current_policy(running()) else POLICY_STALE)
     return 0
 
 
@@ -920,6 +946,8 @@ def cmd_status(args):
     if conf:
         out('Connections: %d; hub: %s' % (len(conf['connections']), 'pid %s, %s MB, %d open pools' % (
             st['pid'], st['memory_mb'], len(st.get('open_pools') or {})) if st else 'stopped'))
+        if st:
+            out('ACE protection policy: active.' if current_policy(st) else POLICY_STALE)
         out('Autostart task(%s): %s' % (TASK, 'present' if task_exists() else 'absent') if WIN else 'Autostart: SessionStart hook')
     out('Legacy npx mssql-mcp client entries: %d%s' % (
         len(legacy), (' — ' + ', '.join(sorted({'%s:%s' % (c, n) for c, n, _ in legacy})[:8])) if legacy else ''))
@@ -935,23 +963,66 @@ def cmd_status(args):
 def cmd_ensure(args):
     host = opt(args, '--host', 'claude')
     msg = None
+    failed = False
     try:
         if os.environ.get('ACE_HOOK', '').strip().lower() != 'off':
             conf = load_conf()
             if conf:
-                deploy_code() and stop()  # 플러그인 업데이트로 허브 코드가 바뀌었으면 새 코드로 다시 띄운다
-                if not port_open(port_of(conf)):
-                    spawn()
+                st = running(port_of(conf))
+                if not st and not port_open(port_of(conf)):
+                    deploy_code()
+                    if start(wait=4.0):
+                        st = running(port_of(conf))
+                if not current_policy(st):
+                    failed = True
+                    msg = '[ACE] ' + (POLICY_STALE if st else 'Could not verify the running hub or its policy.')
             elif host != 'antigravity' and len(discover()) >= 3:
                 msg = '[ACE] DB MCP runs separately in each client (npx mssql-mcp). If the user asks about DB MCP setup or performance, ' \
                       'mention once that the dbhub skill can set up a shared hub.'
-    except Exception:
-        msg = None
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
+        failed = True
+        msg = '[ACE] Could not verify the running hub policy: %s' % e
     if host == 'antigravity':
         sys.stdout.write('{}')
     elif msg and '--quiet' not in args:
         out(json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': msg}},
                        ensure_ascii=False))
+    if failed:
+        sys.stderr.write(msg + '\n')
+    return int(failed)
+
+
+def cmd_start(args, restart=False):
+    st = running()
+    if restart and st:
+        if not stop():
+            out('Error: the existing hub did not stop; the new policy is not active.')
+            return 1
+        st = None
+    if not st:
+        if port_open(port_of()):
+            out('Error: the hub port is still in use; the new policy is not active.')
+            return 1
+        deploy_code()
+        if not start():
+            out('Error: the hub did not start. See %s.' % LOG)
+            return 1
+        st = running()
+    if not current_policy(st):
+        out('Error: ' + POLICY_STALE)
+        return 1
+    out('Hub running; ACE protection policy is active.')
+    return 0
+
+
+def cmd_stop(args):
+    if stop():
+        out('Stopped')
+    elif port_open(port_of()):
+        out('Error: the hub port is still in use; could not stop the hub.')
+        return 1
+    else:
+        out('Not running')
     return 0
 
 
@@ -965,9 +1036,9 @@ def main(argv):
           'disable': lambda a: cmd_enable(a, False), 'protect': lambda a: cmd_protect(a, True),
           'unprotect': lambda a: cmd_protect(a, False),
           'check': cmd_check, 'sync': cmd_sync, 'ensure': cmd_ensure,
-          'start': lambda a: out('Hub running' if start() else 'Error: see %s' % LOG) or 0,
-          'stop': lambda a: out('Stopped' if stop() else 'Not running') or 0,
-          'restart': lambda a: (stop(), out('Hub running' if start() else 'Error: see %s' % LOG))[0] and 0}.get(cmd)
+          'start': cmd_start,
+          'stop': cmd_stop,
+          'restart': lambda a: cmd_start(a, restart=True)}.get(cmd)
     if not fn:
         out(__doc__)
         return 1

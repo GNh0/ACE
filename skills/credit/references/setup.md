@@ -6,7 +6,7 @@ Read this only when `credit_run.py status` reports `key: missing` or `key: inval
 
 The agent never creates, reads, types, or stores the key. Only the user creates and enters it.
 
-1. Ask once: `"크레딧을 쓰려면 Console API 키가 필요합니다. 발급 페이지를 열까요?"` On yes, run `credit_run.py setup --open`.
+1. If the user already asked to set up the key or open the Console/key page, run `credit_run.py setup --open` directly without asking again. Otherwise ask once: `"크레딧을 쓰려면 Console API 키가 필요합니다. 발급 페이지를 열까요?"` and run `credit_run.py setup --open` on yes.
 2. Instruct the user to select the credit-holding organization, create a key, copy it, and run in their own terminal (hidden input, saved to the user environment variable):
 
    ```powershell

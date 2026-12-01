@@ -14,6 +14,8 @@ from ace_hosts import MAX_WRITES, Turn, docs_in, finish_originals, read_file, sk
 AG_WRITES = {'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'write_file', 'edit_file'}
 WHOLE_WRITES = {'write_to_file', 'write_file'}
 TRUNCATION = re.compile(r'<truncated \d+ bytes>')
+SHELL_TOOLS = {'run_command', 'shell', 'terminal', 'exec_command'}
+DELEGATE_TOOLS = re.compile(r'^(?:invoke_subagent|run_workflow)$|subagent', re.I)
 
 
 def _ag_state_path(conversation):
@@ -40,6 +42,23 @@ def tool_call(event):
         if isinstance(server, str) and isinstance(name, str) and server and name:
             return 'mcp__' + server + '__' + name, args.get('Arguments')
     return tool, args
+
+
+def tool_result(event):
+    """The tool's output text from a PostToolUse event, or None when the event carries none."""
+    call = event.get('toolCall') if isinstance(event.get('toolCall'), dict) else {}
+    for src, key in ((event, 'result'), (event, 'toolResult'), (event, 'toolOutput'), (event, 'output'),
+                     (event, 'response'), (call, 'result'), (call, 'output')):
+        value = src.get(key)
+        if value is not None and value != '':
+            return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return None
+
+
+def is_subagent(event):
+    """A child conversation (subagent / workflow worker): the root-only report checks skip it."""
+    from ace_db_guard import child_context
+    return bool(child_context(event) or event.get('isSubagent') is True)
 
 
 def load(event):
@@ -74,6 +93,8 @@ def current_request(event, state, start=False):
                 'docs': state.get('docs', []), 'caller_paths': state.get('caller_paths', []),
                 'initial_steps': state.get('initial_steps'),
                 'stop_notes': state.get('stop_notes', []),
+                # a child conversation stays a child: an earlier event may carry the marker the Stop event lacks
+                'subagent': bool(state.get('subagent')),
                 # a weak correction needs the previous request to have edited a file or run SQL
                 'previous_edit': bool(state.get('writes') or state.get('shell_edit') or state.get('db'))}
     return state
@@ -220,8 +241,13 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
             save(event, state)
             return {}
         state['tools'] = (state.get('tools') or [])[-199:] + [tool]
-        skills |= skills_in(text)
-        docs |= docs_in(text)
+        if is_subagent(event):
+            state['subagent'] = True
+        result = tool_result(event)
+        # No result field = nothing seen: never evidence (Claude Code and Codex record None the same way).
+        ok = ace_hosts.result_ok(result)
+        skills |= skills_in(text, work_folder(event))
+        docs |= docs_in(text, work_folder(event))
         target = write_path(event, args) if tool in AG_WRITES | {'read_file', 'view_file'} else None
         if tool in ('read_file', 'view_file') and isinstance(target, str) and target.lower().endswith('.cs'):
             state['caller_paths'] = list(dict.fromkeys(state.get('caller_paths', []) + [target]))[-32:]
@@ -242,20 +268,28 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
                 before = {}
             state['writes'].append({'path': target, 'body': str(body or ''), 'hunks': hunks,
                                     'original': before.get('original'), 'added': before.get('added', False),
-                                    'whole': whole})
+                                    'whole': whole, 'ok': ace_hosts.write_ok(result)})
             hist['files'] = [f for f in hist.get('files') or [] if f != target][-40:] + [target]
         elif tool == 'run_command' and not args.get('IsDaemon') and ace_hints.SHELL_EDIT.search(
                 args.get('CommandLine') or ''):
             state['shell_edit'] = True
-        result = next((event[k] for k in ('result', 'toolResult', 'output', 'response') if event.get(k)), None)
-        ok = True if result is None else ace_hosts.result_ok(
-            result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
+        # Only what the Stop check reads is kept on disk: a shell command line (does it write?) and a delegation's
+        # answer (finished or only started?). Other tools' input and output never reach the state file.
+        state['tool_runs'] = (state.get('tool_runs') or [])[-199:] + [
+            {'name': tool, 'input': text[:ace_hosts.OUTPUT_KEEP] if tool in SHELL_TOOLS else '', 'ok': ok,
+             'output': result[:ace_hosts.OUTPUT_KEEP] if result is not None and DELEGATE_TOOLS.search(tool) else None}]
+        empty = ace_hosts.empty_result(result)
         for call in sql_calls({'tool_name': tool, 'tool_input': args, 'cwd': work_folder(event)}):
             query = call[0]
             if not isinstance(query, str):
                 continue
             state['db'].append(query[:20000])
-            state.setdefault('db_runs', []).append({'query': query[:20000], 'ok': ok})
+            # db_results: the Stop evidence (ok None without a result). db_runs: only what ace_apply_gate reads as
+            # "this call came back without an error" (PostToolUse fires only for calls without one; Antigravity often
+            # sends no result field, so None here would deny every guarded apply). Never read as evidence.
+            state.setdefault('db_results', []).append({'query': query[:20000], 'ok': ok,
+                                                       'db': ace_hosts.db_key(call[1]), 'empty': empty})
+            state.setdefault('db_runs', []).append({'query': query[:20000], 'ok': ok is not False})
             import ace_apply_gate
             for p in sorted(ace_apply_gate.targets(query)):
                 hist['procs'] = [x for x in hist.get('procs') or [] if x != p][-20:] + [p]
@@ -271,14 +305,17 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
             turn.caller_paths = state.get('caller_paths', [])
             for w in state['writes']:
                 turn.add_write(w['path'], w['body'], original=w.get('original'), added=w['added'],
-                               hunks=[tuple(h) for h in w['hunks']], whole=w.get('whole', not w['hunks']))
+                               hunks=[tuple(h) for h in w['hunks']], whole=w.get('whole', not w['hunks']),
+                               ok=w.get('ok'))
             turn.db = list(state['db'])
-            runs = state.get('db_runs')
-            # PostToolUse records only calls without an error, so an older state without results counts as success
-            turn.db_runs = list(runs) if isinstance(runs, list) else [{'query': q, 'ok': True} for q in turn.db]
+            runs = state.get('db_results')
+            # an older state without results saw no output: not evidence
+            turn.db_runs = list(runs) if isinstance(runs, list) else [{'query': q, 'ok': None} for q in turn.db]
             turn.finals = [final_text(event)]
             turn.answers = answer_texts(event)
             turn.tools = list(state.get('tools') or [])
+            turn.tool_runs = [r for r in state.get('tool_runs') or [] if isinstance(r, dict)]
+            turn.subagent = is_subagent(event) or bool(state.get('subagent'))
             finish_originals(turn)
             reasons = analyze(turn)
             notes = report_notes(turn)

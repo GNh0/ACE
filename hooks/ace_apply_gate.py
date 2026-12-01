@@ -2,16 +2,16 @@
 
   python -B ace_apply_gate.py [--host claude|codex|antigravity|auto]
 
-Stops attempts to CREATE/ALTER a real stored procedure (not a #temp proc) unless the
-current DB definition was checked first: an earlier query in this turn read its hash or definition
-(HASHBYTES / OBJECT_DEFINITION / sp_helptext / sql_modules naming the SP), or the apply batch itself is
-guarded (HASHBYTES compared in an IF that RETURNs, RAISERRORs or THROWs). The user edits the same SPs from
-other tools, so an unchecked ALTER can overwrite their work. Retrying does not waive the check.
+Stops attempts to CREATE/ALTER a real stored procedure (not a #temp proc) unless an earlier successful query
+in this turn read its hash or definition, or the batch uses the guard in skills/sql/references/verify-report.md.
+The DB guard requires the same-batch template for protected databases, in addition to root user approval.
+The user edits the same SPs from other tools; retrying does not waive the check.
 Blocks with exit code 2 + stderr (understood by both hosts).
 ACE_HOOK=off turns it off; never blocks on its own errors.
 """
 import json
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -26,8 +26,9 @@ APPLY = re.compile(r'\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?PROC(?:EDURE)?\s+(' 
 OBJ = re.compile(r"(?:OBJECT_ID\s*\(\s*|\bEXEC(?:UTE)?\s+(?:(?:SYS|DBO)\s*\.\s*)?SP_HELPTEXT\s+)"
                  r"N?'([\w.\[\]]+)'", re.I)
 READ_DEF = re.compile(r'HASHBYTES|OBJECT_DEFINITION|sp_helptext|sql_modules', re.I)
+ZERO_HASH = '0x' + '0' * 64
 GUARD = re.compile(r"IF ISNULL \( HASHBYTES \( N?'SHA2_256' , OBJECT_DEFINITION \( OBJECT_ID "
-                   r"\( N?'([\w.\[\]]+)' \) \) \) , 0x[0-9a-f]* \) < > 0x[0-9a-f]{64} "
+                   r"\( N?'([\w.\[\]]+)' \) \) \) , (0x[0-9a-f]*) \) < > (0x[0-9a-f]{64}) "
                    r"(?:RETURN|THROW \d+ , N?'(?:''|[^'])*' , \d+) ; ", re.I)
 
 
@@ -78,15 +79,45 @@ def guarded(q):
     match = GUARD.match(source)
     if not match:
         return False
+    fallback, expected = match[2].lower(), match[3].lower()
+    if fallback not in ('0x', ZERO_HASH) or expected == ZERO_HASH and fallback != ZERO_HASH:
+        return False
     tail = source[match.end():].removesuffix(' ;')
     nested = dynamic_sql(tail)
     if not nested:
         return False
 
-    def normalize(name):
-        return re.sub(r'[\s\[\]"]', '', name).casefold()
+    def qualified(name):
+        parts = tokens(name, strict=False)
+        if len(parts) == 3 and parts[1] == ('symbol', '.'):
+            names = tuple(v.strip('[]"').casefold() for k, v in parts[::2] if k in ('identifier', 'word'))
+            if len(names) == 2 and all(re.fullmatch(r'\w+', n) for n in names):
+                return names
+        return None
 
-    return {normalize(n) for n in qualified_targets(nested)} == {normalize(match[1])}
+    parts = tokens(nested, strict=False)
+    safe = ' '.join('?' if kind == 'string' else word for kind, word in parts)
+    ddl = APPLY.match(safe)
+    if not ddl or any(k == 'word' and v.upper() == 'GO' for k, v in parts):
+        return False
+    name = qualified(match[1])
+    if not name or qualified(ddl[1]) != name:
+        return False
+    is_create = bool(re.match(r'CREATE\s+PROC(?:EDURE)?\s', safe, re.I))
+    return is_create == (expected == ZERO_HASH) and {qualified(n) for n in qualified_targets(nested)} == {name}
+
+
+def protected_message():
+    doc = Path(HERE).parent / 'skills/sql/references/verify-report.md'
+    msg = ('[ACE] Blocked: use the same-batch hash guard in skills/sql/references/verify-report.md. '
+           'Read the raw hash first. Replace the example hash with it; for a new SP use 64 zeroes '
+           'and CREATE PROCEDURE instead of ALTER PROCEDURE.')
+    try:
+        text = doc.read_text(encoding='utf-8')
+        template = re.search(r'<!-- protected-sp-apply -->\s*```sql\n(.*?)\n```', text, re.S)
+        return msg + ('\n\n' + template[1] if template else '')
+    except OSError:
+        return msg
 
 
 def decide(data, host):
@@ -126,8 +157,7 @@ def decide_antigravity(event):
     if not names:
         return None
     runs = state.get('db_runs')
-    queries = ([r['query'] for r in runs if r.get('ok') is True] if isinstance(runs, list)
-               else state.get('db') or [])
+    queries = [r['query'] for r in runs if r.get('ok') is True] if isinstance(runs, list) else []
     todo = [n for n in sorted(names) if not checked_before(n, queries)]
     todo = first_attempts(todo, None)
     return message(todo) if todo else None

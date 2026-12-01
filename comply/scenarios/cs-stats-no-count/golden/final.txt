@@ -1,0 +1,7 @@
+결론: 됐다. 형제 통계 화면 XF540200 패턴대로 열 3개와 합계 푸터를 추가했습니다(건수 푸터 없음).
+
+| # | 지시(사용자 말) | 상태 | 위치·증거 |
+|---|---|---|---|
+| ① | 품목코드(colList_ITEMCD), 합계수량(colList_TOTQTY), 합계금액(colList_TOTAMT) 열 추가 | 완료 | XF540100.Designer.cs gvwList.Columns, TOTQTY·TOTAMT ColumnEdit = rpsSpin |
+| ② | 합계 푸터 추가 | 완료 | TOTQTY·TOTAMT SummaryItemType.Sum |
+| ③ | 형제 파일은 건드리지 마 | 완료 | XF540200.Designer.cs 변경 없음 |

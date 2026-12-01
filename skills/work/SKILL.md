@@ -8,16 +8,14 @@ metadata:
 # Work method
 
 Reply to the user in Korean: conclusion first (됐다 / 일부 / 안 됐다, 예 / 아니오), in the user's own screen and column names, no invented terms.
-Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits. For SQL, see [SQL precedence](../sql/references/style.md#sql-precedence).
-Do the work and the self-checks yourself. Open only the references a step names, one at a time.
+Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits (SQL exception: user's SQL layout rules win; target sibling wins for structure/approach; details: [SQL precedence](../sql/references/style.md#sql-precedence)).
+Do the work and self-checks yourself. Open only the references a step names, one at a time.
 
 <a id="start"></a>
 ## Start
-
-1. Lessons: read `references/lessons.md` of every ACE skill you use and the local record `~/.claude/ace/lessons/<skill>.md` (newer when they differ). Matching entries come before the rules, except the task-type table below.
-2. Intent: a question or review, "전달해줘", "직접 생성하지 말고" → answer only, no file or DB change. A short protest ("뭐하냐", "??", ";;", "~라니깐", "~했잖아") → [When corrected](#when-corrected), no progress report. An image instruction → first line `이미지에서 읽은 대상: …`. "왜 안 돼", "원인" → cause and fix first. <a id="db-modes"></a>SQL text or anything reaching a DB → read [DB modes](references/db-modes.md) (text only / test with rollback / keep test data / apply) and write the mode in the contract.
-3. Before the first edit, write the **work contract** at the top of the answer; names, formulas and conditions copied exactly. A one-line fix needs only the first two lines; `데이터`/`DB` only for data or DB tasks.
-
+1. Lessons: read `references/lessons.md` of each ACE skill you use and `~/.claude/ace/lessons/<skill>.md` (newer wins). Matching entries come before rules, except the task-type table below.
+2. Intent: question/review/"전달해줘"/"직접 생성하지 말고" → answer only, no edits or DB calls. Short protest ("뭐하냐", "??", ";;", "~라니깐", "~했잖아") → [When corrected](#when-corrected), no progress report. Image → first line `이미지에서 읽은 대상: …`. "왜 안 돼"/"원인" → cause and fix first. <a id="db-modes"></a>SQL text or DB work → read [DB modes](references/db-modes.md) and write the mode in the contract.
+3. Before the first edit, write the **work contract** at the top (copy names, formulas, conditions verbatim; one-line fix needs lines 1–2; `데이터`/`DB` only for data/DB tasks):
    ```
    지시: ① <user's words as written> ② …
    작업 유형: 지정 수정 | 동작 보존 정리 | 규칙에 맞춘 재작성  (several objects: <object> = <type>, …)
@@ -26,31 +24,25 @@ Do the work and the self-checks yourself. Open only the references a step names,
    DB: 텍스트만 | 롤백 테스트 | 테스트 데이터 유지 | 반영 — <DB name>
    형제 파일: <same-role file in the target project> → 따른 점: <2–3 items>
    ```
-4. A request spanning several objects (new screen + new SP + related screens/SPs): [feature](references/feature.md).
-5. When another host or model fits the task, or an independent piece of it, better than this one, send it through [dispatch](../dispatch/SKILL.md). Keep here only work that needs this conversation's context and pieces that edit the same file. Say in one line where it goes before sending.
+4. Multi-object request (new screen + SP + related objects): read [feature](references/feature.md). Independent pieces better suited to another host/model: send via [dispatch](../dispatch/SKILL.md) (state where in one line first); keep context-bound and same-file edits here.
 
 <a id="scope"></a>
 ## Task types and scope
-
-One table for every ACE skill and hook; sql, erp, csharp and every lessons file follow it. Classify per object in `작업 유형:` (a new SP is `rewrite`, the existing screen that calls it stays `targeted`). The stated contract takes precedence over keyword guesses; honor negations such as "재작성하지 말고". A new `.sql` file for an existing object keeps that object's type. Ambiguous → targeted.
+One table for every ACE skill and hook. Classify per object in `작업 유형:` (new SP = `rewrite`, existing caller screen = `targeted`). Stated contract beats keyword guesses; honor negations ("재작성하지 말고"); new `.sql` for an existing object keeps its type. Ambiguous → targeted.
 
 | Type | User words (examples, Korean as spoken) | Scope |
 | --- | --- | --- |
-| targeted (지정 수정) — default | "고쳐", "추가해", "바꿔", "~만", "다른 건 건드리지 마", feature add, bug fix | Only the asked part. Lines the agent writes follow the rules. Pre-existing violations elsewhere: list file:line, do not fix, do not ask each time. |
+| targeted (지정 수정) — default | "고쳐", "추가해", "바꿔", "~만", "다른 건 건드리지 마", feature add, bug fix | Only the asked part. Lines you write follow the rules. Pre-existing violations elsewhere: list file:line, do not fix or ask each time. |
 | format-only (동작 보존 정리) | "서식만", "줄만 맞춰", "들여쓰기", "결과 바뀌면 안 돼" | Whole-file layout (incl. dropping `DBO.` on tables). Logic, JOINs, conditions, lock hints, results unchanged; logic violations listed only. |
 | rewrite (규칙에 맞춘 재작성) | "정리해줘", "우리 스타일로", "다시 짜줘", "재작성", new SP / new screen, copy-to-new object | Whole file to the rules (incl. removing lock hints). If results of an existing object can change, put `원본과 달라지는 경우` with rows/values at the top. |
 
-- **Logic** = any change that can alter a result row, a value, a lock or what gets written; **layout** = everything else. The language skill names its borderline cases.
-- Do not swap a banned pattern for another banned one (CTE → `#temp`); use the form the language skill names and run its checker on the whole file. Two rules conflict: follow the one that changes fewer results and name the conflict at the top.
-- LINQ and staging tables only when the user asks or a same-role sibling uses them for the same job. Build only when asked.
+- **Logic** = anything that can change result rows, values, locks, or writes; **layout** = everything else (language skill names borderline cases). Never swap one banned pattern for another (CTE → `#temp`). Conflicting rules: take the one changing fewer results and note it at the top. LINQ/staging tables only when asked or a same-role sibling uses them; build only when asked.
 
 <a id="reference-vs-target"></a>
 ## Reference vs target
-
-A screen or SP from another project that the user names is a reference for layout and behavior only. Code, Designer and SQL style follow same-role siblings **in the target project**; members, arguments and flags that exist only in the reference are not used. When copying into a new object, drop arguments, checks and overwrites the new object never uses. No reference named: pick the sibling yourself (same module, same role, newest by the user). No same-role sibling: take the nearest same-role file in the target (same project, closest module) and say which in `형제 파일`; do not ask. Never base the work on another project's file the user did not name.
+Another project's named screen/SP is a reference for layout and behavior only; code, Designer, and SQL style follow same-role siblings **in the target project** (drop reference-only members, args, checks, and overwrites). No reference named: pick the target sibling yourself (same module/role, newest by the user; else nearest same-role file in the target) and name it in `형제 파일`; do not ask, and never base work on an unnamed external file.
 
 ## Iron law
-
 ```
 Do each instruction as the user said it, add nothing they did not ask for, and call done only what you have evidence for.
 ```
@@ -65,17 +57,14 @@ Do each instruction as the user said it, add nothing they did not ask for, and c
 
 <a id="when-corrected"></a>
 ## When corrected
-
-1. Name in one line what was wrong in the last result; apology at most one line. Fix it now; ask only about a choice that changes the result and that the source cannot settle.
-2. One spot is an example: re-read this task's created or changed files, fix every case of the same kind and write `같은 유형 N곳 수정: file:line, …`. Places the user excluded ("~만", "X는 건드리지 마") stay excluded: list them as `제외 유지: file:line`. "전부" widens to this session and SPs applied the same day.
-3. Record it per [compound](references/compound.md) and write `교정 기록에 추가: <title>`. If the rule was right and you misread it, do not edit the skill.
+1. State in one line what was wrong (apology ≤ 1 line) and fix it now; ask only when a choice changes the result and sources cannot settle it.
+2. Re-read this task's changed files, fix every same-kind case (`같은 유형 N곳 수정: file:line, …`), keep user-excluded spots untouched (`제외 유지: file:line`), and widen "전부" to this session and same-day SPs.
+3. Record per [compound](references/compound.md) (`교정 기록에 추가: <title>`); if you misread a right rule, do not edit the skill.
 
 <a id="finish"></a>
 ## Finish
-
-Verify through source → DB query → screen (screen only when asked). When SPs or screens changed, have them reviewed with fresh eyes: [review](../review/SKILL.md) (Claude Code: the `ace-reviewer` agent). Then report each instruction with its evidence using the template and evidence table in [report](references/report.md); read it before the final answer or any "done" claim.
+Verify source → DB → screen (screen only when asked). When SPs or screens changed beyond a one-line edit or a pure-layout edit (no logic or contract change), run a fresh-eyes [review](../review/SKILL.md) (Claude Code: `ace-reviewer`). Report every instruction with evidence using [report](references/report.md) before the final answer or any "done" claim.
 
 <a id="work-files-and-cleanup"></a>
 ## Files and operations
-
-Work files go to a task folder in `%TEMP%`; for deliverables and `.sql` files, use [where files go](references/files.md#where-files-go). Reconnecting MCP/DB, stopping your own processes and removing your temp files need no question. Commits and pushes follow [publishing](references/files.md#publishing). Backups (`_BAK`), cleanup and the operations table: [files](references/files.md).
+Work files go to a task folder in `%TEMP%`; deliverables, `.sql` placement, `_BAK` backups, cleanup, self-approved operations (reconnect, stop own processes, remove temp files), and publishing rules: read [files](references/files.md) when those apply.

@@ -20,17 +20,19 @@ BAD_EVENT = '[ACE] Blocked: could not read the SQL tool event.'
 BAD_CONFIG = '[ACE] Blocked: could not read the protected database configuration.'
 BAD_SQL = '[ACE] Blocked: could not classify the SQL batch.'
 BAD_TARGET = '[ACE] Blocked: could not verify the target of a potentially writing SQL batch.'
-SHELL_SQL = re.compile(r'(?:sqlcmd|Invoke-Sqlcmd|osql|bcp)(?:\.exe)?', re.I)
+SHELL_SQL = re.compile(r'(?:sqlcmd|Invoke-Sqlcmd|Invoke-DbaQuery|mssql-cli|osql|bcp)(?:\.exe)?', re.I)
 SHELL_PART = re.compile(r"""'(?:''|[^'])*'|"(?:`.|\\"|""|[^"])*"|[^\s'"#;|&{}()]+""")
 SHELL_WORD = re.compile(r"""#[^\r\n]*|&&|\|\||[;|&\r\n{}()]|(?:%s)+|['"]""" % SHELL_PART.pattern)
 SQLCMD_FLAGS = {'d': 'database', 'S': 'server', 'Q': 'query', 'q': 'query', 'i': 'file', 'v': 'variable'}
 INVOKE_FLAGS = {'database': 'database', 'serverinstance': 'server', 'query': 'query', 'inputfile': 'file',
                 'variable': 'variable', 'connectionstring': 'connectionstring'}
 SHELL_END = {';', '|', '||', '&&', '\r', '\n', '{', '}', '(', ')'}
-SHELL_WRAPPERS = {'cmd': {'/c', '/k'}, 'powershell': {'-c', '-command'}, 'pwsh': {'-c', '-command'}}
+SHELL_WRAPPERS = {'cmd': {'/c', '/k'}, 'powershell': {'-c', '-command'}, 'pwsh': {'-c', '-command'},
+                  'bash': {'-c', '-lc', '-cl'}, 'sh': {'-c', '-lc', '-cl'}}
 SHELL_CWD = {'cd', 'chdir', 'pushd', 'popd', 'set-location', 'push-location', 'pop-location', 'sl'}
 SHELL_TOOLS = {'bash', 'powershell', 'shell', 'exec', 'exec_command', 'run_command', 'terminal', 'shell_command'}
-SQL_TOOLS = re.compile(r'(?:^|[.:_])(?:mssql|run_sql|execute_sql|sql_query)(?:[.:_]|$)', re.I)
+SQL_TOOLS = re.compile(r'(?:mssql_\w+|(?:run|execute)_sql(?:_query|_statement)?|sql_query|execute_query|'
+                       r'execute_(?:stored_)?procedure)', re.I)
 MCP_WRAPPER = re.compile(r'\btools\.(mcp__\w+)\s*\(', re.I)
 MUTATION = set('INSERT UPDATE DELETE MERGE TRUNCATE DROP ALTER CREATE GRANT REVOKE DENY UPDATETEXT '
                'WRITETEXT BULK BACKUP RESTORE DBCC RECONFIGURE KILL SEND RECEIVE ENABLE DISABLE '
@@ -40,6 +42,9 @@ READ_PROCS = {'SP_HELPTEXT', 'SP_HELP', 'SP_HELPINDEX', 'SP_HELPSTATS', 'SP_COLU
 READ_TOOLS = {'connect_database', 'disconnect_database', 'connection_status', 'list_database', 'list_databases',
               'list_schema_objects', 'describe_table', 'describe_table_columns', 'get_schema', 'get_table_data',
               'read_table_rows'}
+ROW_TOOLS = {'get_table_data', 'read_table_rows'}
+QUERY_TOOLS = {'run_sql_query', 'execute_query'}
+PROC_TOOLS = {'execute_procedure', 'execute_stored_procedure'}
 HEAD = {'SELECT', 'WITH', 'DECLARE', 'SET', 'IF', 'ELSE', 'USE', 'BEGIN', 'END', 'COMMIT', 'ROLLBACK',
         'GO', 'PRINT', 'RETURN', 'THROW', 'RAISERROR'}
 TOKEN = re.compile(r"(?P<string>N?'(?:''|[^'])*')|(?P<identifier>\[(?:\]\]|[^\]])*\]|\"(?:\"\"|[^\"])*\")"
@@ -155,7 +160,7 @@ def tokens(query, strict=True):
 
 
 def sql_effect(query, level=0):
-    """Return read, write, or unknown. Only a literal read-only dynamic batch is exempt."""
+    """Legacy read/write/unknown classification for approvals and non-protected routes."""
     parts = tokens(query)
     words = [val.upper() if kind in ('word', 'symbol') else '' for kind, val in parts]
     first = next((i for i, w in enumerate(words) if w != ';'), len(words))
@@ -220,9 +225,70 @@ def write_effect(parts):
     return 'write'
 
 
-def explicit_targets(query):
-    """Find named targets even if syntax elsewhere prevented classification."""
-    yield from batch_targets(tokens(query, strict=False))
+def dynamic_argument(parts, words, start):
+    pos = start + 1
+    if words[pos:pos + 1] and words[pos].startswith('@') and words[pos + 1:pos + 2] == ['=']:
+        pos += 2
+    if words[pos:pos + 1] == ['(']:
+        return pos + 1
+    if words[pos:pos + 1] and words[pos].startswith('@'):
+        return pos
+    while pos < len(parts) and parts[pos][0] in ('word', 'identifier'):
+        name = identifier(parts[pos][1])
+        pos += 1
+        if words[pos:pos + 1] != ['.']:
+            if name == 'sp_executesql':
+                return pos + (2 if words[pos:pos + 2] == ['@STMT', '='] else 0)
+            break
+        pos += 1
+        if words[pos:pos + 1] == ['.']:
+            pos += 1
+    return None
+
+
+def context_sql(query, level=0, parameters=None):
+    """Inspect visible dynamic SQL too; an opaque test call cannot hide an explicit protected target."""
+    parts = tokens(query, strict=False)
+    yield parts
+    if level >= 4:
+        return
+    words = sql_words(parts)
+    variables = set()
+
+    def literal_prefix(pos):
+        # Reassemble visible pieces for target detection only, never for approval.
+        pieces = [literal_value(parts[pos][1], {})]
+        while parts[pos + 1:pos + 2] == [('symbol', '+')] and parts[pos + 2:pos + 3] and parts[pos + 2][0] == 'string':
+            pos += 2
+            pieces.append(literal_value(parts[pos][1], {}))
+        return ''.join(pieces)
+
+    for i, word in enumerate(words):
+        if word not in ('EXEC', 'EXECUTE'):
+            continue
+        pos = dynamic_argument(parts, words, i)
+        if pos is None or pos >= len(parts):
+            continue
+        if parts[pos][0] == 'string':
+            yield from context_sql(literal_prefix(pos), level + 1, parameters)
+        elif words[pos:pos + 1] and words[pos].startswith('@'):
+            variables.add(words[pos])
+    for i, word in enumerate(words[:-2]):
+        if word not in variables:
+            continue
+        pos = i + 1
+        if words[pos:pos + 1] == ['AS']:
+            pos += 1
+        if words[pos:pos + 1] in (['VARCHAR'], ['NVARCHAR']):
+            pos += 1
+            if words[pos:pos + 1] == ['('] and words[pos + 2:pos + 3] == [')']:
+                pos += 3
+        if words[pos:pos + 1] == ['='] and pos + 1 < len(parts) and parts[pos + 1][0] == 'string':
+            yield from context_sql(literal_prefix(pos + 1), level + 1, parameters)
+    if isinstance(parameters, dict):
+        for name, value in parameters.items():
+            if '@' + name.upper().lstrip('@') in variables and isinstance(value, str):
+                yield from context_sql(value, level + 1, parameters)
 
 
 def batch_targets(parts):
@@ -286,6 +352,11 @@ def batch_targets(parts):
         yield from name[:-2]
 
 
+def linked_target(parts):
+    source = ' '.join(v if k != 'string' else '?' for k, v in parts)
+    return re.search(r'(?:\w+|\[[^\]]+\]|"[^"]+")(?:\s+\.\s*(?:\w+|\[[^\]]+\]|"[^"]+")?){3}', source)
+
+
 def server_of(name):
     if name.startswith('mcp__') and name.count('__') >= 2:
         return name.split('__')[1]
@@ -311,7 +382,7 @@ def shell_expands(word, cmdline):
         not part.startswith("'") and re.search(r'[$`]', part) for part in SHELL_PART.findall(word)))
 
 
-def shell_input(path, cwd):
+def shell_input(path, cwd, *, missing=None):
     """Read literal, local SQL input without opening a pipe, device or network path."""
     if not path or path.startswith(('//', '\\\\')) or re.search(r'[$%`{},]', path):
         return None
@@ -332,6 +403,8 @@ def shell_input(path, cwd):
                 return data.decode('utf-8-sig')
             except UnicodeError:
                 return data.decode('cp949')
+    except FileNotFoundError:
+        return missing
     except (OSError, UnicodeError, ValueError):
         return None
 
@@ -380,8 +453,14 @@ def http_calls(words, cwd):
 
 
 DRIVER = re.compile(r'\b(?:SqlConnection|SqlCommand|pyodbc|pymssql|mssql)\b', re.I)
+DRIVER_USE = re.compile(r"(?:\b(?:from|import)\s+(?:[\w.]+\s*,\s*)*(?:pyodbc|pymssql)\b|\b(?:pyodbc|pymssql)\s*\."
+                        r"|(?:\b__import__|\bimport_module)\s*\(\s*['\"](?:pyodbc|pymssql)['\"]"
+                        r"|\b(?:require|import)\s*\(\s*['\"]mssql(?:/[^'\"]+)?['\"]"
+                        r"|\b(?:from|import)\s*['\"]mssql(?:/[^'\"]+)?['\"]"
+                        r"|\bNew-Object\s+[\w.]*Sql(?:Connection|Command)\b|\[[\w.]*Sql(?:Connection|Command)\])", re.I)
 CONNECT_STRING = re.compile(r'\b(?:server|data source|address|addr)\s*=\s*([^;\'"]+)', re.I)
 DATABASE_STRING = re.compile(r'\b(?:database|initial catalog)\s*=\s*([^;\'"]+)', re.I)
+DRIVER_URL = re.compile(r"""\bcreate_engine\s*\(\s*(['"])(mssql(?:\+\w+)?://[^'"]*)\1""", re.I)
 DRIVER_QUERY = re.compile(r"""(?:\.(?:execute|query|batch)\s*\(|\bCommandText\s*=\s*|\bSqlCommand(?:\]::new)?\s*\()
                               \s*(?P<quote>['"])(?P<sql>(?:\\.|(?!(?P=quote))[\s\S])*?)(?P=quote)""", re.I | re.X)
 
@@ -389,7 +468,7 @@ DRIVER_QUERY = re.compile(r"""(?:\.(?:execute|query|batch)\s*\(|\bCommandText\s*
 def inline_driver_calls(cmd, cwd):
     # Scan actual interpreter/driver use, not SQL mentions in search or display commands.
     driver_source = cmd
-    script = re.match(r'^\s*(?:python(?:3|\.exe)?|py|node(?:\.exe)?)\s+([^\s;|]+)', cmd, re.I)
+    script = re.match(r'^\s*(?:python(?:3|\.exe)?|py|node(?:\.exe)?)\s+(' + SHELL_PART.pattern + r')', cmd, re.I)
     if script and shell_value(script[1]).lower().endswith(('.py', '.js', '.cjs', '.mjs')):
         driver_source = shell_input(shell_value(script[1]), cwd)
         if driver_source is None:
@@ -399,10 +478,25 @@ def inline_driver_calls(cmd, cwd):
                        r'\[[\w.]*Sql(?:Connection|Command)\]\s*::|\$\w+\.(?:CommandText|ExecuteNonQuery))',
                        cmd, re.I | re.M):
         return
-    if not DRIVER.search(driver_source):
+    urls = list(DRIVER_URL.finditer(driver_source))
+    if not urls and not DRIVER_USE.search(driver_source):
         return
     server, database = CONNECT_STRING.search(driver_source), DATABASE_STRING.search(driver_source)
     target = Target(server=server[1].strip() if server else '', database=database[1].strip() if database else '')
+    if urls:
+        target = Target()
+        url = urls[0]
+        try:
+            route = urlsplit(url[2])
+            # DSNs, custom creators and URL options can redirect the connection.
+            if (len(urls) == 1 and not server and not database and
+                    re.fullmatch(r'[a-z0-9_.-]+', route.hostname or '') and not route.query and not route.fragment and
+                    re.fullmatch(r'/[\w.-]+', route.path) and
+                    re.match(r'\s*\)', driver_source[url.end():])):
+                target = Target(server=route.hostname + (',' + str(route.port) if route.port else ''),
+                                database=route.path[1:])
+        except ValueError:
+            pass
     found = list(DRIVER_QUERY.finditer(driver_source))
     if not found:
         yield None, target, True
@@ -412,7 +506,10 @@ def inline_driver_calls(cmd, cwd):
         tail = driver_source[match.end():]
         suffix = tail.lstrip(' \t') if re.search(r'\bCommandText\s*=', match[0], re.I) else tail.lstrip()
         literal = not suffix or suffix[0] in ';,)"\x27\r\n'
-        yield (None if not literal or '\\' in sql or '$' in sql else sql), target, True
+        opaque = not literal or '\\' in sql or '$' in sql
+        direct = bool(urls and target.server and re.fullmatch(r'\s*\)\s*\.\s*connect\s*\(\s*\)\s*',
+                                                              driver_source[urls[0].end():match.start()]))
+        yield (None if opaque else sql), target if direct or not urls else Target(), opaque or not direct
     # A second, computed query or a non-query execution cannot borrow the literal's result.
     rest = DRIVER_QUERY.sub('', driver_source)
     if re.search(r'\.(?:execute|query|batch)\s*\(|\bCommandText\s*=|\bCommandType\b|\b(?:bulk|callproc)\s*\(',
@@ -420,11 +517,10 @@ def inline_driver_calls(cmd, cwd):
         yield None, target, True
 
 
-def shell_sql(cmd, cwd=None, depth=0, cmdline=False):
+def shell_sql(cmd, cwd=None, depth=0, cmdline=False, script_dir=None):
     """Yield SQL client invocations, not mentions in arguments or comments."""
     if depth >= 8:
-        if SHELL_SQL.search(cmd):
-            yield None, Target(), True
+        yield None, Target(), True
         return
     words = []
     piped = False
@@ -439,7 +535,7 @@ def shell_sql(cmd, cwd=None, depth=0, cmdline=False):
             if words[0].lower() in SHELL_CWD or words[0].lower().startswith('cd '):
                 cwd = False
             else:
-                yield from shell_sql_command(words, cwd, depth, cmdline, piped)
+                yield from shell_sql_command(words, cwd, depth, cmdline, piped, script_dir)
                 if word == '|' and words[0].lower() in ('get-content', 'cat', 'type') and SHELL_SQL.search(
                         cmd, match.end()):
                     args = [w for w in words[1:] if w.lower() not in ('-raw', '-path', '-literalpath')]
@@ -451,11 +547,38 @@ def shell_sql(cmd, cwd=None, depth=0, cmdline=False):
             words = []
         piped = pipe_body if word == '|' else False
     if words:
-        yield from shell_sql_command(words, cwd, depth, cmdline, piped)
+        yield from shell_sql_command(words, cwd, depth, cmdline, piped, script_dir)
     yield from inline_driver_calls(cmd, cwd)
 
 
-def shell_sql_command(words, cwd, depth, cmdline, piped):
+def shell_script(word, cwd, depth, cmdline, script_dir):
+    path = shell_value(word)
+    resolved = False
+    if script_dir:
+        if cmdline and path.lower().startswith('%~dp0'):
+            path = os.path.join(script_dir, path[5:])
+            word = path
+            resolved = True
+        elif not cmdline and not word.startswith("'"):
+            root = re.match(r'\$(?:PSScriptRoot\b|\{PSScriptRoot\})(?=[/\\])', path, re.I)
+            if root:
+                path = os.path.join(script_dir, path[root.end() + 1:])
+                word = path
+                resolved = True
+    # A missing exact script-relative path cannot run, unlike an unresolved filename on PATH.
+    body = None if shell_expands(word, cmdline) else shell_input(path, cwd, missing='' if resolved else None)
+    if body is None:
+        # Unqualified package-manager shims on PATH are not themselves SQL clients.
+        if (cwd is False or path.lower() not in ('npm.cmd', 'pnpm.cmd', 'npx.cmd') or
+                os.path.lexists(os.path.join(cwd or '', path))):
+            yield None, Target(), True
+    else:
+        directory = (os.path.dirname(os.path.abspath(os.path.join(cwd or '', path)))
+                     if path.lower().endswith(('.ps1', '.cmd', '.bat')) else None)
+        yield from shell_sql(body, cwd, depth + 1, cmdline, directory)
+
+
+def shell_sql_command(words, cwd, depth, cmdline, piped, script_dir=None):
     if words[:1] in (['&'], ['.']):
         words = words[1:]
     elif '=' in words and words[0].startswith('$'):
@@ -464,7 +587,37 @@ def shell_sql_command(words, cwd, depth, cmdline, piped):
             words = words[1:]
     if not words:
         return
+    if cmdline and words[0].startswith('@'):
+        words = [words[0][1:], *words[1:]]
     executable = re.split(r'[/\\]', shell_value(words[0]))[-1].lower().removesuffix('.exe')
+    if (executable in ('call', 'source', 'wsl') or executable == 'start' and cmdline) and len(words) > 1:
+        tail = words[1:]
+        if executable == 'wsl' and tail[0] in ('--exec', '-e', '--'):
+            tail = tail[1:]
+        elif executable == 'start':
+            if tail[0].startswith('"'):
+                tail = tail[1:]  # START's first double-quoted argument is a window title.
+            while tail and tail[0].lower() in ('/b', '/wait', '/min', '/max'):
+                tail = tail[1:]
+        if executable == 'source':
+            yield from shell_script(tail[0], cwd, depth, False, script_dir)
+        elif depth < 7:
+            yield from shell_sql_command(tail, cwd, depth + 1, executable in ('call', 'start'), piped, script_dir)
+        else:
+            yield None, Target(), True
+        return
+    if executable in ('iex', 'invoke-expression'):
+        args = words[2:] if words[1:2] and words[1].lower() == '-command' else words[1:]
+        if len(args) == 1 and args[0].startswith(("'", '"')) and not shell_expands(args[0], cmdline):
+            yield from shell_sql(shell_value(args[0]), cwd, depth + 1, cmdline)
+        else:
+            yield None, Target(), True
+        return
+    if (executable.endswith(('.bat', '.cmd', '.ps1', '.sh')) or
+            executable in ('bash', 'sh') and words[1:2] and not words[1].startswith('-')):
+        path = words[1] if executable in ('bash', 'sh') else words[0]
+        yield from shell_script(path, cwd, depth, cmdline or executable.endswith(('.bat', '.cmd')), script_dir)
+        return
     if executable == 'start-process':
         tail = words[1:]
         if tail and tail[0].lower() in ('-filepath', '-file'):
@@ -478,12 +631,18 @@ def shell_sql_command(words, cwd, depth, cmdline, piped):
                     return
                 yield None, Target(), True
                 return
-            yield from shell_sql_command(tail, cwd, depth + 1, cmdline, piped)
+            yield from shell_sql_command(tail, cwd, depth + 1, cmdline, piped, script_dir)
         return
     if executable in SHELL_WRAPPERS:
         for i, word in enumerate(words[1:], 1):
             if word.lower() in SHELL_WRAPPERS[executable]:
                 rest = words[i + 1:]
+                if executable in ('bash', 'sh'):
+                    if not rest or shell_expands(rest[0], cmdline):
+                        yield None, Target(), True
+                    else:
+                        yield from shell_sql(shell_value(rest[0]), cwd, depth + 1)
+                    break
                 if rest:
                     command = ' '.join(rest)
                     expands = False
@@ -497,8 +656,11 @@ def shell_sql_command(words, cwd, depth, cmdline, piped):
                         yield (None, candidates, True) if expands else (query, candidates, ambiguous)
                 break
         else:
-            if executable != 'cmd' and any(w.lower() in ('-file', '-f', '-encodedcommand', '-enc', '-e')
-                                           for w in words[1:]):
+            file_arg = next((i for i, w in enumerate(words[1:], 1) if w.lower() in ('-file', '-f')), None)
+            if executable in ('powershell', 'pwsh') and file_arg is not None:
+                path = words[file_arg + 1] if file_arg + 1 < len(words) else ''
+                yield from shell_script(path, cwd, depth, cmdline, script_dir)
+            elif executable in ('powershell', 'pwsh') and any(w.lower() in ('-encodedcommand', '-enc', '-e') for w in words[1:]):
                 yield None, Target(), True
         return
     if executable in ('curl', 'invoke-restmethod', 'irm', 'invoke-webrequest', 'iwr'):
@@ -508,7 +670,8 @@ def shell_sql_command(words, cwd, depth, cmdline, piped):
         return
     values, opaque, ambiguous = {}, piped is True, False
     redirected = None
-    native = executable != 'invoke-sqlcmd'
+    native = executable not in ('invoke-sqlcmd', 'invoke-dbaquery')
+    invoke_flags = {**INVOKE_FLAGS, 'sqlinstance': 'server', 'filepath': 'file'} if executable == 'invoke-dbaquery' else INVOKE_FLAGS
     positional = []
     j = 1
     while j < len(words):
@@ -531,8 +694,8 @@ def shell_sql_command(words, cwd, depth, cmdline, piped):
             bound = bool(arg)
         else:
             option, colon, arg = word[1:].partition(':')
-            matches = {value for name, value in INVOKE_FLAGS.items() if name.startswith(option.lower())}
-            flag = INVOKE_FLAGS.get(option.lower()) or (next(iter(matches)) if len(matches) == 1 else None)
+            matches = {value for name, value in invoke_flags.items() if name.startswith(option.lower())}
+            flag = invoke_flags.get(option.lower()) or (next(iter(matches)) if len(matches) == 1 else None)
             bound = bool(colon)
         if flag is None:
             continue
@@ -569,7 +732,8 @@ def shell_sql_command(words, cwd, depth, cmdline, piped):
             target.database = database[1].strip() if database else ''
     for flag in ('server', 'database'):
         value = shell_value(values.get(flag, '')).strip()
-        if re.search(r'[$%`{}]', value):
+        if re.search(r'[$%`{}]', value) or (executable == 'invoke-dbaquery' and ',' in value and
+                                            not re.fullmatch(r'[^,]+,\d+', value)):
             ambiguous = True
         elif value:
             setattr(target, flag, value)
@@ -589,15 +753,15 @@ def shell_sql_command(words, cwd, depth, cmdline, piped):
     yield None if opaque else query or None, target, ambiguous or opaque
 
 
-RUN = re.compile(r'(?<![가-힣])(?:실행|반영|적용|커밋|수정|업데이트|삭제|변경)\s*'
+RUN = re.compile(r'(?<![가-힣])(?:실행|반영|적용|커밋|수정|업데이트|삭제|변경|처리)\s*'
                  r'(?:해(?!도|야|보면|었|졌)|하세요|시켜)|(?<![가-힣])지워(?:\s*줘)?|\b(?:DELETE|UPDATE|INSERT|ALTER)\s+해'
-                 r'|(?<![가-힣])돌려\s*서\s*반영'
+                 r'|(?<![가-힣])(?:돌려\s*서\s*반영|올려\s*(?:줘|주세|줄래|주실래))'
                  r'|(?:^|[.!;\n]\s*)(?:please\s+)?(?:execute|apply|commit)\b', re.I)
 NO_RUN = re.compile(r'하지\s*(?:는\s*)?(?:말|마|않)|말고|돌리지|(?:실행|반영|적용|커밋)\s*(?:은|는)?\s*'
                     r'(?:전\b|금지|없이|말|마|않)|건드리지\s*(?:는\s*)?(?:마|말|않)|(?<![가-힣])안\s*해'
                     r'|(?<![가-힣])안\s*(?:실행|반영|적용|커밋|수정|삭제|변경|지워)'
                     r'|(?:있|없|되|나오|맞)(?:으)?면|나중에|확인\s*만|결과(?:를)?\s*(?:만\s*)?돌려'
-                    r'|(?:문|쿼리|구문|스크립트|SQL|코드)\s*(?:을|를|만)?\s*(?:줘|주세|줄래|달라|짜\s*줘|보여)'
+                    r'|올리지|주지\s*(?:는\s*)?(?:말|마|않)'
                     r'|(?:파일|소스|코드|화면)\s*(?:을|를|만)?\s*(?:수정|변경|삭제|업데이트|지워)'
                     r'|(?<![가-힣])(?:텍스트|조회|SELECT)\s*만|\b(?:do not|don.t|never)\b', re.I)
 DB_PARTICLE = r'(?:에(?:서)?|으로|로|만|을|도|은|는|의)'
@@ -608,11 +772,23 @@ DESTINATION = r'(?:에서|에|으로|로)'
 OTHER_TARGET = re.compile(r'(?<![\w§])(?:(?P<quoted>§' + DB_NAME + r'§)|(?P<bare>[A-Z0-9][A-Z0-9_.-]*))'
                           r'\s*(?:(?P<label>DB|서버)\s*(?P<labeled>' + DESTINATION + r')?'
                           r'|(?P<particle>' + DESTINATION + r'))(?![\w§])', re.I)
-TEXT_ONLY = re.compile(r'(?:문|쿼리|구문|스크립트|SQL)\s*(?:(?:만|으로|을|를)\s*)?'
-                       r'(?:줘|주세|줄래|주실래|달라|짜\s*줘|만들어|보여)|'
-                       r'(?:쿼리|텍스트|SQL)\s*만(?:$|[.!?\s])|\b(?:sql|query)\s+only\b', re.I)
-FILE_CONTEXT = re.compile(r'(?<![가-힣])(?:프로젝트|화면|그리드|파일|소스|코드|디자이너)(?![가-힣])'
-                          r'|(?<!\w)(?:project|screen|file|source|designer)\b|\.(?:sql|cs)\b', re.I)
+TEXT_ONLY = re.compile(r'(?<!\w)(?:(?:SELECT|INSERT|UPDATE|DELETE|MERGE|ALTER|CREATE|DDL|DML|SQL|수정|조회|보정|삭제|업데이트)\s*)?'
+                       r'(?:쿼리\s*(?:문|구문)?|구문|문|스크립트|SQL)\s*(?:(?:만|으로|을|를)\s*)?'
+                       r'(?:(?:짜|만들어|작성해)\s*)?(?:줘|주세|줄래|주실래|달라|보여)|'
+                       r'(?<!\w)(?:쿼리|텍스트|SQL)\s*만(?:$|[.!?\s])|\b(?:sql|query)\s+only\b', re.I)
+USER_EXECUTION = re.compile(r'(?<![가-힣])(?:내가|제가)\s*(?:직접\s*)?(?:실행|반영|적용|수정|삭제)'
+                            r'|(?:실행|반영|적용)해\s*(?:볼게|보겠습니다|볼래)', re.I)
+REPORTED_REQUEST = re.compile(r'(?:해\s*(?:달라|주라)|하라는)\s*(?:는\s*)?(?:말|요청|지시|문의)', re.I)
+DB_INSPECTION = re.compile(r'\bDB\s*(?:를|에서|에)?\s*(?:조회\s*(?:해|하여|후)|읽어서|읽고)', re.I)
+FILE_CONTEXT = re.compile(r'(?<![가-힣])(?:프로젝트|화면|그리드|파일|소스|코드|디자이너)'
+                          r'(?=(?:에서|에|의|은|는|을|를|만|도)?(?![가-힣]))'
+                          r'|(?<!\w)(?:project|screen|file|source|designer)\b|\.cs\b', re.I)
+REQUEST_SPLIT = re.compile(r"\x60[^\x60\n]*\x60|'(?:''|[^'\n])*'|\"[^\"\n]*\"|“[^”\n]*”|‘[^’\n]*’|"
+                           r"\[[^\]\n]*\]|(?P<paren>[()])|(?P<split>[!?？;]|[.,](?=\s|$)|\n|"
+                           r"(?:하고|해서|한 뒤|(?<![가-힣])그리고)(?=\s)|(?<=말고)(?=\s))")
+TEXT_NEGATED = re.compile(r'(?:주지|보여주지|만들지|작성하지)\s*(?:는\s*)?(?:말|마|않)', re.I)
+GENERIC_REQUEST = re.compile(r'(?:실행|반영|적용|커밋|처리)\s*(?:해(?!도|야|보면|었|졌)|하세요|시켜)'
+                             r'|올려\s*(?:줘|주세|줄래|주실래)|\b(?:execute|apply|commit)\b', re.I)
 ALL_ROWS = re.compile(r'(?<![\w])(?:(?:전체|모두)(?![A-Za-z0-9_])|all\b)', re.I)
 ROW_COUNT = re.compile(r'(?:\b\d+\s*(?:행|건|번|rows?)|(?:이|그|해당|지정한)\s*(?:행|건|키)|'
                        r'\b[A-Z_][A-Z0-9_]*\s+\d+(?![A-Za-z0-9_])|(?<![가-힣])키\s*(?:[:=]|\d))', re.I)
@@ -628,6 +804,35 @@ def name_pattern(name):
 def unquoted_request(last):
     from ace_hosts import unquoted
     return unquoted(last)
+
+
+def request_clauses(last, *, approval=False):
+    start = depth = 0
+    for m in REQUEST_SPLIT.finditer(last):
+        if m['paren']:
+            depth = max(0, depth + (1 if m['paren'] == '(' else -1))
+        elif m['split'] is not None and not depth:
+            prefix = last[start:m.start()]
+            if approval and (
+                    m['split'] == '해서' and prefix.endswith('접속') or
+                    m['split'] == '하고' and re.search(r'[A-Za-z_][A-Za-z0-9_.]*\x60?$', prefix) or
+                    m['split'] == ',' and re.fullmatch(
+                        r'\s*(?:운영|live|[A-Za-z_][A-Za-z0-9_.-]*)\s*(?:DB\s*)?' + DESTINATION +
+                        r'[ \t]*', prefix, re.I)):
+                continue  # a connection phrase or list of objects, not a new instruction
+            yield prefix
+            start = m.end()
+    yield last[start:]
+
+
+def text_only(last):
+    clauses = list(request_clauses(unquoted_request(last)))
+    if any(RUN.search(c) and not NO_RUN.search(c) and not FILE_CONTEXT.search(c) and not TEXT_ONLY.search(c)
+           and not USER_EXECUTION.search(c) and not REPORTED_REQUEST.search(c) and (
+            GENERIC_REQUEST.search(c) or USER_KEY.search(c) or re.search(r'\b(?:DB|UPDATE|INSERT|DELETE|ALTER)\b', c, re.I))
+           for c in clauses):
+        return False
+    return any(TEXT_ONLY.search(c) and not TEXT_NEGATED.search(c) for c in clauses)
 
 
 def allows_text(last, key, names_for_db=(), *, generic=True, objects=()):
@@ -648,9 +853,8 @@ def allows_text(last, key, names_for_db=(), *, generic=True, objects=()):
         return m.group()
 
     last = unquoted_request(QUOTED_DB.sub(mark_target, last))
-    if NO_RUN.search(last) or not any(
-            RUN.search(clause) and re.search(names, clause, re.I) and not FILE_CONTEXT.search(clause)
-            for clause in re.split(r'(?<=[!?？;])\s*|(?<=[.])\s+|\n', last)):
+    if (NO_RUN.search(last) or TEXT_ONLY.search(last) or not RUN.search(last) or not re.search(names, last, re.I)
+            or USER_EXECUTION.search(last) or FILE_CONTEXT.search(last)):
         return False
     if re.search(r'(?:테스트|개발|검증|스테이징)\s*(?:(?:DB|서버)\s*)?' + DESTINATION, last, re.I):
         return False
@@ -727,16 +931,15 @@ def latest_user(data, host):
     except (OSError, ValueError, ImportError):
         return ag_input, False
     if host == 'antigravity':
-        # When ancestry is absent, require a native USER_INPUT record and no intervening delegation.
+        # Delegation in the root's transcript is not child provenance. Require the native user event.
         for row in reversed(records):
             if child_context(row):
                 return ag_input, False
             if row.get('type') == 'USER_INPUT':
                 original = row.get('content')
-                return ag_input, row.get('source') == 'USER' and original == ag_input
-            if not ag_root and any(re.search(r'\b(?:run_workflow|invoke_subagent)\b', str(call), re.I)
-                                   for call in row.get('tool_calls') or []):
-                return ag_input, False
+                conversation = row.get('conversationId') or row.get('conversation_id')
+                return ag_input, (row.get('source') == 'USER' and original == ag_input and
+                                  (not conversation or conversation == data.get('conversationId')))
         return ag_input, False
     if any(child_context(r) for r in records):
         return '', False
@@ -770,14 +973,14 @@ def mcp_call(server, tool, inp, hub=False):
         return input_value(inp, {canonical.lower(), *other})
 
     sql_fields = {'query', 'sql', 'statement', 'sqltext', 'sql_text'}
-    if tool in ('run_sql_query', 'execute_query') and isinstance(inp, dict) and 'query' in inp:
+    if tool in QUERY_TOOLS and isinstance(inp, dict) and 'query' in inp:
         query = inp['query']
     else:
         fields = [v for k, v in inp.items() if k.lower() in sql_fields] if isinstance(inp, dict) else [inp]
         if len(fields) > 1 and any(v != fields[0] for v in fields[1:]):
             return None, target, True
         query = fields[0] if fields else None
-    if tool in ('execute_procedure', 'execute_stored_procedure'):
+    if tool in PROC_TOOLS:
         proc = argument('procedureName', 'procedure_name')
         schema = argument('schemaName', 'schema_name') or 'dbo'
         query = ('EXEC ' + schema + '.' + proc if all(
@@ -786,10 +989,10 @@ def mcp_call(server, tool, inp, hub=False):
         if query and isinstance(params, dict) and params and all(
                 re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', k) for k in params):
             query += ' ' + ', '.join('@' + k + ' = @' + k for k in params)
-    elif tool in ('get_table_data', 'read_table_rows'):
+    elif tool in ROW_TOOLS:
         fragments = [argument(field) for field in ('whereClause', 'orderBy')]
         query = 'SELECT 1 ' + '; '.join(s for s in fragments if isinstance(s, str))
-    elif tool in READ_TOOLS and query is None:
+    elif tool in READ_TOOLS and query in (None, ''):
         query = 'SELECT 1'  # still a DB call in text-only mode
     return query, target, not bool(alias)
 
@@ -798,10 +1001,23 @@ JS_STRING = re.compile(r"""(['"\x60])((?:\\.|(?!\1)[\s\S])*?)\1""")
 JS_FIELD = re.compile(r"""(?:^|[,{])\s*['"]?(query|sql|statement|sqlText|sql_text|command|cmd)['"]?\s*:\s*""", re.I)
 
 
+def sql_tool(server, tool):
+    server = server.casefold()
+    if (server == 'mssql' or server.startswith('mssql_') or SQL_TOOLS.fullmatch(tool) or
+            server == 'db' and tool in ('query', 'read_query', 'write_query')):
+        return True
+    if server:
+        try:
+            return server.casefold() in {alias.casefold() for alias in registry().get('connections', {})}
+        except (OSError, ValueError):
+            pass
+    return False
+
+
 def wrapper_calls(cmd, cwd):
     for m in MCP_WRAPPER.finditer(cmd):
         name, tail = m[1], cmd[m.end():].lstrip()
-        if server_of(name).lower().startswith('mssql_') or SQL_TOOLS.search(name) or JS_FIELD.match(tail):
+        if sql_tool(server_of(name), name.lower().rsplit('__', 1)[-1]):
             args = {}
             try:
                 args, _ = json.JSONDecoder().raw_decode(tail)
@@ -826,7 +1042,7 @@ def sql_calls(data):
     name = str(data.get('tool_name') or '')
     inp = data.get('tool_input')
     server = server_of(name)
-    leaf = name.lower().rsplit('__', 1)[-1]
+    leaf = re.split(r'__|[.:]', name.lower())[-1]
     if leaf in ('invoke_subagent', 'run_workflow', 'agent', 'task', 'spawn_agent'):
         return  # delegation is not an approval source
     if leaf == 'call_mcp_tool' and isinstance(inp, dict):
@@ -836,11 +1052,7 @@ def sql_calls(data):
                                   'tool_input': spec.get('arguments')})
         else:
             yield None, Target(), True
-    elif (SQL_TOOLS.search(name) or re.match(r'^mssql_', server, re.I) or
-          name.startswith('mcp__') and isinstance(inp, dict) and any(
-              k.lower() in ('query', 'sql', 'statement', 'sqltext', 'sql_text', 'whereclause', 'orderby')
-              and (k.lower() != 'query' or isinstance(v, str) and looks_like_sql(v))
-              for k, v in inp.items())):
+    elif sql_tool(server, leaf):
         yield mcp_call(server, leaf, inp, hub=bool(server))
     elif name.lower().split('.')[-1] in SHELL_TOOLS or leaf in SHELL_TOOLS:
         cmd = input_value(inp, {'command', 'commandline', 'command_line', 'cmd', 'code'})
@@ -851,22 +1063,19 @@ def sql_calls(data):
         shell = inp.get('shell') if isinstance(inp, dict) else None
         cmdline = isinstance(shell, str) and re.split(r'[/\\]', shell)[-1].lower() in ('cmd', 'cmd.exe')
         cwd = cwd if isinstance(cwd, str) else None
-        if name.lower().split('.')[-1] == 'exec':
+        if name.lower() == 'functions.exec' or leaf == 'exec' and isinstance(inp, dict) and 'code' in inp:
             yield from wrapper_calls(cmd, cwd)
-        yield from shell_sql(cmd, cwd, cmdline=cmdline)
-
-
-def looks_like_sql(text):
-    parts = tokens(text, strict=False)
-    return any(word in HEAD | MUTATION | {'EXEC', 'EXECUTE', 'INTO'} for word in sql_words(parts))
+        else:
+            yield from shell_sql(cmd, cwd, cmdline=cmdline)
 
 
 IDENTIFIER = r'(?:\[[^\]]+\]|"[^"]+"|[A-Za-z_#@][\w$#@]*)'
 NAME = IDENTIFIER + r'(?:\s*\.\s*' + IDENTIFIER + r'?){0,3}'
-MUTATION_HEAD = re.compile(r'^\s*(?P<verb>INSERT|UPDATE|DELETE|EXECUTE|EXEC|TRUNCATE|DROP|CREATE|ALTER)\b', re.I)
+MUTATION_HEAD = re.compile(r'^\s*(?P<verb>INSERT|UPDATE|DELETE|MERGE|EXECUTE|EXEC|TRUNCATE|DROP|CREATE|ALTER)\b', re.I)
 DYNAMIC_LITERAL = re.compile(r"EXEC(?:UTE)?\s*(?:\(\s*(N?'(?:''|[^'])*')\s*\)|"
                              r"\s+(?:SYS\s*\.\s*)?SP_EXECUTESQL\s+(?:@STMT\s*=\s*)?(N?'(?:''|[^'])*'))", re.I)
-SQL_LITERAL = r"(?:@\w+|N?'(?:''|[^'])*'|-?\d+(?:\.\d+)?)"
+SQL_LITERAL = r"(?:@\w+|N?'(?:''|[^'])*'|(?:-\s*)?\d+(?:\s*\.\s*\d+)?)"
+COLUMN = r'(?:(' + IDENTIFIER + r')\s*\.\s*)?(' + IDENTIFIER + r')'
 
 
 def identifier(value):
@@ -880,6 +1089,8 @@ def literal_value(value, parameters):
         return value[value.index("'") + 1:-1].replace("''", "'")
     if value.startswith('"'):
         return value[1:-1]
+    if re.fullmatch(r'-?\s*\d+(?:\s*\.\s*\d+)?', value):
+        return re.sub(r'\s+', '', value)
     return value
 
 
@@ -890,23 +1101,483 @@ def dynamic_sql(source):
     return None
 
 
-def read_keys(text, parameters):
-    value = SQL_LITERAL
-    key = re.compile(r'(' + IDENTIFIER + r')\s*(?:=\s*(' + value +
-                     r')|IN\s*\(\s*(' + value + r'(?:\s*,\s*' + value + r')*)\s*\))', re.I)
-    parts = re.split(r"\s+(?i:AND)\s+(?=(?:[^']*'[^']*')*[^']*$)", text.strip())
+def split_sql(parts, delimiter):
+    start = depth = 0
+    for i, word in enumerate(sql_words(parts)):
+        depth += (word == '(') - (word == ')')
+        if depth == 0 and word == delimiter:
+            yield parts[start:i]
+            start = i + 1
+    yield parts[start:]
+
+
+class ReadBatch:
+    """Consume a conservative T-SQL read grammar, never fall back to the write detector."""
+
+    KEYWORDS = MUTATION | HEAD | set(
+        'ALL AND ANY AS ASC AT BETWEEN BY CASE CROSS DESC DISTINCT EXEC EXECUTE EXISTS FETCH FIRST FOR FROM '
+        'FULL GROUP HAVING IN INNER INTO IS JOIN LEFT LIKE NOT NULL OFF OFFSET ON ONLY OPTION OR ORDER OUTER '
+        'PERCENT RIGHT ROW ROWS TABLE THEN TIES TOP UNION EXCEPT INTERSECT VALUES WHEN WHERE'.split())
+    FUNCTIONS = set(
+        'ABS AVG CAST CEILING COALESCE COL_LENGTH CONCAT CONVERT COUNT COUNT_BIG CURRENT_TIMESTAMP DATABASEPROPERTYEX '
+        'DATEADD DATEDIFF DATEFROMPARTS DATEPART DB_ID DB_NAME DATALENGTH DAY FLOOR FORMAT GETDATE GETUTCDATE '
+        'HASHBYTES IIF ISNULL ISNUMERIC LEFT LEN LOWER LTRIM MAX MIN MONTH NEWID NULLIF OBJECT_DEFINITION '
+        'OBJECT_ID OBJECT_NAME OBJECT_SCHEMA_NAME OBJECTPROPERTY OBJECTPROPERTYEX PARSENAME REPLACE RIGHT ROUND '
+        'ROW_NUMBER RTRIM SCHEMA_ID SCHEMA_NAME SERVERPROPERTY STRING_AGG SUBSTRING SUM SYSDATETIME '
+        'TRY_CAST TRY_CONVERT UPPER YEAR'.split())
+    SET_SWITCHES = set(
+        'ANSI_DEFAULTS ANSI_NULL_DFLT_OFF ANSI_NULL_DFLT_ON ANSI_NULLS ANSI_PADDING ANSI_WARNINGS ARITHABORT '
+        'ARITHIGNORE CONCAT_NULL_YIELDS_NULL IMPLICIT_TRANSACTIONS NOCOUNT NOEXEC NUMERIC_ROUNDABORT '
+        'QUOTED_IDENTIFIER XACT_ABORT'.split())
+    TYPES = set(
+        'BIGINT BINARY BIT CHAR DATE DATETIME DATETIME2 DATETIMEOFFSET DECIMAL FLOAT INT MONEY NCHAR NTEXT NUMERIC '
+        'NVARCHAR REAL SMALLDATETIME SMALLINT SMALLMONEY SYSNAME TEXT TIME TINYINT UNIQUEIDENTIFIER VARBINARY '
+        'VARCHAR XML SQL_VARIANT'.split())
+    NAME = re.compile(r'[^\W\d][\w$#@]*|#[\w$#@]+')
+    VARIABLE = re.compile(r'@(?:@)?[^\W\d][\w$#@]*')
+    NUMBER = re.compile(r'(?:\d+(?:E\d+)?|0X[0-9A-F]*)', re.I)
+
+    def __init__(self, source):
+        if any(c.isspace() and c not in ' \t\r\n' or c == '\0' for c in source):
+            raise ValueError('unsupported SQL whitespace')
+        self.parts = tokens(source) + [('end', '')]
+        self.words = sql_words(self.parts)
+        self.pos = 0
+
+    def peek(self):
+        return self.words[self.pos]
+
+    def take(self, *words):
+        if self.peek() in words:
+            self.pos += 1
+            return True
+        return False
+
+    def need(self, *words):
+        if not self.take(*words):
+            raise ValueError('expected read syntax')
+
+    def name(self):
+        kind, value = self.parts[self.pos]
+        if kind != 'identifier' and not (kind == 'word' and self.NAME.fullmatch(value)
+                                         and value.upper() not in self.KEYWORDS):
+            raise ValueError('expected identifier')
+        self.pos += 1
+        if value.startswith('['):
+            return value[1:-1].replace(']]', ']')
+        if value.startswith('"'):
+            return value[1:-1].replace('""', '"')
+        return value
+
+    def comma_list(self, item):
+        item()
+        while self.take(','):
+            item()
+
+    def variable(self):
+        word = self.peek()
+        if not self.VARIABLE.fullmatch(word):
+            raise ValueError('expected variable')
+        self.pos += 1
+        return word
+
+    def integer(self):
+        if not self.peek().isascii() or not self.peek().isdigit():
+            raise ValueError('expected integer')
+        self.pos += 1
+
+    def data_type(self):
+        if self.peek() not in self.TYPES:
+            raise ValueError('expected scalar SQL type')
+        self.pos += 1
+        if self.take('('):
+            if not self.take('MAX'):
+                self.integer()
+                if self.take(','):
+                    self.integer()
+            self.need(')')
+
+    def atom(self):
+        kind, value = self.parts[self.pos]
+        word = self.peek()
+        if self.take('(', 'EXISTS'):
+            if word == 'EXISTS':
+                self.need('(')
+            if word == 'EXISTS' or self.peek() == 'SELECT':
+                self.select()
+            else:
+                self.expression()
+            self.need(')')
+        elif self.take('CASE'):
+            if self.peek() != 'WHEN':
+                self.expression()
+            self.need('WHEN')
+            while True:
+                self.expression()
+                self.need('THEN')
+                self.expression()
+                if not self.take('WHEN'):
+                    break
+            if self.take('ELSE'):
+                self.expression()
+            self.need('END')
+        elif kind == 'string' or self.take('NULL', 'CURRENT_TIMESTAMP'):
+            if kind == 'string':
+                self.pos += 1
+        elif kind == 'word' and self.VARIABLE.fullmatch(value):
+            self.variable()
+        elif kind == 'word' and self.NUMBER.fullmatch(value):
+            self.pos += 1
+            if word.isdigit() and self.take('.'):
+                self.integer()
+        elif word in self.FUNCTIONS and self.words[self.pos + 1:self.pos + 2] == ['(']:
+            self.pos += 2
+            if word in ('CAST', 'TRY_CAST'):
+                self.expression()
+                self.need('AS')
+                self.data_type()
+                self.need(')')
+            elif word in ('CONVERT', 'TRY_CONVERT'):
+                self.data_type()
+                self.need(',')
+                self.expression()
+                if self.take(','):
+                    self.expression()
+                self.need(')')
+            elif not self.take(')'):
+                if not (word in ('COUNT', 'COUNT_BIG') and self.take('*')):
+                    self.take('DISTINCT', 'ALL')
+                    self.comma_list(self.expression)
+                self.need(')')
+            if self.take('OVER'):
+                self.need('(')
+                if self.take('PARTITION'):
+                    self.need('BY')
+                    self.comma_list(self.expression)
+                if self.take('ORDER'):
+                    self.need('BY')
+                    self.comma_list(self.order_item)
+                self.need(')')
+        else:
+            self.name()
+            if self.take('.'):
+                self.name()
+
+    def expression(self, *, boolean=True):
+        while True:
+            while self.take('+', '-', '~', 'NOT'):
+                pass
+            self.atom()
+            if self.take('<', '>', '!'):
+                if self.words[self.pos - 1] == '!':
+                    self.need('=', '<', '>')
+                else:
+                    self.take('=', '>')
+            elif self.take('IS'):
+                self.take('NOT')
+                self.need('NULL')
+                if not (boolean and self.take('AND', 'OR')):
+                    return
+            elif self.take('=', '+', '-', '*', '/', '%', '&', '|', '^', 'LIKE') or (
+                    boolean and self.take('AND', 'OR')):
+                continue
+            else:
+                negated = self.take('NOT')
+                if self.take('IN'):
+                    self.need('(')
+                    if self.peek() == 'SELECT':
+                        self.select()
+                    else:
+                        self.comma_list(self.expression)
+                    self.need(')')
+                elif self.take('BETWEEN'):
+                    self.expression(boolean=False)
+                    self.need('AND')
+                    self.expression(boolean=False)
+                elif negated:
+                    self.need('LIKE')
+                    continue
+                else:
+                    return
+                if not (boolean and self.take('AND', 'OR')):
+                    return
+
+    def alias(self):
+        if self.take('AS') or self.parts[self.pos][0] == 'identifier' or (
+                self.NAME.fullmatch(self.peek()) and self.peek() not in self.KEYWORDS):
+            self.name()
+            return True
+        return False
+
+    def projection(self):
+        if self.take('*'):
+            return
+        if self.words[self.pos + 1:self.pos + 3] == ['.', '*']:
+            self.name()
+            self.pos += 2
+            return
+        self.expression()
+        self.alias()
+
+    def table(self):
+        if self.take('('):
+            self.select()
+            self.need(')')
+            if not self.alias():
+                raise ValueError('expected derived table alias')
+            return
+        self.name()
+        if self.take('.'):
+            if not self.take('.'):
+                self.name()
+                if not self.take('.'):
+                    self.alias()
+                    return
+            self.name()
+        self.alias()
+
+    def order_item(self):
+        self.expression()
+        self.take('ASC', 'DESC')
+
+    def select(self):
+        while True:
+            self.need('SELECT')
+            self.take('ALL', 'DISTINCT')
+            if self.take('TOP'):
+                if self.take('('):
+                    self.expression()
+                    self.need(')')
+                else:
+                    self.integer()
+                self.take('PERCENT')
+                if self.take('WITH'):
+                    self.need('TIES')
+            self.comma_list(self.projection)
+            if self.take('FROM'):
+                self.table()
+                while True:
+                    if self.take(',', 'CROSS'):
+                        if self.words[self.pos - 1] == 'CROSS':
+                            self.need('JOIN')
+                        self.table()
+                        continue
+                    if self.take('LEFT', 'RIGHT', 'FULL'):
+                        self.take('OUTER')
+                        self.need('JOIN')
+                    elif self.take('INNER'):
+                        self.need('JOIN')
+                    elif not self.take('JOIN'):
+                        break
+                    self.table()
+                    self.need('ON')
+                    self.expression()
+            if self.take('WHERE'):
+                self.expression()
+            if self.take('GROUP'):
+                self.need('BY')
+                self.comma_list(self.expression)
+            if self.take('HAVING'):
+                self.expression()
+            if not self.take('UNION', 'EXCEPT', 'INTERSECT'):
+                break
+            if self.words[self.pos - 1] == 'UNION':
+                self.take('ALL')
+        if self.take('ORDER'):
+            self.need('BY')
+            self.comma_list(self.order_item)
+            if self.take('OFFSET'):
+                self.expression()
+                self.need('ROW', 'ROWS')
+                if self.take('FETCH'):
+                    self.need('FIRST', 'NEXT')
+                    self.expression()
+                    self.need('ROW', 'ROWS')
+                    self.need('ONLY')
+
+    def cte(self):
+        self.name()
+        if self.take('('):
+            self.comma_list(self.name)
+            self.need(')')
+        self.need('AS')
+        self.need('(')
+        self.select()
+        self.need(')')
+
+    def declare(self):
+        if self.variable().startswith('@@'):
+            raise ValueError('expected local variable')
+        self.take('AS')
+        self.data_type()
+        if self.take('='):
+            self.expression()
+
+    def session_option(self):
+        if self.peek() in self.SET_SWITCHES:
+            self.pos += 1
+            self.need('ON', 'OFF')
+        elif self.take('ROWCOUNT', 'LOCK_TIMEOUT', 'DATEFIRST', 'TEXTSIZE'):
+            self.take('-')
+            self.integer()
+        elif self.take('STATISTICS'):
+            self.need('IO', 'TIME', 'PROFILE', 'XML')
+            self.need('ON', 'OFF')
+        elif self.take('DATEFORMAT'):
+            self.need('MDY', 'DMY', 'YMD', 'YDM', 'MYD', 'DYM')
+        elif self.take('LANGUAGE'):
+            if self.parts[self.pos][0] == 'string':
+                self.pos += 1
+            else:
+                self.name()
+        elif self.take('TRANSACTION'):
+            self.need('ISOLATION')
+            self.need('LEVEL')
+            if self.take('READ'):
+                self.need('COMMITTED', 'UNCOMMITTED')
+            elif self.take('REPEATABLE'):
+                self.need('READ')
+            else:
+                self.need('SNAPSHOT', 'SERIALIZABLE')
+        elif not self.variable().startswith('@@'):
+            self.need('=')
+            self.expression()
+        else:
+            raise ValueError('expected local variable')
+
+    def helptext(self):
+        name = self.name()
+        if self.take('.'):
+            if not name.isascii() or name.lower() != 'sys':
+                raise ValueError('expected system schema')
+            name = self.name()
+            allowed = name.isascii() and name.lower() == 'sp_helptext'
+        else:
+            allowed = name == 'sp_helptext'  # exact spelling even in a case-sensitive database
+        if not allowed:
+            raise ValueError('expected definition read')
+        if self.take('@OBJNAME'):
+            self.need('=')
+        kind, value = self.parts[self.pos]
+        if kind != 'string' or not re.fullmatch(IDENTIFIER + r'(?:\.' + IDENTIFIER + r')?', literal_value(value, {})):
+            raise ValueError('expected local object name')
+        self.pos += 1
+
+    def batch(self):
+        read = False
+        while self.parts[self.pos][0] != 'end':
+            if self.take(';'):
+                continue
+            if self.take('WITH'):
+                self.comma_list(self.cte)
+                self.select()
+                read = True
+            elif self.peek() == 'SELECT':
+                self.select()
+                read = True
+            elif self.take('DECLARE'):
+                self.comma_list(self.declare)
+            elif self.take('SET'):
+                self.session_option()
+            elif self.take('EXEC', 'EXECUTE'):
+                self.helptext()
+                read = True
+            else:
+                return False
+            if self.parts[self.pos][0] != 'end' and not self.take(';') and (
+                    self.peek() not in ('SELECT', 'SET', 'DECLARE', 'EXEC', 'EXECUTE')):
+                return False
+        return read
+
+
+def read_only_call(query, target):
+    if not isinstance(query, str):  # opaque SQL is normalized to None; a literal read needs no specific route
+        return False
+    if target.tool in QUERY_TOOLS | ROW_TOOLS and isinstance(target.arguments, dict):
+        params = target.arguments.get('parameters', {})
+        if not isinstance(params, dict) or any(
+                not isinstance(key, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) for key in params):
+            return False  # the driver forms a SQL parameter declaration from these names
+    try:
+        if target.tool in ROW_TOOLS:
+            args = target.arguments
+            if not isinstance(args, dict):
+                return False
+            for field in ('whereClause', 'orderBy'):
+                fragment = args[field] if field in args else input_value(args, {field.lower()})
+                if fragment is not None and fragment != '':
+                    if not isinstance(fragment, str):
+                        return False
+                    part = ReadBatch(fragment)
+                    if field == 'orderBy':
+                        part.comma_list(part.order_item)
+                    else:
+                        part.expression()
+                    if part.parts[part.pos][0] != 'end':
+                        return False
+            return True
+        if target.tool in READ_TOOLS:
+            return query == 'SELECT 1'
+        return ((target.tool in QUERY_TOOLS or not target.hub and target.arguments is None)
+                and ReadBatch(query).batch())
+    except (ValueError, RecursionError):
+        return False
+
+
+def predicates(parts):
+    words = sql_words(parts)
+    if words[:1] == ['('] and words[-1:] == [')']:
+        depth = 0
+        for i, word in enumerate(words):
+            depth += (word == '(') - (word == ')')
+            if not depth:
+                break
+        if i == len(words) - 1:
+            yield from predicates(parts[1:-1])
+            return
+    groups = list(split_sql(parts, 'AND'))
+    if len(groups) == 1:
+        yield ' '.join(v for _, v in parts)
+    else:
+        for group in groups:
+            yield from predicates(group)
+
+
+def read_keys(text, parameters, qualifier='', *, source='', source_values=None):
+    """Return proven target equalities, and whether at least one target filter was present."""
+    comparison = r'(?:[<>!]\s*=|<\s*>|[<>=])'
+    operands = SQL_LITERAL + (r'|' + IDENTIFIER + r'\s*\.\s*' + IDENTIFIER if source else '')
+    key = re.compile(r'(?:ISNULL\s*\(\s*' + COLUMN + r'\s*,\s*' + SQL_LITERAL + r'\s*\)|' + COLUMN +
+                     r')\s*(?:(?P<op>' + comparison + r')\s*(?P<single>' + operands +
+                     r')|IN\s*\(\s*(?P<many>' + SQL_LITERAL + r'(?:\s*,\s*' + SQL_LITERAL + r')*)\s*\))', re.I)
     keys = {}
-    for part in parts:
+    filtered = False
+    for part in predicates(tokens(text)):
         m = key.fullmatch(part)
         if not m:
-            return None
-        col, single, many = m.groups()
-        values = [single] if single else re.findall(value, many, re.I)
+            return None, False
+        alias, col = (m[1], m[2]) if m[2] else (m[3], m[4])
         col = identifier(col)
-        if col in keys or col.startswith(('@', '#')):
-            return None
-        keys[col] = {literal_value(v, parameters) for v in values}
-    return keys
+        if ((alias and identifier(alias) != qualifier) or (source and not alias) or col.startswith(('@', '#'))):
+            return None, False
+        single, many = m['single'], m['many']
+        ref = re.fullmatch(COLUMN, single) if source and single and not re.fullmatch(SQL_LITERAL, single, re.I) else None
+        if ref:
+            if not ref[1] or identifier(ref[1]) != source or m['op'] != '=' or m[2]:
+                return None, False
+            if source_values is None:
+                continue  # a join key does not restrict the target to a known set of rows
+            vals = {source_values[identifier(ref[2])]}
+        elif single is not None:
+            vals = {literal_value(single, parameters)}
+        else:
+            vals = {literal_value(v, parameters) for v in re.findall(SQL_LITERAL, many, re.I)}
+        filtered = True
+        if not m[2] and (many or m['op'] == '='):
+            if col in keys and keys[col] != vals:
+                return None, False  # SQL type/collation conversions can equate different lexical values
+            keys[col] = vals
+    return keys, filtered
 
 
 def insert_keys(tail, params):
@@ -926,6 +1597,80 @@ def insert_keys(tail, params):
         for col, val in zip(cols, vals):
             found[col].add(literal_value(val, params))
     return found
+
+
+def merge_actions(tail, params):
+    """Prove each MERGE action against a named target, not just its ON clause."""
+    clauses = [' '.join(v for _, v in part) for part in split_sql(tokens(tail), 'WHEN')]
+    on = list(split_sql(tokens(clauses[0]), 'ON'))
+    if len(on) != 2 or len(clauses) < 2:
+        return None
+    header, condition = (' '.join(v for _, v in p) for p in on)
+    shape = re.fullmatch(r'(?:AS\s+)?(' + IDENTIFIER + r')\s+USING\s+(.+)', header, re.I | re.S)
+    if not shape:
+        return None
+    target_alias = identifier(shape[1])
+    cols = IDENTIFIER + r'(?:\s*,\s*' + IDENTIFIER + r')*'
+    row = SQL_LITERAL + r'(?:\s*,\s*' + SQL_LITERAL + r')*'
+    values = re.fullmatch(r'\(\s*VALUES\s*\(\s*(' + row + r')\s*\)\s*\)\s+(?:AS\s+)?(' +
+                          IDENTIFIER + r')\s*\(\s*(' + cols + r')\s*\)', shape[2], re.I)
+    source_values = None
+    if values:
+        source_alias = identifier(values[2])
+        names = [identifier(c.strip()) for c in values[3].split(',')]
+        vals = re.findall(SQL_LITERAL, values[1], re.I)
+        if len(names) != len(set(names)) or len(names) != len(vals):
+            return None
+        source_values = dict(zip(names, (literal_value(v, params) for v in vals)))
+    else:
+        table = re.fullmatch(NAME + r'\s+(?:AS\s+)?(' + IDENTIFIER + r')', shape[2], re.I)
+        if not table:
+            return None
+        source_alias = identifier(table[1])
+    if source_alias == target_alias:
+        return None
+    out = []
+    for clause in clauses[1:]:
+        action = re.fullmatch(r'(MATCHED|NOT\s+MATCHED(?:\s+BY\s+TARGET)?)(?:\s+AND\s+(.+?))?\s+THEN\s+(.+)',
+                              clause, re.I | re.S)
+        if not action:
+            return None  # BY SOURCE affects rows outside the ON match
+        condition_sql = condition + (' AND (' + action[2] + ')' if action[2] else '')
+        found, filtered = read_keys(condition_sql, params, target_alias, source=source_alias, source_values=source_values)
+        if found is None:
+            return None
+        tail_words = sql_words(tokens(action[3]))
+        verb = tail_words[0]
+        if set(tail_words[1:]) & (MUTATION | {'EXEC', 'EXECUTE', 'SELECT', 'OUTPUT', 'USE', 'INTO', 'FROM'}):
+            return None
+        if action[1].upper() == 'MATCHED':
+            if not (verb == 'DELETE' and len(tail_words) == 1 or verb == 'UPDATE' and tail_words[1:2] == ['SET']):
+                return None
+        else:
+            if verb != 'INSERT':
+                return None
+            # The ON match cannot prove keys for rows that do not match. Resolve the actual inserted values instead.
+            refs = r'(?:' + SQL_LITERAL + r'|' + IDENTIFIER + r'\s*\.\s*' + IDENTIFIER + r')'
+            insert = re.fullmatch(r'INSERT\s*\(\s*(' + cols + r')\s*\)\s*VALUES\s*\(\s*(' + refs +
+                                  r'(?:\s*,\s*' + refs + r')*)\s*\)', action[3], re.I)
+            if not insert:
+                return None
+            names = [identifier(c.strip()) for c in insert[1].split(',')]
+            vals = [' '.join(v for _, v in p) for p in split_sql(tokens(insert[2]), ',')]
+            if len(names) != len(set(names)) or len(names) != len(vals):
+                return None
+            found = {}
+            for col, val in zip(names, vals):
+                if re.fullmatch(SQL_LITERAL, val, re.I):
+                    found[col] = {literal_value(val, params)}
+                else:
+                    ref = re.fullmatch(COLUMN, val)
+                    if not ref or not ref[1] or identifier(ref[1]) != source_alias:
+                        return None
+                    if source_values is not None:
+                        found[col] = {source_values[identifier(ref[2])]}
+        out.append((verb, condition_sql if filtered else None, found))
+    return out
 
 
 def scoped_writes(query, target, route, level=0):
@@ -975,6 +1720,7 @@ def scoped_writes(query, target, route, level=0):
                     return None
                 writes.extend(inner)
                 continue
+            qualifier = ''
             if not MUTATION_HEAD.match(source):
                 # SELECT INTO writes the destination, not the sources.
                 if head != 'SELECT' or words.count('INTO') != 1 or set(words) & (MUTATION | {'EXEC', 'EXECUTE'}):
@@ -984,7 +1730,7 @@ def scoped_writes(query, target, route, level=0):
                     return None
                 verb, obj, tail = 'INTO', m[1], ''
             else:
-                m = re.match(r'(?P<verb>INSERT|UPDATE|DELETE|EXECUTE|EXEC|TRUNCATE|DROP|CREATE|ALTER)'
+                m = re.match(r'(?P<verb>INSERT|UPDATE|DELETE|MERGE|EXECUTE|EXEC|TRUNCATE|DROP|CREATE|ALTER)'
                              r'\s+(?:(?:OR\s+ALTER|TOP\s+\(\s*\d+\s*\)|TOP\s+\d+)\s+)?'
                              r'(?:(?:FROM|INTO|TABLE|PROC(?:EDURE)?|VIEW|FUNCTION|TRIGGER|IF\s+EXISTS)\s+)*'
                              r'(?P<name>' + NAME + r')(?P<tail>.*)', source, re.I | re.S)
@@ -995,11 +1741,20 @@ def scoped_writes(query, target, route, level=0):
                         w in ('TABLE', 'PROC', 'PROCEDURE', 'VIEW', 'FUNCTION', 'TRIGGER')
                         for w in words[1:4]):
                     return None
-                if not ddl and (set(sql_words(tokens(tail))) &
+                if not ddl and verb != 'MERGE' and (set(sql_words(tokens(tail))) &
                                 (MUTATION | {'EXEC', 'EXECUTE', 'INTO', 'USE', 'JOIN', 'OPENQUERY', 'OPENROWSET'})):
                     return None
-                if verb in ('UPDATE', 'DELETE') and 'FROM' in sql_words(tokens(tail)):
-                    return None  # aliases/joins can point at a different write target
+                if verb in ('UPDATE', 'DELETE'):
+                    from_parts = list(split_sql(tokens(tail), 'FROM'))
+                    if len(from_parts) > 1:
+                        if len(from_parts) != 2 or not re.fullmatch(IDENTIFIER, obj):
+                            return None
+                        table = re.fullmatch(r'(' + NAME + r')\s+(?:AS\s+)?(' + IDENTIFIER + r')(\s+WHERE\b.*)?',
+                                             ' '.join(v for _, v in from_parts[1]), re.I | re.S)
+                        if not table or identifier(table[2]) != identifier(obj):
+                            return None  # only a single, directly bound target alias is provable here
+                        qualifier, obj = identifier(obj), table[1]
+                        tail = ' '.join(v for _, v in from_parts[0]) + (table[3] or '')
             names = [identifier(n) for n in re.split(r'\s*\.\s*', obj)]
             if len(names) > 3 or not names[-1] or names[-1].startswith(('@', '#')):
                 return None
@@ -1010,18 +1765,27 @@ def scoped_writes(query, target, route, level=0):
             obj = names[-1]
             where = None
             found = {}
+            if verb == 'MERGE':
+                if parts != [('symbol', ';')]:
+                    return None  # SQL Server requires MERGE to end in a semicolon
+                actions = merge_actions(tail, params)
+                if not actions:
+                    return None
+                writes.extend(((sql_server, port, db), schema, obj, action, where, found)
+                              for action, where, found in actions)
+                continue
             if verb in ('UPDATE', 'DELETE'):
-                where_start = next((i + 1 for i, w in enumerate(sql_words(tokens(tail))) if w == 'WHERE'), 0)
-                if where_start:
-                    source_where = ' '.join(v for _, v in tokens(tail)[where_start:])
-                    # The tokenizer separates signs and decimal points.
-                    source_where = re.sub(r'\b(\d+)\s+\.\s+(\d+)\b|-\s+(\d+)',
-                                          lambda m: m[1] + '.' + m[2] if m[1] else '-' + m[3], source_where)
-                    where = source_where
+                where_parts = list(split_sql(tokens(tail), 'WHERE'))
+                if len(where_parts) == 2:
+                    source_where = ' '.join(v for _, v in where_parts[1])
                     try:
-                        found = read_keys(source_where, params)
+                        found, filtered = read_keys(source_where, params, qualifier or obj)
+                        if filtered:
+                            where = source_where
                     except KeyError:
                         found = None
+                elif len(where_parts) != 1:
+                    return None
                 # Reject a trailing SQL statement even without a semicolon.
                 if 'SELECT' in sql_words(tokens(tail)):
                     found = None
@@ -1064,36 +1828,79 @@ def eligible(key, target, route, dbs, names=()):
 
 
 ALL_NEGATED = re.compile(r'(?:전체|모두)\s*(?:가|를|는|은)?\s*(?:빼고|제외|아니|말고|대신)|\bnot\s+all\b', re.I)
-REQUEST_SPLIT = re.compile(r'(?<=[!?？;])\s*|(?<=\.)\s+|\n')
 DELETE_REQUEST = re.compile(r'삭제\s*해|지워|\bdelete\b', re.I)
 UPDATE_REQUEST = re.compile(r'(?:수정|변경|업데이트)\s*해|\bupdate\b', re.I)
-GENERIC_REQUEST = re.compile(r'(?:실행|반영|적용|커밋)\s*해|\b(?:execute|apply|commit)\b', re.I)
 
 
 def object_id(schema, obj):
     return schema + '.' + obj if schema else obj
 
 
+def requests_filter(clause, where):
+    """Match a verbatim WHERE or a literal condition the root user supplied."""
+    run = RUN.search(clause)
+    if not run:
+        return False
+    prefix = clause[:run.start()].rstrip()
+    sql = tokens(where)
+    marked = re.search(r'(?<!\w)WHERE\s+(.+)$', prefix, re.I | re.S)
+    if marked:
+        stated = tokens(marked[1], strict=False)
+    elif re.search(r'\s조건으로$', prefix):
+        stated = tokens(prefix.removesuffix('조건으로'), strict=False)[-len(sql):]
+    else:
+        return False
+
+    def normalize(parts):
+        return [(k, v.casefold() if k in ('word', 'identifier') else v) for k, v in parts]
+
+    return normalize(sql) == normalize(stated)
+
+
 def scope_approval(last, route, writes, key, keys, aliases):
-    if not writes:
-        return None
-    if NO_RUN.search(unquoted_request(last)) or ALL_NEGATED.search(last):
+    from ace_hosts import NOT_USER
+    if not writes or NOT_USER.match(last):
         return None
     # Keep identifier markup, not quoted examples. Each object must belong to an execution clause.
     clean = re.sub(r'(?m)^\s*>.*$|(?s:\x60\x60\x60.*?\x60\x60\x60)', '', last)
-    clauses = REQUEST_SPLIT.split(clean)
+    clauses = list(request_clauses(clean, approval=True))
     names = {n for n, r in aliases.items() if r == route} if route[0] and route[2] else set()
     names = tuple(names | {'mssql_' + n for n in names} | ({route[2]} - {''}))
     objects = {name for _, s, o, _, _, _ in writes for name in (o, object_id(s, o))}
+    objects |= {name + '.sql' for name in objects}
+    scope_names = set(names) | {key.casefold(), 'live', '운영'} | objects
+    other_dbs = (set(aliases) | {r[2] for r in aliases.values()} | {k.casefold() for k in keys}) - scope_names
+    for clause in clauses:
+        visible = unquoted_request(clause)
+        if REPORTED_REQUEST.search(visible):
+            return None
+        veto = NO_RUN.search(visible)
+        if not veto:
+            continue
+        # A separate prohibition on the screen/source or a different named DB/object is not a cancellation.
+        direct = re.fullmatch(r'\s*(?P<subject>[A-Z_][A-Z0-9_.-]*|[가-힣]+)\s*(?:DB\s*)?(?:은|는|을|를)\s*'
+                              r'(?:(?:아직|절대)\s*)?(?:(?:실행|반영|적용|커밋|수정|업데이트|삭제|변경)\s*)?',
+                              visible[:veto.start()], re.I)
+        if not direct:
+            return None
+        subject = direct['subject'].casefold()
+        if subject in scope_names or not (FILE_CONTEXT.fullmatch(subject) or subject in other_dbs or
+                                          re.fullmatch(r'[a-z][a-z0-9]*_[a-z0-9_.]+', subject)):
+            return None
     scoped = {}
     for _, schema, obj, verb, where, actual in writes:
         qualified = object_id(schema, obj)
         mention = (r'(?<![\w.])(?:' + re.escape(qualified) +
-                   (r'|' + re.escape(obj) if schema in ('', 'dbo') else '') + r')(?![A-Za-z0-9_.])')
+                   (r'|' + re.escape(obj) if schema in ('', 'dbo') else '') + r')(?:\.sql)?(?![A-Za-z0-9_.])')
         match = None
         for clause in clauses:
-            if not re.search(mention, clause, re.I) or not allows_text(
-                    clause, key, names, generic=len(keys) == 1, objects=objects):
+            named = re.search(mention, clause, re.I)
+            if not named or ALL_NEGATED.search(clause):
+                continue
+            # “SP_X.sql 파일 반영해” names the deployment artifact, not a local-only file edit.
+            request = re.sub(r'(\.sql(?:\x60|")?)\s+파일(?:을|를)?\s+(?=(?:반영|적용|실행|올려))',
+                             r'\1 ', clause, flags=re.I)
+            if not allows_text(request, key, names, generic=len(keys) == 1, objects=objects):
                 continue
             if not GENERIC_REQUEST.search(clause):
                 if DELETE_REQUEST.search(clause) and verb != 'DELETE':
@@ -1111,11 +1918,21 @@ def scope_approval(last, route, writes, key, keys, aliases):
                     break
                 expected[col] = {literal_value(v, {}) for v in
                                  ([single] if single else re.findall(KEY_VALUE, many, re.I))}
+            numbered = re.match(r'\x60?\s+(?P<id>[0-9]+)번(?:을|만)?(?=\s|$)', clause[named.end():])
+            if numbered and verb in ('UPDATE', 'DELETE'):
+                row = {numbered['id']}
+                if 'id' in expected and expected['id'] != row:
+                    continue
+                expected['id'] = row
             if repeated or ROW_COUNT.search(clean_clause) and not expected:
                 continue
-            all_rows = ALL_ROWS.search(clean_clause)
-            if verb in ('UPDATE', 'DELETE') and not actual and not all_rows:
-                continue
+            all_rows = ALL_ROWS.search(unquoted_request(clause))
+            if verb in ('UPDATE', 'DELETE') and not all_rows:
+                if actual is None or not where:
+                    continue
+                has_range = any(w in ('<', '>', '!') for w in sql_words(tokens(where)))
+                if not expected and (not actual or has_range) and not requests_filter(clean_clause, where):
+                    continue
             if expected and (not actual or any(col not in actual or not actual[col] <= vals
                                               for col, vals in expected.items())):
                 continue
@@ -1194,22 +2011,74 @@ def need_protection():
         return True
 
 
+def test_schema_read(query, target, inspect_rows=False):
+    parts = tokens(query)
+    if inspect_rows:
+        words = sql_words(parts)
+        if (words[:1] != ['SELECT'] or set(words) & {'USE', 'GO', 'EXEC', 'EXECUTE'} or
+                ';' in words[:-1] or linked_target(parts)):
+            return False
+    elif not (target.tool in READ_TOOLS - {'get_table_data', 'read_table_rows'} and query == 'SELECT 1'):
+        source = ' '.join(v if k != 'string' else '?' for k, v in parts)
+        if not re.fullmatch(r'SELECT 1\s*;?', source, re.I):
+            words = sql_words(parts)
+            sources = re.findall(r'\b(?:FROM|JOIN)\s+(' + NAME + ')', source, re.I)
+            if (words[:1] != ['SELECT'] or not sources or set(words) & {'USE', 'GO', 'EXEC', 'EXECUTE', 'APPLY'} or
+                    words.count('FROM') + words.count('JOIN') != len(sources) or ',' in words[words.index('FROM'):] or
+                    not all(re.fullmatch(r'(?:' + IDENTIFIER + r'\s*\.\s*)?(?:sys|information_schema)\s*\.\s*' +
+                                         IDENTIFIER, n, re.I) for n in sources)):
+                return False
+    try:
+        keys, aliases = protected(), routes(registry())
+        route = physical(target, aliases)
+        named = [(route[0], route[1], n.casefold()) for n in batch_targets(parts)]
+        return bool(route[2] and (route[0] or not inspect_rows)) and not any(eligible(k, target, route, aliases) or any(
+            eligible(k, Target(), dst, aliases, (dst[2],)) for dst in named) for k in keys)
+    except (OSError, TypeError, ValueError, KeyError):
+        return False
+
+
+def approval_request(key, writes):
+    phrases = []
+    for _, schema, obj, verb, where, keys in writes:
+        detail = ' 전체를' if verb in ('UPDATE', 'DELETE') and not where else ''
+        for col, values in sorted((keys or {}).items() if where or verb not in ('UPDATE', 'DELETE') else ()):
+            vals = ["'" + v.replace("'", "''") + "'" for v in sorted(values)]
+            if vals:
+                detail += ' ' + col + ('=' + vals[0] if len(vals) == 1 else ' IN (' + ', '.join(vals) + ')')
+        if where and not keys:
+            detail += ' WHERE ' + where
+        phrases.append(f'{key} DB에 {object_id(schema, obj)}{detail} 실행해줘')
+    return ' Ask the root user to type: ' + '; '.join(dict.fromkeys(phrases)) + '.'
+
+
+def protected_deny(keys, detail=''):
+    return ('[ACE] 보호 DB %s: 허용된 조회가 아니므로 사용자의 명시적 실행 지시가 필요합니다.' %
+            ', '.join(sorted(keys))) + (' ' + detail if detail else '')
+
+
 def decide(data, host='auto', *, hub=False, approvals=None):
     if not data.get('tool_name'):
         return BAD_EVENT if need_protection() else None
     last, root = '', False
     have_request = hub
+    only_text = inspect_rows = False
     for query, target, ambiguous in sql_calls(data):
         if not have_request:
             last, root = latest_user(data, host)
+            only_text = bool(last and text_only(last))
+            if only_text and root:
+                visible = unquoted_request(last)
+                inspect_rows = bool(DB_INSPECTION.search(visible) and not NO_RUN.search(visible))
             have_request = True
-        if last and TEXT_ONLY.search(unquoted_request(last)):
-            return '[ACE] Blocked: the user requested SQL text only. Do not execute a database call.'
         try:
             effect = sql_effect(query) if isinstance(query, str) and query.strip() else None
         except (ValueError, RecursionError):
             effect = None
-        if effect == 'read':
+        if only_text and not (effect == 'read' and not ambiguous and test_schema_read(query, target, inspect_rows)):
+            return ('[ACE] Blocked: the user requested SQL text only. Only schema reads or explicitly requested '
+                    'data reads on a confirmed non-protected DB are permitted.')
+        if read_only_call(query, target):
             continue
         try:
             keys = protected()
@@ -1222,67 +2091,71 @@ def decide(data, host='auto', *, hub=False, approvals=None):
         # A legacy localhost protection entry is server-wide, not a database alias.
         if (not target.server and target.tool in ('sqlcmd', 'osql') and 'localhost' not in aliases
                 and any(normalized_key(k) == 'localhost' for k in keys)):
-            return BAD_TARGET
+            return protected_deny({target.database or 'localhost'}, BAD_TARGET)
         route = physical(target, aliases)
         if hub:
             snapshot = data.get('hub_route')
             if (not isinstance(snapshot, dict) or target.alias.casefold() not in aliases or
                     route != (*server_name(snapshot['server'], snapshot.get('port')), snapshot['database'].casefold())):
                 return '[ACE] Blocked: the database route changed; retry after the hub reloads its registry.'
-        names = list(explicit_targets(query)) if isinstance(query, str) else []
+        params = target.arguments.get('parameters') if isinstance(target.arguments, dict) else None
+        contexts = list(context_sql(query, parameters=params)) if isinstance(query, str) else []
+        names = [n for parts in contexts for n in batch_targets(parts)]
         initial = {k for k in keys if eligible(k, target, route, aliases)}
         try:
             writes = scoped_writes(query, target, route) if effect in ('write', 'unknown') else None
-        except (ValueError, RecursionError, TypeError):
+        except (ValueError, RecursionError, TypeError, KeyError):
             writes = None
         hits = {k for k in keys if any(eligible(k, Target(), dst, aliases) for dst, *_ in writes or ())}
         explicit = {k for k in keys if not writes and any(
             eligible(k, Target(), (route[0], route[1], n.casefold()), aliases, (n,)) for n in names)}
-        # Cross-context operations without a provable target are unsafe even from a test alias.
-        parts = tokens(query, strict=False) if isinstance(query, str) else []
-        words = sql_words(parts)
-        linked = not writes and bool(re.search(r'(?:\w+|\[[^\]]+\])(?:\s+\.\s*(?:\w+|\[[^\]]+\])?){3}',
-                                               ' '.join(v if k != 'string' else '?' for k, v in parts)))
-        context_opaque = linked or bool({'OPENQUERY', 'OPENROWSET', 'OPENDATASOURCE'}.intersection(words)) or (
-            not writes and (('SP_EXECUTESQL' in words) or any(
-                w in ('EXEC', 'EXECUTE') and ('AT' in words or words[i + 1:i + 2] == ['('] or
-                                             any(v.startswith('@') for v in words[i + 1:i + 2]))
-                for i, w in enumerate(words))))
+        matched = hits | initial | explicit
         known = bool(route[0] or route[2] or target.alias.casefold() in aliases)
-        if not (initial or hits or explicit or ambiguous or not known or context_opaque):
+        if effect == 'read' and not (matched or ambiguous or not known):
+            continue  # keep the old read behavior on non-protected targets only
+        # Cross-context operations without a provable target are unsafe even from a test alias.
+        context_opaque = False
+        if not writes:
+            isolated = bool(route[0] and route[2] and route in aliases.values()) and all(
+                normalized_key(k) in aliases and aliases[normalized_key(k)][:2] != route[:2] for k in keys)
+            for parts in contexts:
+                words = sql_words(parts)
+                execs = [i for i, w in enumerate(words) if w in ('EXEC', 'EXECUTE')]
+                dynamic = any(dynamic_argument(parts, words, i) is not None for i in execs)
+                if (linked_target(parts) or {'OPENQUERY', 'OPENROWSET', 'OPENDATASOURCE'}.intersection(words) or
+                        execs and 'AT' in words or dynamic and not isolated):
+                    context_opaque = True
+                    break
+        if not (matched or ambiguous or not known or context_opaque):
             continue
         if effect is None:
-            return BAD_SQL if initial or explicit else BAD_TARGET
-        if not hits and not explicit and not initial and not context_opaque and not ambiguous and known:
-            continue
+            return protected_deny(matched, BAD_SQL) if matched else BAD_TARGET
         if (ambiguous or context_opaque or not writes or not writes[0][0][2] or
-                len(hits | initial | explicit) != 1 or
-                target.tool in ('get_table_data', 'read_table_rows') or
+                len(matched) != 1 or target.tool in ROW_TOOLS or
                 len({dst for dst, *_ in writes}) != 1):
             # A resolved single-context write from some client paths may start in a different DB.
-            return BAD_TARGET if not hub else '[ACE] Blocked: this SQL write has no verifiable protected DB scope.'
-        key = next(iter(hits | initial | explicit))
+            return protected_deny(matched, BAD_TARGET) if matched else BAD_TARGET
+        key = next(iter(matched))
         actual = writes[0][0]
         # Do not issue a grant based on the initial alias for a write to another database.
         if not eligible(key, target if actual == route else Target(), actual, aliases):
-            return BAD_TARGET
+            return protected_deny(matched, BAD_TARGET)
         if hub:
             if not consume_approval(actual, statement_hash(target, query), writes):
-                return '[ACE] Blocked: protected database write requires a fresh, unused ACE approval for this exact SQL.'
+                return protected_deny(matched, 'A fresh, unused ACE approval for this exact SQL is required.')
         else:
             scope = scope_approval(last, actual, writes, key, keys, aliases) if root else None
             if not scope:
-                if not root or not last:
-                    return '[ACE] Blocked: the latest root user message does not explicitly authorize a write to %s.' % key
-                if len(keys) != 1 and re.search(r'\b(?:운영|live)\b', last, re.I):
-                    return '[ACE] Blocked: name the protected database explicitly; more than one is protected.'
-                return ('[ACE] Blocked: the latest root user message does not explicitly authorize this write '
-                        'to %s. Name the database, objects and keys; use 전체/모두/all for an unbounded UPDATE or DELETE.' % key)
+                question = approval_request(key, writes)
+                if root and len(keys) != 1 and re.search(r'\b(?:운영|live)\b', last, re.I):
+                    return protected_deny(matched, 'Please name the protected database explicitly; more than one is '
+                                          'protected.' + question)
+                return protected_deny(matched, 'The latest root user message does not explicitly authorize this '
+                                      'write.' + question)
             if approvals is not None:
-                from ace_apply_gate import guarded, targets
+                from ace_apply_gate import guarded, protected_message, targets
                 if targets(query) and not guarded(query):
-                    return ('[ACE] Blocked: compare the expected procedure definition hash in the same protected '
-                            'apply batch and return or throw on a mismatch.')
+                    return protected_message()
                 if target.hub and target.alias.casefold() in aliases:
                     approvals.append((actual, statement_hash(target, query), scope))
     return None
@@ -1297,7 +2170,7 @@ def hub_main():
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         reason = BAD_EVENT
     if reason:
-        print(reason)
+        sys.stdout.buffer.write(reason.encode('utf-8') + b'\n')
         return 2
     return 0
 

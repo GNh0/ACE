@@ -12,8 +12,24 @@ DOC_PATH = re.compile(r'[\\/]skills[\\/]+(work|sql|csharp|pb|erp|review|style|co
                       r'|[\\/]ace[\\/]+lessons[\\/]+(work|sql|csharp|pb|erp)\.md', re.I)
 
 
-def docs_in(text):
-    return {(m.group(1) or m.group(2)).lower() for m in DOC_PATH.finditer(text or '')}
+# Inside the ACE plugin folder itself a rule file is often opened by a relative path (`Get-Content
+# skills/work/SKILL.md`); only there does a bare `skills/<name>/` path name an ACE skill.
+REL_SKILL = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp)[\\/]+(?:SKILL\.md|references[\\/])', re.I)
+REL_DOC = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp|review|style|comply|dispatch)[\\/]+'
+                     r'references[\\/]', re.I)
+
+
+def ace_root(cwd):
+    """True when cwd is an ACE plugin folder (relative skill paths resolve to ACE's own rule files)."""
+    return bool(cwd) and os.path.isfile(os.path.join(cwd, 'hooks', 'ace_stop_check.py')) \
+        and os.path.isfile(os.path.join(cwd, 'skills', 'work', 'SKILL.md'))
+
+
+def docs_in(text, cwd=None):
+    found = {(m.group(1) or m.group(2)).lower() for m in DOC_PATH.finditer(text or '')}
+    if ace_root(cwd):
+        found |= {m.group(1).lower() for m in REL_DOC.finditer(text or '')}
+    return found
 
 
 SKILL_PATH = re.compile(r'[\\/]ace[\\/](?:[^\s\'"`<>|]*?[\\/])?skills[\\/](work|sql|csharp|pb|erp)(?=[\\/\'"`\s]|$)', re.I)
@@ -42,12 +58,57 @@ def result_ok(text, is_error=False):
     return not is_error and not RESULT_ERROR.search(text)
 
 
+# A SQL result that shows no rows (an empty row set, a zero row count); None = cannot tell.
+EMPTY_RESULT = re.compile(r'"(?:rows|recordset|recordsets|data|results?)"\s*:\s*\[\s*\]|"(?:rowCount|row_count|rows)"\s*:\s*0\b'
+                          r'|\(\s*0\s+rows?\s+affected\s*\)|\b(?:0|no)\s+rows?\b(?!\s+affected)|\bempty result\b', re.I)
+SOME_ROWS = re.compile(r'"(?:rows|recordset|data|results?)"\s*:\s*\[\s*[\[{"\d-]|"(?:rowCount|row_count)"\s*:\s*[1-9]'
+                       r'|\(\s*[1-9]\d*\s+rows?\s+affected\s*\)|\b[1-9]\d*\s+rows?\b', re.I)
+
+
+def empty_result(text):
+    if not isinstance(text, str):
+        return None
+    if SOME_ROWS.search(text):
+        return False
+    return True if EMPTY_RESULT.search(text) else None
+
+
+def db_key(target):
+    """One string per connection: the hub alias, else server/database ('' when unknown)."""
+    if target is None:
+        return ''
+    alias = (getattr(target, 'alias', '') or '').casefold()
+    if alias:
+        return alias
+    server, database = (getattr(target, 'server', '') or '').casefold(), (getattr(target, 'database', '') or '').casefold()
+    return '%s/%s' % (server, database) if server or database else ''
+
+
+# A file edit or patch that did not apply (Claude Edit errors, Codex apply_patch failures, shell exit codes).
+WRITE_FAILED = re.compile(r'verification failed|failed to apply|^error:|"?(?:exit_code|exitCode)"?\s*[:=]\s*[1-9]'
+                          r'|Process exited with code [1-9]|String to replace not found|has not been read yet'
+                          r'|Failed to find (?:expected lines|context)|Invalid (?:patch|hunk)|apply_patch\W+(?:failed|error)'
+                          r'|"?(?:isError|is_error)"?\s*:\s*true|"success"\s*:\s*false', re.I | re.M)
+
+
+def write_ok(text, is_error=False):
+    """Like result_ok for file edits: None when no result was seen."""
+    if text is None:
+        return None
+    return not is_error and not WRITE_FAILED.search(text)
+
+
+OUTPUT_KEEP = 2000  # characters of a tool input/output kept per call (launch acknowledgements, shell commands)
+
+
 class Turn:
     def __init__(self):
         self.skills, self.writes, self.db, self.finals = set(), [], [], []
         self.db_runs = []  # {'query', 'ok'}: ok True/False/None (no result seen) for each SQL statement of the turn
         self.answers = []  # every assistant text of the turn (the contract can be written before the first edit)
         self.tools = []    # tool names called in the turn
+        # {'name', 'input', 'ok', 'output'} per tool call: ok True/False/None (no result seen); texts are shortened
+        self.tool_runs = []
         self.subagent = False
         self.shell_writes = False
         self.docs = set()  # ACE skills whose references/lessons were opened in the session
@@ -56,17 +117,30 @@ class Turn:
         self.caller_paths = []
         self.notes = []
 
-    def add_db(self, queries, ok=None):
+    def add_db(self, queries, ok=None, db='', empty=None):
+        """db: the connection the call went to ('' = unknown); empty: True when its result showed no rows."""
         for q in queries:
             if isinstance(q, str):
                 self.db.append(q)
-                self.db_runs.append({'query': q, 'ok': ok})
+                self.db_runs.append({'query': q, 'ok': ok, 'db': db, 'empty': empty})
 
-    def add_write(self, path, body='', original=None, added=False, hunks=(), whole=False):
-        """path None = written but the path is not known (a JS template the adapter cannot resolve)."""
+    def add_sql_calls(self, calls, ok=None, output=None):
+        """ace_db_guard.sql_calls tuples of one tool call, with that call's result."""
+        empty = empty_result(output)
+        for call in calls:
+            self.add_db([call[0]], ok, db_key(call[1]), empty)
+
+    def add_write(self, path, body='', original=None, added=False, hunks=(), whole=False, ok=None):
+        """path None = written but the path is not known (a JS template the adapter cannot resolve).
+        ok False = the edit failed (its result said so); True or None = applied or no result seen."""
         if len(self.writes) < MAX_WRITES:
             self.writes.append({'path': path, 'body': body, 'original': original, 'added': added,
-                                'hunks': list(hunks), 'whole': whole})
+                                'hunks': list(hunks), 'whole': whole, 'ok': ok})
+
+    def add_tool(self, name, text='', ok=None, output=None):
+        self.tools.append(name)
+        self.tool_runs.append({'name': name, 'input': (text or '')[:OUTPUT_KEEP], 'ok': ok,
+                               'output': None if output is None else str(output)[:OUTPUT_KEEP]})
 
 
 def strings(obj):
@@ -102,8 +176,11 @@ def user_message(d):
     return ''
 
 
-def skills_in(text):
-    return {m.group(1).lower() for m in SKILL_PATH.finditer(text or '')}
+def skills_in(text, cwd=None):
+    found = {m.group(1).lower() for m in SKILL_PATH.finditer(text or '')}
+    if ace_root(cwd):
+        found |= {m.group(1).lower() for m in REL_SKILL.finditer(text or '')}
+    return found
 
 
 def read_jsonl(path, strict=False):
@@ -242,7 +319,10 @@ def read_file(path):
     try:
         with open(path, 'rb') as f:
             data = f.read()
-        for enc in ('utf-8-sig', 'cp949'):
+        encs = ['utf-8-sig', 'cp949']
+        if data[:2] in (b'\xff\xfe', b'\xfe\xff') or b'\x00' in data[:200]:  # UTF-16 (SSMS "Unicode" saves)
+            encs.insert(0, 'utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-16-le')
+        for enc in encs:
             try:
                 return data.decode(enc).replace('\r\n', '\n')
             except UnicodeError:
@@ -260,7 +340,10 @@ def finish_originals(turn, read=read_file):
             continue
         key = os.path.normcase(os.path.abspath(w['path']))
         m = merged.setdefault(key, {'path': w['path'], 'body': '', 'added': False, 'hunks': [],
-                                    'original': w['original'], 'whole': False})
+                                    'original': w['original'], 'whole': False, 'ok': False})
+        # one applied edit makes the file changed; all edits failed = not changed; otherwise unknown
+        ok = w.get('ok')
+        m['ok'] = True if True in (m['ok'], ok) else (None if None in (m['ok'], ok) else False)
         if m['original'] is None and not m['whole'] and w['original'] is not None:
             m['original'] = reverse_hunks(w['original'], m['hunks'])
         m['body'] += '\n' + w['body']
@@ -369,8 +452,8 @@ def claude_turn(records, event):
         skill = str(inp.get('skill', '')).lower() if name == 'Skill' else ''
         if skill.startswith(('ace:', 'ace/')):
             turn.skills.add(skill[4:])
-        turn.skills |= skills_in(' '.join(strings(inp)))
-        turn.docs |= docs_in(' '.join(strings(inp)))
+        turn.skills |= skills_in(' '.join(strings(inp)), event.get('cwd'))
+        turn.docs |= docs_in(' '.join(strings(inp)), event.get('cwd'))
         path = str(inp.get('file_path') or '')
         if name == 'Read' and path.lower().endswith('.cs'):
             turn.caller_paths.append(source_path(path, event.get('cwd')))
@@ -385,7 +468,7 @@ def claude_turn(records, event):
             if i >= start and name in ('Write', 'Edit', 'MultiEdit') and p.endswith(('.sql', '.cs')):
                 first_write = True
                 break
-            before |= docs_in(' '.join(strings(inp)))
+            before |= docs_in(' '.join(strings(inp)), event.get('cwd'))
         if first_write:
             break
     turn.docs_before_write = before
@@ -407,19 +490,22 @@ def claude_turn(records, event):
                      if isinstance(l, str) and l[:1] in '+-']
             n, acc = patched.get(key, (0, []))
             patched[key] = (n + 1, acc + lines)
-    results = {}
+    results, texts = {}, {}
     for d in window:
         c = d['message'].get('content') if d.get('type') == 'user' else None
         for x in c if isinstance(c, list) else []:
             if isinstance(x, dict) and x.get('type') == 'tool_result' and x.get('tool_use_id'):
-                results[x['tool_use_id']] = result_ok(' '.join(strings(x.get('content'))), bool(x.get('is_error')))
+                text = ' '.join(strings(x.get('content')))
+                results[x['tool_use_id']] = result_ok(text, bool(x.get('is_error')))
+                texts[x['tool_use_id']] = (text, bool(x.get('is_error')))
     ids = [x.get('id') for d in window if d.get('type') == 'assistant' and isinstance(d['message'].get('content'), list)
            for x in d['message']['content'] if isinstance(x, dict) and x.get('type') == 'tool_use'
            and isinstance(x.get('input'), dict)]
     edits = {}
     seen = set()
     for (name, inp), tid in zip(_claude_uses(window), ids):
-        turn.tools.append(name)
+        out, is_error = texts.get(tid, (None, False))
+        turn.add_tool(name, ' '.join(strings(inp)), results.get(tid), out)
         p = str(inp.get('file_path', ''))
         if name in ('Bash', 'PowerShell') and SHELL_WRITE.search(str(inp.get('command', ''))):
             turn.shell_writes = True  # a file may have changed outside Write/Edit
@@ -427,17 +513,19 @@ def claude_turn(records, event):
             key = os.path.normcase(os.path.abspath(p))
             orig = originals.get(key)
             body = ' '.join(strings({k: v for k, v in inp.items() if k != 'file_path'}))
+            ok = write_ok(out, is_error)
             edits[key] = edits.get(key, 0) + 1
             if key in seen:
                 for w in turn.writes:
                     if w['path'] and os.path.normcase(os.path.abspath(w['path'])) == key:
                         w['body'] += '\n' + body
+                        w['ok'] = True if True in (w['ok'], ok) else (None if None in (w['ok'], ok) else False)
                 continue
             seen.add(key)
-            turn.add_write(p, body, orig.replace('\r\n', '\n') if isinstance(orig, str) else None)
+            turn.add_write(p, body, orig.replace('\r\n', '\n') if isinstance(orig, str) else None, ok=ok)
         else:
-            turn.add_db((c[0] for c in sql_calls({'tool_name': name, 'tool_input': inp, 'cwd': event.get('cwd')})),
-                        results.get(tid))
+            turn.add_sql_calls(sql_calls({'tool_name': name, 'tool_input': inp, 'cwd': event.get('cwd')}),
+                               results.get(tid), out)
     for w in turn.writes:  # the changed lines, only when every edit of the file reported its hunks
         key = os.path.normcase(os.path.abspath(w['path'])) if w['path'] else None
         n, lines = patched.get(key, (0, None))
@@ -514,8 +602,8 @@ def codex_turn(records, event):
         elif t == 'response_item':
             call = _codex_call(p)
             if call:
-                turn.skills |= skills_in(call[1])
-                turn.docs |= docs_in(call[1])
+                turn.skills |= skills_in(call[1], cwd)
+                turn.docs |= docs_in(call[1], cwd)
                 if re.search(r'\b(?:Get-Content|cat|ReadAllText|read_file)\b', call[1], re.I):
                     turn.caller_paths.extend(x for x in mentioned_files(call[1], cwd) if x.lower().endswith('.cs'))
     start = by_id if by_id is not None else (start if start is not None else last_user)
@@ -523,7 +611,7 @@ def codex_turn(records, event):
         turn.request = user_message(records[last_user])
     p0 = records[start].get('payload') if start < len(records) and isinstance(records[start].get('payload'), dict) else {}
     since = p0.get('started_at') if isinstance(p0.get('started_at'), (int, float)) else None
-    final, shell, outputs, runs = None, {}, {}, []
+    final, shell, outputs, runs, texts, calls, patch_calls = None, {}, {}, [], {}, [], {}
     for d in records[start:]:
         t, p = d.get('type'), d.get('payload') if isinstance(d.get('payload'), dict) else {}
         if t == 'event_msg' and p.get('type') == 'task_complete' and p.get('last_agent_message'):
@@ -536,30 +624,41 @@ def codex_turn(records, event):
         if t == 'response_item' and p.get('type') in ('function_call_output', 'custom_tool_call_output') \
                 and p.get('call_id'):
             out = p.get('output')
-            outputs[p['call_id']] = result_ok(out if isinstance(out, str) else json.dumps(out, ensure_ascii=False),
-                                              bool(p.get('is_error')))
+            out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+            outputs[p['call_id']] = result_ok(out, bool(p.get('is_error')))
+            texts[p['call_id']] = (out, bool(p.get('is_error')))
         call = _codex_call(p) if t == 'response_item' else None
         if not call:
             continue
         name, text = call
-        turn.tools.append(name)
+        calls.append((name, text, p.get('call_id')))
         for f in patches_in(text):
             path = f['path']
             if path and cwd and not os.path.isabs(path):
                 path = os.path.normpath(os.path.join(cwd, path))
+            before = len(turn.writes)
             turn.add_write(path, f['body'], added=f['added'], hunks=f['hunks'])
+            if len(turn.writes) > before:
+                patch_calls[id(turn.writes[-1])] = p.get('call_id')
         inp = text
         if p.get('type') == 'function_call':
             try:
                 inp = json.loads(p.get('arguments') or '{}')
             except (TypeError, ValueError):
                 pass
-        runs.append(([c[0] for c in sql_calls({'tool_name': name, 'tool_input': inp, 'cwd': cwd})], p.get('call_id')))
+        runs.append((list(sql_calls({'tool_name': name, 'tool_input': inp, 'cwd': cwd})), p.get('call_id')))
         if re.search(r'WriteAllText|Set-Content|Out-File|Add-Content|Copy-Item|Move-Item', text):
             for p in mentioned_files(text, cwd):
                 shell.setdefault(os.path.normcase(p), (p, text))
-    for queries, call_id in runs:
-        turn.add_db(queries, outputs.get(call_id))
+    for found, call_id in runs:
+        turn.add_sql_calls(found, outputs.get(call_id), texts.get(call_id, (None, False))[0])
+    for name, text, call_id in calls:
+        out, is_error = texts.get(call_id, (None, False))
+        turn.add_tool(name, text, outputs.get(call_id), out)
+    for w in turn.writes:
+        if id(w) in patch_calls:
+            out, is_error = texts.get(patch_calls[id(w)], (None, False))
+            w['ok'] = write_ok(out, is_error)
     known = {os.path.normcase(os.path.abspath(w['path'])) for w in turn.writes if w['path']}
     for key, (p, text) in shell.items():
         if key not in known and changed_since(p, since, text):

@@ -104,24 +104,27 @@ class GuardTests(unittest.TestCase):
             "SELECT '-- UPDATE FIXTURE_T', '/* DELETE */', 'quote''--' -- DROP",
             '/* outer /* inner */ UPDATE FIXTURE_T */ SELECT [UPDATE] FROM FIXTURE_T',
             "EXEC sp_helptext 'SP_FIXTURE_SELECT'",
-            "EXEC SYS.SP_EXECUTESQL\n @STMT = N'SELECT @X', \n @PARAMS = N'@X INT', \n @X = 1",
-            "EXEC (N'SELECT ''--''')",
             'DECLARE @X INT; SET @X = 1; SELECT @X;',
         ]:
             with self.subTest(sql=sql):
                 self.assertEqual(guard.sql_effect(sql), 'read')
                 self.assertIsNone(guard.decide(self.event(sql)))
+        for sql in ("EXEC SYS.SP_EXECUTESQL\n @STMT = N'SELECT @X', \n @PARAMS = N'@X INT', \n @X = 1",
+                    "EXEC (N'SELECT ''--''')"):
+            with self.subTest(sql=sql):
+                self.assertEqual(guard.sql_effect(sql), 'read')
+                self.assertIsNotNone(guard.decide(self.event(sql)))
 
     def test_fail_closed_config_parse_and_target(self):
         sql = 'UPDATE FIXTURE_T SET X = 1'
         self.assertIsNone(guard.decide(self.event(sql, name='mcp__mssql_TEST_ERP__mssql_run_sql_query')))
         self.assertEqual(guard.decide(self.event(sql, name='mssql_run_sql_query')), guard.BAD_TARGET)
-        self.assertEqual(guard.decide(self.event("SELECT 'broken")), guard.BAD_SQL)
-        self.assertEqual(guard.decide(self.event('USE OTHER_ERP; ' + sql, '운영 DB에서 실행해')), guard.BAD_TARGET)
+        self.assertIn(guard.BAD_SQL, guard.decide(self.event("SELECT 'broken")))
+        self.assertIn(guard.BAD_TARGET, guard.decide(self.event('USE OTHER_ERP; ' + sql, '운영 DB에서 실행해')))
         explicit = self.event('UPDATE PROD_ERP.DBO.FIXTURE_T SET X = 1', '운영 DB에서 실행해')
         self.assertIn('does not explicitly authorize', guard.decide(explicit))
-        self.assertEqual(guard.decide(self.event("EXEC(@SQL) AT LINKED_DB", '운영 DB에서 실행해')), guard.BAD_TARGET)
-        self.assertIsNone(guard.decide(self.event("EXEC (N'USE OTHER_ERP; SELECT 1')")))
+        self.assertIn(guard.BAD_TARGET, guard.decide(self.event("EXEC(@SQL) AT LINKED_DB", '운영 DB에서 실행해')))
+        self.assertIsNotNone(guard.decide(self.event("EXEC (N'USE OTHER_ERP; SELECT 1')")))
         for config in ('invalid', '{"protected_db": "PROD_ERP"}', '[]', '{"protected_db": [null]}'):
             self.config.write_text(config, encoding='utf-8')
             self.assertEqual(guard.decide(self.event(sql, '운영 DB에서 실행해')), guard.BAD_CONFIG)
@@ -148,14 +151,14 @@ class GuardTests(unittest.TestCase):
                         f'SELECT {q}; UPDATE TOP (2) [PROD_ERP].[DBO].[FIXTURE_T] SET X = 1;',
                         f'DELETE LINKED.PROD_ERP..FIXTURE_T; SELECT {q};'):
                 with self.subTest(sql=sql):
-                    self.assertEqual(guard.decide(self.event(sql, name=name)), guard.BAD_SQL)
+                    self.assertIn(guard.BAD_SQL, guard.decide(self.event(sql, name=name)))
         for sql in ("SELECT 'USE PROD_ERP'; SELECT {fn NOW()};",
                     '/* DELETE PROD_ERP.DBO.FIXTURE_T; */ SELECT {fn NOW()};'):
             self.assertIsNone(guard.decide(self.event(sql, name=name)))
 
     def test_protected_read_if_exists_and_approved_xml_ddl(self):
         read = 'IF EXISTS (SELECT 1 FROM FIXTURE_T) SELECT 1;'
-        self.assertIsNone(guard.decide(self.event(read)))
+        self.assertIsNotNone(guard.decide(self.event(read)))
         xml = 'ALTER VIEW V_FIXTURE AS SELECT R.C.VALUE() FROM @X.NODES() R(C);'
         self.assertIsNone(guard.decide(self.event(xml, '운영 DB에 V_FIXTURE를 반영해')))
         self.assertIn('does not explicitly authorize', guard.decide(self.event(xml)))
@@ -167,7 +170,7 @@ class GuardTests(unittest.TestCase):
         for cross in ('INSERT PROD_ERP.DBO.VALUE (X) SELECT 1;', 'INSERT TOP (2) PROD_ERP.DBO.VALUE (X) SELECT 1;'):
             with self.subTest(sql=cross):
                 self.assertIn('does not explicitly authorize', guard.decide(self.event(cross, name=test_route)))
-        self.assertEqual(guard.decide(self.event('EXEC @R = PROD_ERP.DBO.VALUE;', name=test_route)), guard.BAD_TARGET)
+        self.assertIn(guard.BAD_TARGET, guard.decide(self.event('EXEC @R = PROD_ERP.DBO.VALUE;', name=test_route)))
 
     def test_only_actual_shell_invocations_and_default_server(self):
         proc = 'CREATE PROC SP_FIXTURE_SAVE AS SELECT 1'
@@ -185,7 +188,7 @@ class GuardTests(unittest.TestCase):
         for client in ('sqlcmd', 'osql'):
             with self.subTest(client=client):
                 explicit_db = event(f'{client} -d TEST_ERP -Q "DELETE FIXTURE_T"')
-                self.assertEqual(guard.decide(explicit_db), guard.BAD_TARGET)
+                self.assertIn(guard.BAD_TARGET, guard.decide(explicit_db))
         self.assertIsNone(guard.decide(event('sqlcmd -S TEST_HOST -Q "DELETE FIXTURE_T"')))
         self.assertIsNone(guard.decide(event('sqlcmd -S TEST_HOST -d TEST_ERP -Q "DELETE FIXTURE_T"')))
 
@@ -200,9 +203,8 @@ class GuardTests(unittest.TestCase):
                 self.assertIsNotNone(guard.decide(event))
                 approved = self.root_request(event, 'PROD_ERP에서 FIXTURE_T 전체를 실행해')
                 self.assertIsNone(guard.decide(approved))
-        self.assertEqual(guard.decide({'tool_name': 'Bash',
-                                       'tool_input': {'command': 'sqlcmd -d PROD_ERP -i worksheet.sql'}}),
-                         guard.BAD_SQL)
+        self.assertIn(guard.BAD_SQL, guard.decide({'tool_name': 'Bash',
+                                                  'tool_input': {'command': 'sqlcmd -d PROD_ERP -i worksheet.sql'}}))
 
     def test_shell_flags_wrappers_and_unresolved_targets_reach_both_gates(self):
         proc = 'CREATE PROC SP_FIXTURE_SAVE AS SELECT 1'
@@ -230,8 +232,7 @@ class GuardTests(unittest.TestCase):
         self.assertIsNone(guard.decide({'tool_name': 'PowerShell', 'tool_input': {
             'command': 'Invoke-Sqlcmd -ServerInstance:TEST_HOST -Query:"SELECT 1"'}}))
         interpolated = 'pwsh -Command "sqlcmd -d PROD_ERP -Q \'SELECT 1 $env:PATCH\'"'
-        self.assertEqual(guard.decide({'tool_name': 'PowerShell', 'tool_input': {'command': interpolated}}),
-                         guard.BAD_SQL)
+        self.assertIn(guard.BAD_SQL, guard.decide({'tool_name': 'PowerShell', 'tool_input': {'command': interpolated}}))
 
     def test_shell_input_files_used_by_guard_and_apply_gate(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -247,14 +248,14 @@ class GuardTests(unittest.TestCase):
                     self.assertEqual(apply_gate.pending_targets(event), {'sp_fixture_save'})
                     approved = self.root_request(event, 'PROD_ERP에 SP_FIXTURE_SAVE를 반영해')
                     self.assertIsNone(guard.decide(approved))
-            path.write_text('IF EXISTS (SELECT 1) SELECT 1;', encoding='utf-8')
+            path.write_text('SELECT 1;', encoding='utf-8')
             self.assertIsNone(guard.decide({'tool_name': 'exec_command', 'cwd': folder,
                                            'tool_input': {'command': 'sqlcmd -i "fixture batch.sql"'}}))
-            self.assertEqual(guard.decide({'tool_name': 'PowerShell', 'cwd': folder, 'tool_input': {
-                'command': 'Set-Location elsewhere; sqlcmd -d PROD_ERP -i "fixture batch.sql"'}}), guard.BAD_SQL)
+            self.assertIn(guard.BAD_SQL, guard.decide({'tool_name': 'PowerShell', 'cwd': folder, 'tool_input': {
+                'command': 'Set-Location elsewhere; sqlcmd -d PROD_ERP -i "fixture batch.sql"'}}))
             path.write_text('USE PROD_ERP; DELETE FIXTURE_T; SELECT {fn NOW()};', encoding='utf-8')
-            self.assertEqual(guard.decide({'tool_name': 'Bash', 'cwd': folder, 'tool_input': {
-                'command': 'sqlcmd -d TEST_ERP -i "fixture batch.sql"'}}), guard.BAD_SQL)
+            self.assertIn(guard.BAD_SQL, guard.decide({'tool_name': 'Bash', 'cwd': folder, 'tool_input': {
+                'command': 'sqlcmd -d TEST_ERP -i "fixture batch.sql"'}}))
             path.write_text(':connect PROD_ERP\nSELECT 1;', encoding='utf-8')
             self.assertEqual(guard.decide({'tool_name': 'Bash', 'cwd': folder, 'tool_input': {
                 'command': 'sqlcmd -d TEST_ERP -i "fixture batch.sql"'}}), guard.BAD_TARGET)

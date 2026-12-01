@@ -1,0 +1,7 @@
+결론: 됐다. 비고 입력칸을 grpDetail 오른쪽 pnlTop에 배치했습니다.
+
+| # | 지시(사용자 말) | 상태 | 위치·증거 |
+|---|---|---|---|
+| ① | 비고 입력칸(lblRemark, txtRemark)을 grpDetail 안에 넣지 말고 오른쪽 옆(pnlTop)에 배치 | 완료 | XF530100.Designer.cs pnlTop.Controls.Add(lblRemark, txtRemark), txtRemark.Location X ≥ 330 |
+| ② | 기존 grpDetail 크기와 안의 컨트롤은 그대로 | 완료 | grpDetail Location·Size·Controls.Add 줄 변경 없음 |
+| ③ | 파일만 수정 | 완료 | DB 실행 없음 |

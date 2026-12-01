@@ -7,7 +7,7 @@ metadata:
 
 # C# screens
 
-Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits.
+Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits (SQL exception: user's SQL layout rules win; target sibling wins for structure/approach).
 Follow [work](../work/SKILL.md). Framework projects (`ExampleLib` / `FrmBase` / `PROJECT_*`): also follow [erp](../erp/SKILL.md). Read only the reference row below that matches the task, one file per read.
 
 ## Start
@@ -35,7 +35,7 @@ Follow target siblings for structure and alignment, keep unspecified sizes and p
 - Change only requested members; keep existing properties, events, and user edits (`Width`, order, `Font`, `Visible`). [coding-style](references/coding-style.md#priority-of-requirements)
 - Target `u_…` UserControl first, DevExpress otherwise, never plain WinForms. [designer](references/designer.md#choosing-a-control)
 - (c) Follow target siblings for `GroupControl` containers, `SplitterControl`, and alignment; place beside a group ("옆에 두라"), never inside it; preserve existing control parents, group boundaries, and unspecified sizes. [designer](references/designer.md#structural-review)
-- (c) Verify every property/member exists in the target library (no phantom members absent from original and same-type siblings), and re-check after every Designer regeneration. [designer](references/designer.md#structural-review)
+- (c) Verify every property/member exists in the target library (fails only when absent from target project Designer/control sources and original; sibling-only absence is `[확인]`), and re-check after every Designer regeneration. [designer](references/designer.md#structural-review)
 - (c) No Designer default names (`uxLabel17`, `gridColumn3`); `grdList`/`gvwList`/`colList_…`; HTML defaults; no column `Font`/alignment/formats. [grid](references/grid.md)
 - (c) Numeric columns `rpsSpin…`, code columns `rpscbo…`; add a `…건` Count footer on the first non-editable column only for record grids when the same-role sibling grid has one (leave it out on statistics/aggregate grids or when the sibling has none). [grid](references/grid.md#footer)
 - (c) Layout in Designer; named `+=` handlers in constructor; no `MessageBox`, own DB, `CloseEditor`, `P_*`, `FilterInfo` (braced and brace-less one-statement bodies are both allowed; not checked). [coding-style](references/coding-style.md#not-used)

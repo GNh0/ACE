@@ -12,6 +12,26 @@ Fill it for every changed SELECT/SAVE path. One side matching is not done.
 
 Give the reason for any cell that does not apply. Run only as the [DB mode](../../work/references/db-modes.md) allows; never test on a protected DB. If you could not run, write the line `실행 검증: 하지 않음 - <이유>` in the answer exactly.
 
+## Protected SP apply (raw hash)
+
+Read `HASHBYTES('SHA2_256', OBJECT_DEFINITION(OBJECT_ID(...)))` from the named protected database, compare the
+definition to the source used for the edit, and obtain root user approval for that database and SP. Use the raw
+hash below; the normalized hash in the next section is for the **post-apply** comparison only. The check and the
+single schema-qualified SP definition must be in one batch, with no `GO`. Escape single quotes in the definition
+and use `EXEC (N'…')` so the DDL starts its own batch. Replace the example hash (the second hex literal) with the
+observed 32-byte hash. For a new SP, verify that the object is absent, put 64 zeroes in the second hex literal,
+and use `CREATE PROCEDURE` (not `CREATE OR ALTER`); an existing object must not be overwritten.
+
+<!-- protected-sp-apply -->
+```sql
+IF ISNULL(HASHBYTES('SHA2_256', OBJECT_DEFINITION(OBJECT_ID('dbo.sp_XX000100_SAVE'))),
+          0x0000000000000000000000000000000000000000000000000000000000000000)
+   <> 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    THROW 50000, 'The procedure definition changed; reload it before applying.', 1;
+EXEC (N'ALTER PROCEDURE dbo.sp_XX000100_SAVE AS
+SELECT 1');
+```
+
 ## Applied check (hash)
 
 If you applied the SP, confirm the DB definition equals the `.sql` file by hash, not by eye.

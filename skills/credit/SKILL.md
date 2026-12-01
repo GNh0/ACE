@@ -7,7 +7,7 @@ metadata:
 
 # ACE credit
 
-Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits.
+Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits (SQL exception: user's SQL layout rules win; target sibling wins for structure/approach).
 Keep orchestration on the subscription and send real work through `credit_run.py run`. `ACE_CREDIT=off` disables credit routing.
 
 Script: `python -B <ACE>/skills/credit/scripts/credit_run.py <status|setup|run|ledger>`.
@@ -21,7 +21,7 @@ Run `status` first and branch on `route`:
 | --- | --- |
 | `here (this is a credit-first child run …)` | Do the work directly; never call `run`. |
 | `credit` | Run Steps 1–4 below. |
-| `subscription (no usable key: run setup)` | If the user asked for credit, read [setup](references/setup.md) and offer key setup once per session; otherwise do the work here silently. |
+| `subscription (no usable key: run setup)` | If the user asked for credit or key setup, read [setup](references/setup.md) (open the key page directly if they already asked for setup, else offer once per session); otherwise do the work here silently. |
 | `subscription (credit exhausted)` | Do the work here; state `"크레딧 소진(재시도: <retry_credit_after>)"` once. |
 
 ## Steps

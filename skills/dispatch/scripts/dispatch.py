@@ -108,7 +108,7 @@ DEFAULT_TIER_MODELS = {
         '4': 'gemini-4-hydrogen-low',
     },
     'claude': {
-        '1': 'claude-opus-5-5:high',
+        '1': 'claude-fable-5-2:high',
         '2': 'claude-opus-5-5',
         '3': 'claude-sonnet-5-5',
         '4': 'claude-haiku-5-5',
@@ -117,7 +117,7 @@ DEFAULT_TIER_MODELS = {
         '1': 'gpt-6.2-astra:high',  # Codex marks it "most capable"
         '2': 'gpt-6.2-sol:high',
         '3': 'gpt-6.2-sol:medium',
-        '4': 'gpt-6.2-sol:low',
+        '4': 'gpt-6-luna:low',
     },
 }
 CLAUDE_ALIASES = {'fable', 'opus', 'sonnet', 'haiku'}
