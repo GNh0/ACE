@@ -137,7 +137,9 @@ def codex(home):
     v = installed[folder]
     metadata = read(folder / HOST_MANIFESTS['codex']) or {}
     enabled = (config or {}).get('plugins', {}).get(ID, {}).get('enabled') is True
-    features_on = (config or {}).get('features', {}).get('codex_hooks') is True
+    # Codex 0.17x: hooks are a stable feature on by default (`features.hooks`); older builds needed `codex_hooks`.
+    features = (config or {}).get('features', {})
+    features_on = features.get('hooks', True) is not False and features.get('codex_hooks') is not False
     filename = (metadata.get('hooks') or '').removeprefix('./')
     registered, events = hook_status(folder, filename, enabled)
     trusted = (config or {}).get('hooks', {}).get('state', {})
@@ -147,7 +149,7 @@ def codex(home):
     detail = 'Matches the static declarations and recorded trust; host activation was not observed.'
     if not features_on:
         registered = False
-        detail = 'Not active: features.codex_hooks is unset or disabled.'
+        detail = 'Not active: features.hooks (or codex_hooks) is disabled.'
     elif not registered:
         detail = 'Not active: the plugin is disabled or hook declarations are incomplete.'
     else:
