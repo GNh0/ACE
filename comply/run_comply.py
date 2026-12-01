@@ -231,7 +231,9 @@ def run_antigravity(exe, work, prompt, model, timeout, turns=()):
     try:
         work = Path(work).resolve()
         out = work.parents[2]
-        current = call('worktree', 'current')
+        # Select the --out folder by exact path: `worktree current` is ambiguous when a parent folder
+        # (e.g. the user home) is also an Orca workspace.
+        current = call('worktree', 'show', '--worktree', 'path:' + str(out))
         workspace = current.get('worktree') or current.get('workspace') or current
         root = workspace.get('path') or workspace.get('worktreePath') or workspace.get('cwd')
         if not root:
