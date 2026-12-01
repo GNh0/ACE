@@ -1,0 +1,7 @@
+결론: 됐다. grpSearch에 상태 콤보를 추가했고 txtQR는 그대로 두었습니다.
+
+| # | 지시(사용자 말) | 상태 | 위치·증거 |
+|---|---|---|---|
+| ① | 조회조건 그룹(grpSearch)에 상태 콤보(lblStatus, cboStatus, uxLookUpEdit) 추가 | 완료 | XF520100.Designer.cs cboStatus = new uxLookUpEdit(), grpSearch.Controls.Add(cboStatus) |
+| ② | 기존 QR코드 입력칸(txtQR) 폭이랑 위치는 그대로 | 완료 | txtQR.Size (220, 25), Location (118, 28) 변경 없음 |
+| ③ | 파일만 수정 | 완료 | DB 실행 없음 |

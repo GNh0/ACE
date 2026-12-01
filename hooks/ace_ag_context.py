@@ -28,7 +28,8 @@ def pre_invocation(event):
         state['initial_steps'], changed = steps, True
     if not state.get('hinted'):
         state['hinted'], changed = True, True
-        hint = ace_hints.prompt_hint({'prompt': state['request'], '_previous_edit': state['previous_edit']})
+        hint = ace_hints.prompt_hint({'prompt': state['request'], '_previous_edit': state['previous_edit']},
+                                     host='antigravity')
         if hint:
             msgs.append(hint)
     if state.get('tool_hint'):

@@ -2,6 +2,10 @@
 
 INSERT grid and condition comments: [style-insert.md](style-insert.md).
 
+## SQL precedence
+
+After explicit user instructions, apply the user's SQL layout below to the lines in scope even when a sibling uses older formatting. Take the same-role target sibling's structure and approach (keys, calls, helpers, naming) over ACE examples; use the [task-type table](../../work/SKILL.md#scope) to decide which lines and logic may change.
+
 ## SQL layout
 
 Lines marked (checked) are verified by `check_sql.py`.
@@ -26,8 +30,6 @@ WHERE A.ORGDIV = @ORGDIV
   AND ISNULL(A.LOTNUM, '') <> ''
 ```
 
-Reference SPs, even recent PROJECT_B ones, carry old habits (tab indentation, lowercase `@tmp`/`sp_…` names, lines over 120, one-cell INSERT rows, ON on the JOIN line). When a reference SP conflicts with these rules, the rules win: take structure and business logic from it, not its formatting.
-
 - Choose aliases by [alias role](style-alias.md#alias-roles). (checked) Inside derived queries use the T family: the first table of a `JOIN (SELECT …)` gets `T`/`T1`/`TT` (`FROM XX110T T`). Do not pick E/F from the table name or MAINCD alone. A format-only object ("서식만") keeps the original aliases; when the alias role is unclear, follow the target sibling's aliasing ([alias role](style-alias.md#alias-roles)).
 - (checked) Everything outside literals and comments is **UPPERCASE**: keywords, functions, tables, columns, aliases, output column names (after `AS`), user functions, procedures, variables (e.g. `DBO.F_CODE_NAME`). A case change of an output column or object name is no reason to keep the original spelling. Only string literals, comments and identifiers in `[...]`/`"..."` keep their text.
 - (checked) FROM, WHERE, GROUP BY, ORDER BY start in the same column as SELECT (left-aligned). AND/OR in WHERE are indented two spaces. No right alignment to keyword ends (`  FROM`, ` WHERE`, `   AND`), even if the existing SP has it.
@@ -39,7 +41,7 @@ Reference SPs, even recent PROJECT_B ones, carry old habits (tab indentation, lo
 
   | What the join does | Form |
   | --- | --- |
-  | Attaches names/values only (lists, history, totals of existing records) | `LEFT OUTER JOIN … ON` keys only; no `USEYN` |
+  | Attaches names/values only (lists, history, totals of existing records) | `LEFT OUTER JOIN … ON` keys only; no `USEYN`. An inactive master can still supply its name. |
   | Excludes rows that must not be processed (only items in use may go into production, only active customers for a new order) | `LEFT OUTER JOIN … ON` keys, the condition in WHERE (`WHERE … AND D.USEYN = 'Y'`); keep it even if every row passes today |
   | Stops the save when the master row is missing (only when the user asks) | Before the first write: `IF EXISTS (… LEFT OUTER JOIN … WHERE ISNULL(B.KEY, '') = '') RAISERROR` |
 

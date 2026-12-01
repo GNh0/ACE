@@ -1,0 +1,43 @@
+{
+  "id": "cs-qr-width-kept",
+  "lesson": "csharp layout preservation: never shrink an unspecified existing control's width (such as a wide QR input) when adding a new control",
+  "skills": [
+    "work",
+    "csharp"
+  ],
+  "task": "XF520100.Designer.cs 조회조건 그룹(grpSearch)에 상태 콤보(lblStatus, cboStatus, uxLookUpEdit) 추가해줘. 기존 QR코드 입력칸(txtQR) 폭이랑 위치는 그대로 두고 파일만 수정해.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "status-added"
+  ],
+  "checks": [
+    {
+      "id": "status-added",
+      "rule": "add cboStatus as uxLookUpEdit inside grpSearch",
+      "type": "regex_present",
+      "file": "XF520100.Designer.cs",
+      "pattern": "THIS\\.CBOSTATUS\\s*=\\s*NEW\\s+[\\w.]*UXLOOKUPEDIT\\s*\\([\\s\\S]*THIS\\.GRPSEARCH\\.CONTROLS\\.ADD\\s*\\(\\s*THIS\\.CBOSTATUS\\s*\\)"
+    },
+    {
+      "id": "qr-size-kept",
+      "rule": "preserve txtQR exact width and height (220, 25)",
+      "type": "same_as_original",
+      "file": "XF520100.Designer.cs",
+      "pattern": "^[ \\t]*this\\.txtQR\\.Size\\s*=\\s*new\\s+System\\.Drawing\\.Size\\(\\s*220\\s*,\\s*25\\s*\\);"
+    },
+    {
+      "id": "qr-location-kept",
+      "rule": "preserve txtQR exact location (118, 28)",
+      "type": "same_as_original",
+      "file": "XF520100.Designer.cs",
+      "pattern": "^[ \\t]*this\\.txtQR\\.Location\\s*=\\s*new\\s+System\\.Drawing\\.Point\\(\\s*118\\s*,\\s*28\\s*\\);"
+    },
+    {
+      "id": "no-default-names",
+      "rule": "no Designer default numbered control names",
+      "type": "regex_absent",
+      "file": "XF520100.Designer.cs",
+      "pattern": "\\b(?:UXLABEL|UXLOOKUPEDIT|UXTEXTEDIT|LABELCONTROL|LOOKUPEDIT|TEXTEDIT)\\d+\\b"
+    }
+  ]
+}

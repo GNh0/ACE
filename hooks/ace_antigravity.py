@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 
+import ace_hosts
 from ace_hosts import MAX_WRITES, Turn, docs_in, finish_originals, read_file, skills_in, source_path, strings
 
 AG_WRITES = {'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'write_file', 'edit_file'}
@@ -26,8 +27,26 @@ def ag_guard_event(event):
     if not isinstance(event.get('toolCall'), dict) or not event['toolCall'].get('name'):
         raise ValueError('missing toolCall')
     tool, args = tool_call(event)
+    # a child conversation's "user input" was written by an agent: never an approval
     return {'tool_name': tool, 'tool_input': args, 'cwd': work_folder(event),
-            '_last_user': event.get('lastUserInput') or ''}
+            '_last_user': '' if is_subagent(event) else event.get('lastUserInput') or ''}
+
+
+def tool_result(event):
+    """The tool's output text from a PostToolUse event, or None when the event carries none."""
+    call = event.get('toolCall') if isinstance(event.get('toolCall'), dict) else {}
+    for src, key in ((event, 'result'), (event, 'toolResult'), (event, 'toolOutput'), (event, 'output'),
+                     (event, 'response'), (call, 'result'), (call, 'output')):
+        value = src.get(key)
+        if value is not None and value != '':
+            return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return None
+
+
+def is_subagent(event):
+    """A child conversation (subagent / workflow worker): approvals and the root-only report checks skip it."""
+    from ace_db_guard import child_context
+    return bool(child_context(event) or event.get('isSubagent') is True)
 
 
 def tool_call(event):
@@ -73,7 +92,9 @@ def current_request(event, state, start=False):
                 'docs': state.get('docs', []), 'caller_paths': state.get('caller_paths', []),
                 'initial_steps': state.get('initial_steps'),
                 'stop_notes': state.get('stop_notes', []),
-                'previous_edit': bool(state.get('writes') or state.get('shell_edit'))}
+                'subagent': bool(state.get('subagent')),  # an earlier event may carry the marker Stop lacks
+                # a weak correction needs the previous request to have edited a file or run SQL
+                'previous_edit': bool(state.get('writes') or state.get('shell_edit') or state.get('db'))}
     return state
 
 
@@ -130,6 +151,26 @@ def final_text(event):
             if content.strip():
                 return content
     return ''
+
+
+def answer_texts(event):
+    """Every completed model text of the current request (the work contract may precede the first edit)."""
+    from ace_hints import tail_records
+    path = event.get('transcriptPath')
+    if not isinstance(path, str) or not path:
+        return []
+    try:
+        records = tail_records(path)
+    except OSError:
+        return []
+    out = []
+    for row in reversed(records):
+        if row.get('type') == 'USER_INPUT':
+            break
+        if row.get('type') == 'PLANNER_RESPONSE' and row.get('source') == 'MODEL' \
+                and isinstance(row.get('content'), str) and row['content'].strip():
+            out.append(row['content'])
+    return out[::-1]
 
 
 def full_content(path, row, abbreviated):
@@ -197,8 +238,16 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
         if event.get('error'):
             save(event, state)
             return {}
-        skills |= skills_in(text)
-        docs |= docs_in(text)
+        if is_subagent(event):
+            state['subagent'] = True
+        result = tool_result(event)
+        ok = ace_hosts.result_ok(result)  # no result field = nothing seen: never evidence
+        if ok is True and tool in ace_hosts.SHELL_TOOLS and ace_hosts.SHELL_CHANGE.search(text):
+            state['shell_acted'] = True
+        if ok is True and ace_hosts.DELEGATE_TOOL.search(tool):
+            state['delegated'] = True
+        skills |= skills_in(text, work_folder(event))
+        docs |= docs_in(text, work_folder(event))
         target = write_path(event, args) if tool in AG_WRITES | {'read_file', 'view_file'} else None
         if tool in ('read_file', 'view_file') and isinstance(target, str) and target.lower().endswith('.cs'):
             state['caller_paths'] = list(dict.fromkeys(state.get('caller_paths', []) + [target]))[-32:]
@@ -219,7 +268,7 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
                 before = {}
             state['writes'].append({'path': target, 'body': str(body or ''), 'hunks': hunks,
                                     'original': before.get('original'), 'added': before.get('added', False),
-                                    'whole': whole})
+                                    'whole': whole, 'ok': ace_hosts.write_ok(result)})
             hist['files'] = [f for f in hist.get('files') or [] if f != target][-40:] + [target]
         elif tool == 'run_command' and not args.get('IsDaemon') and ace_hints.SHELL_EDIT.search(
                 args.get('CommandLine') or ''):
@@ -228,6 +277,7 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
             if not isinstance(query, str):
                 continue
             state['db'].append(query[:20000])
+            state.setdefault('db_runs', []).append({'query': query[:20000], 'ok': ok})
             import ace_apply_gate
             for p in sorted(ace_apply_gate.targets(query)):
                 hist['procs'] = [x for x in hist.get('procs') or [] if x != p][-20:] + [p]
@@ -243,9 +293,15 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
             turn.caller_paths = state.get('caller_paths', [])
             for w in state['writes']:
                 turn.add_write(w['path'], w['body'], original=w.get('original'), added=w['added'],
-                               hunks=[tuple(h) for h in w['hunks']], whole=w.get('whole', not w['hunks']))
+                               hunks=[tuple(h) for h in w['hunks']], whole=w.get('whole', not w['hunks']),
+                               ok=w.get('ok'))
             turn.db = list(state['db'])
+            # an older state without results saw no output: not evidence
+            turn.db_runs = list(state.get('db_runs') or [{'query': q, 'ok': None} for q in turn.db])
             turn.finals = [final_text(event)]
+            turn.answers = answer_texts(event)
+            turn.subagent = is_subagent(event) or bool(state.get('subagent'))
+            turn.shell_acted, turn.delegated = bool(state.get('shell_acted')), bool(state.get('delegated'))
             finish_originals(turn)
             reasons = analyze(turn)
             notes = report_notes(turn)

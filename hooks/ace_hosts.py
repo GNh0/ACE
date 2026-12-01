@@ -12,8 +12,24 @@ DOC_PATH = re.compile(r'[\\/]skills[\\/]+(work|sql|csharp|pb|erp|review|style|co
                       r'|[\\/]ace[\\/]+lessons[\\/]+(work|sql|csharp|pb|erp)\.md', re.I)
 
 
-def docs_in(text):
-    return {(m.group(1) or m.group(2)).lower() for m in DOC_PATH.finditer(text or '')}
+# Inside the ACE plugin folder itself a rule file is often opened by a relative path (`Get-Content
+# skills/work/SKILL.md`); only there does a bare `skills/<name>/` path name an ACE skill.
+REL_SKILL = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp)[\\/]+(?:SKILL\.md|references[\\/])', re.I)
+REL_DOC = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp|review|style|comply|dispatch)[\\/]+'
+                     r'references[\\/]', re.I)
+
+
+def ace_root(cwd):
+    """True when cwd is an ACE plugin folder (relative skill paths resolve to ACE's own rule files)."""
+    return bool(cwd) and os.path.isfile(os.path.join(cwd, 'hooks', 'ace_stop_check.py')) \
+        and os.path.isfile(os.path.join(cwd, 'skills', 'work', 'SKILL.md'))
+
+
+def docs_in(text, cwd=None):
+    found = {(m.group(1) or m.group(2)).lower() for m in DOC_PATH.finditer(text or '')}
+    if ace_root(cwd):
+        found |= {m.group(1).lower() for m in REL_DOC.finditer(text or '')}
+    return found
 
 
 SKILL_PATH = re.compile(r'[\\/]ace[\\/](?:[^\s\'"`<>|]*?[\\/])?skills[\\/](work|sql|csharp|pb|erp)(?=[\\/\'"`\s]|$)', re.I)
@@ -26,11 +42,54 @@ MAX_WRITES = 64
 SHELL_WRITE = re.compile(r'(?:Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|New-Item|\bsed\s+-i|\btee\b|'
                          r'WriteAll(?:Text|Lines|Bytes))[^\n;|]*\.(?:cs|sql)\b'
                          r'|(?<![0-9])>>?\s*["\']?[^\s&|"\'>]*\.(?:cs|sql)\b', re.I)
+# A shell command that may change any file (write verbs, a redirect into a file, deletes, patches). Over-matching only
+# lets a "changed it" report through; it never blocks.
+SHELL_CHANGE = re.compile(r'Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|New-Item|Remove-Item|\bsed\s+-i|\btee\b'
+                          r'|WriteAll(?:Text|Lines|Bytes)|\bapply_patch\b|\bgit\s+(?:apply|checkout\s+--|restore)\b'
+                          r'|\b(?:rm|del|mv|cp)\s|(?<![0-9&=>-])>>?\s*(?!&|\$null\b|/dev/null\b|nul\b)["\']?[\w.~/\\-]',
+                          re.I)
+SHELL_TOOLS = {'bash', 'powershell', 'shell', 'exec', 'exec_command', 'run_command', 'terminal', 'shell_command',
+               'local_shell'}
+DELEGATE_TOOL = re.compile(r'^(?:Agent|Task|invoke_subagent|run_workflow)$|subagent', re.I)
+# A tool result that reports a failure (MCP error object, SQL Server error message, non-zero shell exit).
+RESULT_ERROR = re.compile(r'"?(?:isError|is_error)"?\s*:\s*true|"error"\s*:\s*(?!null)["{\[]|\bMsg\s+\d+,\s*Level\s+(?:1[1-9]|2\d)'
+                          r'|\bSqlException\b|Invalid object name|Could not find stored procedure|"success"\s*:\s*false'
+                          r'|Sqlcmd:\s*Error|"?(?:exit_code|exitCode)"?\s*[:=]\s*[1-9]|Process exited with code [1-9]'
+                          r'|No active database connection', re.I)
+# A file edit or patch that did not apply (Claude Edit errors, Codex apply_patch failures, shell exit codes).
+WRITE_FAILED = re.compile(r'verification failed|failed to apply|^error:|"?(?:exit_code|exitCode)"?\s*[:=]\s*[1-9]'
+                          r'|Process exited with code [1-9]|String to replace not found|has not been read yet'
+                          r'|Failed to find (?:expected lines|context)|Invalid (?:patch|hunk)|apply_patch\W+(?:failed|error)'
+                          r'|"?(?:isError|is_error)"?\s*:\s*true|"success"\s*:\s*false', re.I | re.M)
+
+
+def result_ok(text, is_error=False):
+    """True: the tool answered without an error; False: it failed; None: no result was seen."""
+    if text is None:
+        return None
+    return not is_error and not RESULT_ERROR.search(text)
+
+
+def write_ok(text, is_error=False):
+    """Like result_ok for file edits: None when no result was seen."""
+    if text is None:
+        return None
+    return not is_error and not WRITE_FAILED.search(text)
+
+
+def merge_ok(a, b):
+    """One applied edit makes the file changed; all edits failed = not changed; otherwise unknown."""
+    return True if True in (a, b) else (None if None in (a, b) else False)
 
 
 class Turn:
     def __init__(self):
         self.skills, self.writes, self.db, self.finals = set(), [], [], []
+        self.db_runs = []   # {'query', 'ok'}: ok True/False/None (no result seen) per SQL statement of the turn
+        self.answers = []   # every assistant text of the turn (the contract can be written before the first edit)
+        self.subagent = False
+        self.shell_acted = False  # a shell command that may change a file came back without an error
+        self.delegated = False    # a delegation (subagent, workflow) came back without an error
         self.shell_writes = False
         self.docs = set()  # ACE skills whose references/lessons were opened in the session
         self.request = ''
@@ -38,11 +97,28 @@ class Turn:
         self.caller_paths = []
         self.notes = []
 
-    def add_write(self, path, body='', original=None, added=False, hunks=(), whole=False):
-        """path None = written but the path is not known (a JS template the adapter cannot resolve)."""
+    def add_write(self, path, body='', original=None, added=False, hunks=(), whole=False, ok=None):
+        """path None = written but the path is not known (a JS template the adapter cannot resolve).
+        ok False = the edit failed (its result said so); True or None = applied or no result seen."""
         if len(self.writes) < MAX_WRITES:
             self.writes.append({'path': path, 'body': body, 'original': original, 'added': added,
-                                'hunks': list(hunks), 'whole': whole})
+                                'hunks': list(hunks), 'whole': whole, 'ok': ok})
+
+    def add_db(self, queries, ok=None):
+        for q in queries:
+            if isinstance(q, str):
+                self.db.append(q)
+                self.db_runs.append({'query': q, 'ok': ok})
+
+    def add_tool(self, name, text, ok):
+        """Only what the report check needs: did a shell write or a delegation come back without an error."""
+        if ok is not True:
+            return
+        short = (name or '').lower().rsplit('.', 1)[-1]
+        if short in SHELL_TOOLS and SHELL_CHANGE.search(text or ''):
+            self.shell_acted = True
+        if DELEGATE_TOOL.search(name or ''):
+            self.delegated = True
 
 
 def strings(obj):
@@ -78,8 +154,11 @@ def user_message(d):
     return ''
 
 
-def skills_in(text):
-    return {m.group(1).lower() for m in SKILL_PATH.finditer(text or '')}
+def skills_in(text, cwd=None):
+    found = {m.group(1).lower() for m in SKILL_PATH.finditer(text or '')}
+    if ace_root(cwd):
+        found |= {m.group(1).lower() for m in REL_SKILL.finditer(text or '')}
+    return found
 
 
 def read_jsonl(path, strict=False):
@@ -218,7 +297,10 @@ def read_file(path):
     try:
         with open(path, 'rb') as f:
             data = f.read()
-        for enc in ('utf-8-sig', 'cp949'):
+        encs = ['utf-8-sig', 'cp949']
+        if data[:2] in (b'\xff\xfe', b'\xfe\xff') or b'\x00' in data[:200]:  # UTF-16 (SSMS "Unicode" saves)
+            encs.insert(0, 'utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-16-le')
+        for enc in encs:
             try:
                 return data.decode(enc).replace('\r\n', '\n')
             except UnicodeError:
@@ -236,7 +318,8 @@ def finish_originals(turn, read=read_file):
             continue
         key = os.path.normcase(os.path.abspath(w['path']))
         m = merged.setdefault(key, {'path': w['path'], 'body': '', 'added': False, 'hunks': [],
-                                    'original': w['original'], 'whole': False})
+                                    'original': w['original'], 'whole': False, 'ok': False})
+        m['ok'] = merge_ok(m['ok'], w.get('ok'))
         if m['original'] is None and not m['whole'] and w['original'] is not None:
             m['original'] = reverse_hunks(w['original'], m['hunks'])
         m['body'] += '\n' + w['body']
@@ -345,8 +428,8 @@ def claude_turn(records, event):
         skill = str(inp.get('skill', '')).lower() if name == 'Skill' else ''
         if skill.startswith(('ace:', 'ace/')):
             turn.skills.add(skill[4:])
-        turn.skills |= skills_in(' '.join(strings(inp)))
-        turn.docs |= docs_in(' '.join(strings(inp)))
+        turn.skills |= skills_in(' '.join(strings(inp)), event.get('cwd'))
+        turn.docs |= docs_in(' '.join(strings(inp)), event.get('cwd'))
         path = str(inp.get('file_path') or '')
         if name == 'Read' and path.lower().endswith('.cs'):
             turn.caller_paths.append(source_path(path, event.get('cwd')))
@@ -361,7 +444,7 @@ def claude_turn(records, event):
             if i >= start and name in ('Write', 'Edit', 'MultiEdit') and p.endswith(('.sql', '.cs')):
                 first_write = True
                 break
-            before |= docs_in(' '.join(strings(inp)))
+            before |= docs_in(' '.join(strings(inp)), event.get('cwd'))
         if first_write:
             break
     turn.docs_before_write = before
@@ -383,9 +466,20 @@ def claude_turn(records, event):
                      if isinstance(l, str) and l[:1] in '+-']
             n, acc = patched.get(key, (0, []))
             patched[key] = (n + 1, acc + lines)
+    texts = {}  # tool_use_id -> (result text, is_error)
+    for d in window:
+        c = d['message'].get('content') if d.get('type') == 'user' else None
+        for x in c if isinstance(c, list) else []:
+            if isinstance(x, dict) and x.get('type') == 'tool_result' and x.get('tool_use_id'):
+                texts[x['tool_use_id']] = (' '.join(strings(x.get('content'))), bool(x.get('is_error')))
+    ids = [x.get('id') for d in window if d.get('type') == 'assistant' and isinstance(d['message'].get('content'), list)
+           for x in d['message']['content'] if isinstance(x, dict) and x.get('type') == 'tool_use'
+           and isinstance(x.get('input'), dict)]
     edits = {}
     seen = set()
-    for name, inp in _claude_uses(window):
+    for (name, inp), tid in zip(_claude_uses(window), ids):
+        out, is_error = texts.get(tid, (None, False))
+        turn.add_tool(name, ' '.join(strings(inp)), result_ok(out, is_error))
         p = str(inp.get('file_path', ''))
         if name in ('Bash', 'PowerShell') and SHELL_WRITE.search(str(inp.get('command', ''))):
             turn.shell_writes = True  # a file may have changed outside Write/Edit
@@ -393,17 +487,19 @@ def claude_turn(records, event):
             key = os.path.normcase(os.path.abspath(p))
             orig = originals.get(key)
             body = ' '.join(strings({k: v for k, v in inp.items() if k != 'file_path'}))
+            ok = write_ok(out, is_error)
             edits[key] = edits.get(key, 0) + 1
             if key in seen:
                 for w in turn.writes:
                     if w['path'] and os.path.normcase(os.path.abspath(w['path'])) == key:
                         w['body'] += '\n' + body
+                        w['ok'] = merge_ok(w['ok'], ok)
                 continue
             seen.add(key)
-            turn.add_write(p, body, orig.replace('\r\n', '\n') if isinstance(orig, str) else None)
+            turn.add_write(p, body, orig.replace('\r\n', '\n') if isinstance(orig, str) else None, ok=ok)
         else:
-            turn.db.extend(q for q, _, _ in sql_calls({'tool_name': name, 'tool_input': inp, 'cwd': event.get('cwd')})
-                           if isinstance(q, str))
+            turn.add_db([q for q, _, _ in sql_calls({'tool_name': name, 'tool_input': inp, 'cwd': event.get('cwd')})],
+                        result_ok(out, is_error))
     for w in turn.writes:  # the changed lines, only when every edit of the file reported its hunks
         key = os.path.normcase(os.path.abspath(w['path'])) if w['path'] else None
         n, lines = patched.get(key, (0, None))
@@ -414,6 +510,14 @@ def claude_turn(records, event):
             if w['original'] is None:
                 w['numbered_hunks'] = patch_groups[key]
                 w['original'] = undo_structured_patch(read_file(w['path']), w['numbered_hunks'])
+    turn.subagent = bool(event.get('agent_transcript_path') or event.get('agent_id'))
+    for d in window:
+        if d.get('type') == 'assistant':
+            c = d['message'].get('content')
+            t = ' '.join(x.get('text', '') for x in c if isinstance(x, dict) and x.get('type') == 'text') \
+                if isinstance(c, list) else str(c or '')
+            if t.strip():
+                turn.answers.append(t)
     turn.finals.append(str(event.get('last_assistant_message') or ''))
     for d in reversed(window):
         if d.get('type') == 'assistant':
@@ -472,8 +576,8 @@ def codex_turn(records, event):
         elif t == 'response_item':
             call = _codex_call(p)
             if call:
-                turn.skills |= skills_in(call[1])
-                turn.docs |= docs_in(call[1])
+                turn.skills |= skills_in(call[1], cwd)
+                turn.docs |= docs_in(call[1], cwd)
                 if re.search(r'\b(?:Get-Content|cat|ReadAllText|read_file)\b', call[1], re.I):
                     turn.caller_paths.extend(x for x in mentioned_files(call[1], cwd) if x.lower().endswith('.cs'))
     start = by_id if by_id is not None else (start if start is not None else last_user)
@@ -481,7 +585,7 @@ def codex_turn(records, event):
         turn.request = user_message(records[last_user])
     p0 = records[start].get('payload') if start < len(records) and isinstance(records[start].get('payload'), dict) else {}
     since = p0.get('started_at') if isinstance(p0.get('started_at'), (int, float)) else None
-    final, shell = None, {}
+    final, shell, texts, runs, patch_calls = None, {}, {}, [], {}
     for d in records[start:]:
         t, p = d.get('type'), d.get('payload') if isinstance(d.get('payload'), dict) else {}
         if t == 'event_msg' and p.get('type') == 'task_complete' and p.get('last_agent_message'):
@@ -489,6 +593,13 @@ def codex_turn(records, event):
         if t == 'response_item' and p.get('type') == 'message' and p.get('role') == 'assistant':
             text = ' '.join(x.get('text', '') for x in p.get('content') or [] if isinstance(x, dict))
             final = text if text.strip() else final
+            if text.strip():
+                turn.answers.append(text)
+        if t == 'response_item' and p.get('type') in ('function_call_output', 'custom_tool_call_output') \
+                and p.get('call_id'):
+            out = p.get('output')
+            texts[p['call_id']] = (out if isinstance(out, str) else json.dumps(out, ensure_ascii=False),
+                                   bool(p.get('is_error')))
         call = _codex_call(p) if t == 'response_item' else None
         if not call:
             continue
@@ -497,18 +608,28 @@ def codex_turn(records, event):
             path = f['path']
             if path and cwd and not os.path.isabs(path):
                 path = os.path.normpath(os.path.join(cwd, path))
+            before = len(turn.writes)
             turn.add_write(path, f['body'], added=f['added'], hunks=f['hunks'])
+            if len(turn.writes) > before:
+                patch_calls[id(turn.writes[-1])] = p.get('call_id')
         inp = text
         if p.get('type') == 'function_call':
             try:
                 inp = json.loads(p.get('arguments') or '{}')
             except (TypeError, ValueError):
                 pass
-        turn.db.extend(q for q, _, _ in sql_calls({'tool_name': name, 'tool_input': inp, 'cwd': cwd})
-                       if isinstance(q, str))
+        runs.append((name, text, [q for q, _, _ in sql_calls({'tool_name': name, 'tool_input': inp, 'cwd': cwd})],
+                     p.get('call_id')))
         if re.search(r'WriteAllText|Set-Content|Out-File|Add-Content|Copy-Item|Move-Item', text):
             for p in mentioned_files(text, cwd):
                 shell.setdefault(os.path.normcase(p), (p, text))
+    for name, text, queries, call_id in runs:  # outputs come after their calls: judge once all are read
+        ok = result_ok(*texts[call_id]) if call_id in texts else None
+        turn.add_tool(name, text, ok)
+        turn.add_db(queries, ok)
+    for w in turn.writes:
+        if id(w) in patch_calls and patch_calls[id(w)] in texts:
+            w['ok'] = write_ok(*texts[patch_calls[id(w)]])
     known = {os.path.normcase(os.path.abspath(w['path'])) for w in turn.writes if w['path']}
     for key, (p, text) in shell.items():
         if key not in known and changed_since(p, since, text):

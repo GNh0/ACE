@@ -1,18 +1,29 @@
-"""Guard SQL batches on Claude Code, Codex and Antigravity without connecting to a database."""
+"""Guard SQL batches on Claude Code, Codex and Antigravity without connecting to a database.
+
+Only MCP `mssql_*` tools and `sqlcmd` / `Invoke-Sqlcmd` in a shell are DB calls. In order: a "~문 줘" request (SQL as
+text, no run verb) refuses every write on any DB; reads pass. With `protected_db` set, a call to a protected DB (MCP
+alias, or sqlcmd -S/-d matched against the dbhub registry) passes when it only reads (no INTO, EXEC only of sp_help*
+and definition reads); a write needs the root session's latest user message to name that DB (or 운영) with a run verb
+and no negation, and an UPDATE/DELETE without WHERE also needs 전체/모두/all.
+"""
 import json
 import os
 import re
 import stat
 import sys
+from dataclasses import dataclass
 
 sys.dont_write_bytecode = True
 import ace_hosts
 
 CONFIG = os.environ.get('ACE_CONFIG') or os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'config.json')
+HUB_DIR = os.environ.get('ACE_DBHUB_DIR') or os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'dbhub')
 BAD_EVENT = '[ACE] Blocked: could not read the SQL tool event.'
 BAD_CONFIG = '[ACE] Blocked: could not read the protected database configuration.'
 BAD_SQL = '[ACE] Blocked: could not classify the SQL batch.'
 BAD_TARGET = '[ACE] Blocked: could not verify the target of a potentially writing SQL batch.'
+TEXT_BLOCK = ('[ACE] Blocked: the user asked for SQL text only. Give the statement as text; reads are fine, writes '
+              'run only when the user asks to run them.')
 SHELL_SQL = re.compile(r'(?:sqlcmd(?:\.exe)?|Invoke-Sqlcmd)', re.I)
 SHELL_PART = re.compile(r"""'(?:''|[^'])*'|"(?:`.|\\"|""|[^"])*"|[^\s'"#;|&{}()]+""")
 SHELL_WORD = re.compile(r"""#[^\r\n]*|&&|\|\||[;|&\r\n{}()]|(?:%s)+|['"]""" % SHELL_PART.pattern)
@@ -32,11 +43,45 @@ READ_PROCS = {'SP_HELPTEXT', 'SP_HELP', 'SP_HELPINDEX', 'SP_HELPSTATS', 'SP_COLU
 READ_TOOLS = {'connect_database', 'disconnect_database', 'connection_status', 'list_database', 'list_databases',
               'list_schema_objects', 'describe_table', 'describe_table_columns', 'get_schema', 'get_table_data',
               'read_table_rows'}
-HEAD = {'SELECT', 'WITH', 'DECLARE', 'SET', 'IF'}
+# Statement heads of a read batch (a write is caught by MUTATION/INTO before these are checked).
+HEAD = {'SELECT', 'WITH', 'DECLARE', 'SET', 'IF', 'ELSE', 'BEGIN', 'END', 'GO', 'PRINT', 'RETURN'}
 TOKEN = re.compile(r"(?P<string>N?'(?:''|[^'])*')|(?P<identifier>\[(?:\]\]|[^\]])*\]|\"(?:\"\"|[^\"])*\")"
                    r"|(?P<word>[\w@#$]+)|(?P<symbol>[.,;()*+=<>!~%/&|^?:-])", re.I)
 COMMENT_EDGE = re.compile(r'/\*|\*/')
 NEWLINE = re.compile(r'[\r\n]')
+
+
+@dataclass
+class Target:
+    alias: str = ''      # MCP server alias (mssql_<ALIAS>)
+    server: str = ''     # sqlcmd -S / Invoke-Sqlcmd -ServerInstance
+    database: str = ''   # sqlcmd -d / -Database
+
+
+def server_name(name, port=1433):
+    """(host[\\instance], port) with local names folded to localhost."""
+    name = re.sub(r'^(?:tcp|np|lpc):', '', (name or '').strip().lower())
+    host, comma, suffix = name.rpartition(',')
+    if comma:
+        name, port = host, suffix
+    local, sep, instance = name.partition('\\')
+    if local in ('.', '(local)', 'localhost', '127.0.0.1', '::1', '[::1]'):
+        name = 'localhost' + sep + instance
+    return name, str(port or 1433)
+
+
+def routes():
+    """{alias: (server, port, database)} from the dbhub registry; {} when there is none."""
+    try:
+        with open(os.path.join(HUB_DIR, 'connections.json'), encoding='utf-8-sig') as f:
+            conf = json.load(f)
+    except FileNotFoundError:
+        return {}
+    conns = conf.get('connections') if isinstance(conf, dict) else None
+    if not isinstance(conns, dict):
+        raise ValueError('invalid hub registry')
+    return {alias.casefold(): (*server_name(c['server'], c.get('port')), str(c.get('database', '')).casefold())
+            for alias, c in conns.items()}
 
 
 def protected():
@@ -283,7 +328,7 @@ def shell_sql(cmd, cwd=None, depth=0, cmdline=False):
     if not SHELL_SQL.search(cmd):
         return
     if depth >= 8:
-        yield None, [], True
+        yield None, Target(), True
         return
     words = []
     for match in SHELL_WORD.finditer(cmd):
@@ -316,8 +361,8 @@ def shell_sql_command(words, cwd, depth, cmdline):
                     elif executable == 'cmd' and rest[0].startswith('"') and (
                             rest[0].startswith('""') or not rest[0].endswith('"')):
                         command = command[1:].removesuffix('"')  # cmd's additional outer quotes
-                    for query, candidates, ambiguous in shell_sql(command, cwd, depth + 1, executable == 'cmd'):
-                        yield (None, candidates, True) if expands else (query, candidates, ambiguous)
+                    for query, target, ambiguous in shell_sql(command, cwd, depth + 1, executable == 'cmd'):
+                        yield (None, target, True) if expands else (query, target, ambiguous)
                 break
         return
     if not SHELL_SQL.fullmatch(executable):
@@ -345,17 +390,15 @@ def shell_sql_command(words, cwd, depth, cmdline):
             opaque |= flag in ('query', 'file', 'variable', 'connectionstring')
             ambiguous |= flag in ('database', 'server', 'connectionstring')
         values[flag] = arg
-    candidates = []
+    target = Target()
     for flag in ('server', 'database'):
         value = shell_value(values.get(flag, '')).strip()
         if re.search(r'[$%`{}]', value):
             ambiguous = True
-        elif value:
-            candidates.append(value)
-        elif flag == 'database':
-            ambiguous = True  # server alone does not identify the login's default database
-    if native and 'server' not in values:
-        candidates.append('localhost')
+        else:
+            setattr(target, flag, value)
+    if native and not target.server:
+        target.server = 'localhost'
     query = values.get('query', '')
     if shell_expands(query, cmdline):
         opaque = True
@@ -368,10 +411,10 @@ def shell_sql_command(words, cwd, depth, cmdline):
             query = '\n'.join(q for q in (query, body) if q)
     if re.search(r'^\s*(?::(?:r|connect)\b|!!)|\$\(', query, re.I | re.M):
         ambiguous = opaque = True  # SQLCMD may include new commands or change connections
-    yield None if opaque else query or None, candidates, ambiguous
+    yield None if opaque else query or None, target, ambiguous
 
 
-RUN = re.compile(r'(?<![가-힣])(?:실행|반영|적용|커밋|수정|업데이트|삭제|변경)\s*(?:해(?!도|야|보면)|하세요|시켜)'
+RUN = re.compile(r'(?<![가-힣])(?:실행|반영|적용|커밋|수정|업데이트|삭제|변경)\s*(?:해(?!도|야|보면|었|졌)|하세요|시켜)'
                  r'|(?<![가-힣])지워(?:\s*줘)?|\b(?:DELETE|UPDATE|INSERT|ALTER)\s+해'
                  r'|(?<![가-힣])돌려\s*서\s*반영'
                  r'|(?:^|[.!;\n]\s*)(?:please\s+)?(?:execute|apply|commit)\b', re.I)
@@ -392,6 +435,25 @@ OTHER_TARGET = re.compile(r'(?<![\w§])(?:(?P<quoted>§' + DB_NAME + r'§)|(?P<b
                           r'|(?P<particle>' + DESTINATION + r'))(?![\w§])', re.I)
 
 
+# A polite request ("반영해줄래?", "적용해 주실래요?") is a request, not a question about what happened.
+POLITE_ASK = re.compile(r'(해|지워)\s*(?:줘|줄래요?|주실래요?|주세요|주시겠어요|줄\s*수\s*있(?:어|나)요?'
+                        r'|주실\s*수\s*있(?:나요|을까요))\s*[?？]+')
+# The user wants SQL as text ("UPDATE문 줘", "보정 쿼리 짜줘", "쿼리만"): no write runs on any DB.
+STATEMENT = r'(?:[A-Za-z]+\s*문|(?:수정|조회|보정|삭제|업데이트|변경)\s*문|쿼리\s*(?:문|구문)?|구문|스크립트|SQL)'
+TEXT_ONLY = re.compile(STATEMENT + r'\s*(?:만|을|를|으로)?\s*(?:짜\s*|만들어\s*|작성해\s*)?(?:줘|주세|줄래|주실래|달라|보여)'
+                       r'|(?:쿼리|텍스트|SQL)\s*만(?![가-힣])|\b(?:sql|query)\s+only\b', re.I)
+NEGATION = re.compile(r'하지\s*(?:는\s*)?(?:말|마|않)|말고|돌리지|(?<![가-힣])안\s*해|(?:실행|반영|적용|커밋)\s*(?:은|는)?\s*'
+                      r'(?:전\b|금지|없이|말|마|않)|\b(?:do not|don.t|never)\b', re.I)
+CLAUSE = re.compile(r'[.!?？;,\n]|(?<=하고)\s+|(?<=해서)\s+')
+ALL_ROWS = re.compile(r'(?<![\w])(?:(?:전체|모두)(?![A-Za-z0-9_])|all\b)', re.I)
+
+
+def text_only(last):
+    """SQL as text and no clause that asks to run it."""
+    t = ace_hosts.unquoted(last or '')
+    return bool(TEXT_ONLY.search(t)) and not any(RUN.search(c) and not NEGATION.search(c) for c in CLAUSE.split(t))
+
+
 def allows_text(last, key):
     names = (r'(?<![\w])(?:' + re.escape(key).replace('_', r'[_ ]') + r'|live)(?![A-Za-z0-9_])'
              r'|(?<![가-힣])운영(?=$|[\s,.!?]|' + DB_PARTICLE + r'|DB)')
@@ -406,7 +468,7 @@ def allows_text(last, key):
             return '§' + name + '§ DB'
         return m.group()
 
-    last = ace_hosts.unquoted(QUOTED_DB.sub(mark_target, last))
+    last = ace_hosts.unquoted(QUOTED_DB.sub(mark_target, POLITE_ASK.sub(r'\1줘.', last)))
     if NO_RUN.search(last) or '?' in last or '？' in last or not any(
             RUN.search(clause) and re.search(names, clause, re.I)
             for clause in re.split(r'(?<=[.!;])\s+|\n', last)):
@@ -437,23 +499,37 @@ def allows_text(last, key):
     return True
 
 
-def user_allows(data, key):
-    if isinstance(data.get('_last_user'), str):
-        return allows_text(data['_last_user'], key)
+def child_context(data):
+    """A subagent / worker event: its prompt was written by an agent, never by the user."""
+    for k, v in data.items():
+        field = k.lower().replace('_', '')
+        if field in ('agentid', 'subagentid', 'parentthreadid', 'parentconversationid', 'issidechain', 'issubagent') \
+                and v:
+            return True
+        if field in ('agenttype', 'source') and re.search('subagent|sidechain|worker', str(v), re.I):
+            return True
+    return False
+
+
+def latest_user(data):
+    """The latest real user message of the root session ('' inside a subagent or a dispatch/credit worker)."""
+    if child_context(data) or any(os.environ.get(k) for k in ('ACE_DISPATCH_CHILD', 'CREDIT_FIRST_CHILD')):
+        return ''
+    if isinstance(data.get('_last_user'), str):  # Antigravity: lastUserInput of the event
+        return data['_last_user']
     path = os.path.expanduser(str(data.get('transcript_path') or ''))
     if not path or not os.path.isfile(path):
-        return False
+        return ''
     from ace_hints import tail_records
     try:
         records = ace_hosts.read_jsonl(path, strict=True) if path.endswith('.zst') else tail_records(path, strict=True)
     except (OSError, ValueError, ImportError):
-        return False
-    last = next((s for record in reversed(records) if (s := ace_hosts.user_message(record).strip())), '')
-    return allows_text(last, key)
+        return ''
+    return next((s for record in reversed(records) if (s := ace_hosts.user_message(record).strip())), '')
 
 
 def sql_calls(data):
-    """Normalize SQL MCP calls and shell invocations to (query, target candidates, ambiguous target)."""
+    """Normalize SQL MCP calls and shell invocations to (query, Target, ambiguous target)."""
     name = str(data.get('tool_name') or '')
     inp = data.get('tool_input')
     server = server_of(name)
@@ -468,13 +544,13 @@ def sql_calls(data):
                 isinstance(x, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', x) for x in (schema, proc)) else None)
         else:
             query = input_value(inp, {'query', 'sql', 'statement'})
-        yield query, [server] if server else [], not server
+        yield query, Target(alias=re.sub(r'^mssql_', '', server, flags=re.I)), not server
     elif name.lower().split('.')[-1] in SHELL_TOOLS or name.lower().split('__')[-1] in SHELL_TOOLS:
         cmd = input_value(inp, {'command', 'commandline', 'command_line', 'cmd', 'code'})
         if not isinstance(cmd, str):
             return
         if name.lower().split('.')[-1] == 'exec' and MCP_WRAPPER.search(cmd):
-            yield None, [], True
+            yield None, Target(), True
         cwd = input_value(inp, {'cwd', 'workdir', 'workingdirectory', 'working_directory'}) if isinstance(inp, dict) else None
         cwd = cwd or data.get('cwd')
         shell = inp.get('shell') if isinstance(inp, dict) else None
@@ -482,35 +558,79 @@ def sql_calls(data):
         yield from shell_sql(cmd, cwd if isinstance(cwd, str) else None, cmdline=cmdline)
 
 
+def names_match(name, key):
+    name, key = name.lower(), key.lower()
+    return name == key or name.endswith('_' + key)
+
+
+def protected_hits(keys, target, names, aliases):
+    """Protected keys the call reaches: the MCP alias (or another alias of the same server/DB), sqlcmd -S/-d against
+    the registry (by name when the key is not registered), and DB names written in the batch (USE, 3-part names)."""
+    hits, unsure = set(), False
+    for key in keys:
+        route = aliases.get(key.casefold())
+        if any(names_match(n, key) or (route and n.casefold() == route[2]) for n in names):
+            hits.add(key)
+        if target.alias:
+            if names_match(target.alias, key) or (route and aliases.get(target.alias.casefold()) == route):
+                hits.add(key)
+        elif route:  # sqlcmd against a registered connection: the same server and database
+            if target.server and server_name(target.server)[0] != route[0]:
+                continue
+            if not target.database:
+                unsure = True  # the login's default database is unknown
+            elif target.database.casefold() == route[2]:
+                hits.add(key)
+        elif any(names_match(c, key) for c in (target.server, target.database) if c):
+            hits.add(key)
+        elif not target.database:
+            unsure = True
+    return hits, unsure
+
+
+def unbounded_write(query):
+    """An UPDATE/DELETE batch with no WHERE at all (object definitions are judged by their own approval)."""
+    words = {v.upper() for k, v in tokens(query, strict=False) if k == 'word'}
+    return bool(words & {'UPDATE', 'DELETE'}) and 'WHERE' not in words and not words & {'PROC', 'PROCEDURE', 'VIEW',
+                                                                                        'FUNCTION', 'TRIGGER'}
+
+
 def decide(data):
     if not data.get('tool_name'):
         return BAD_EVENT
-    for query, candidates, ambiguous in sql_calls(data):
+    last = None
+    for query, target, ambiguous in sql_calls(data):
         try:
             effect = sql_effect(query) if isinstance(query, str) and query.strip() else None
         except (ValueError, RecursionError):
             effect = None
+        if last is None:
+            last = latest_user(data)
+        if effect != 'read' and text_only(last):
+            return TEXT_BLOCK
         if effect == 'read':
-            continue
+            continue  # reads pass on every DB, protected ones included
         try:
             keys = protected()
-        except (OSError, ValueError):
+            aliases = routes() if keys else {}
+        except (OSError, ValueError, TypeError, KeyError):
             return BAD_CONFIG  # no reliable list to rule out a protected target
         if not keys:
             continue
-        if effect in (None, 'unknown') and isinstance(query, str):
-            candidates += list(explicit_targets(query))
-        matched = {k for k in keys for c in candidates
-                   if c.lower() == k.lower() or c.lower().endswith('_' + k.lower())}
-        if not matched and not ambiguous:
+        names = list(explicit_targets(query)) if isinstance(query, str) else []
+        matched, unsure = protected_hits(keys, target, names, aliases)
+        if not matched and not (ambiguous or unsure):
             continue
         if effect is None:
             return BAD_SQL
-        if effect == 'unknown' or ambiguous or len(matched) != 1:
+        if effect == 'unknown' or ambiguous or unsure or len(matched) != 1:
             return BAD_TARGET
         key = next(iter(matched))
-        if not user_allows(data, key):
+        if not allows_text(last, key):
             return '[ACE] Blocked: the latest user message does not explicitly authorize a write to %s.' % key
+        if unbounded_write(query) and not ALL_ROWS.search(ace_hosts.unquoted(last)):
+            return ('[ACE] Blocked: UPDATE/DELETE without WHERE on %s. Run it only when the user says the whole table '
+                    '(전체/모두).' % key)
     return None
 
 

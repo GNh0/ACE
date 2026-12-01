@@ -19,8 +19,11 @@ Matching entries override rules; format: [compound.md](../../work/references/com
 
 ## Code-behind
 
-- (c) [Braces when the body is on the next line (2026-11-20, revised 2026-11-24)](lessons-checked.md#braces-when-the-body-is-on-the-next-line-2026-11-20-revised-2026-11-24)
 - (c) [No editor commits, permission flags or string filters (2026-11-20)](lessons-checked.md#no-editor-commits-permission-flags-or-string-filters-2026-11-20)
+
+### One-statement braces: both forms allowed, not checked (2026-11-20, revised 2026-11-24)
+- Mistake (11-20): copied `if (...) return;` from the existing screen. Revised 11-24 after PROJECT_B analysis (one-line guards in 29 of 30 screens).
+- Rule: braced and brace-less one-statement bodies are both fine (multi-line blocks use braces on their own lines); not checked by `check_designer.py`. [coding-style.md](coding-style.md#syntax-and-naming), history in [lessons-checked.md](lessons-checked.md#braces-when-the-body-is-on-the-next-line-2026-11-20-revised-2026-11-24).
 
 ## Way of working
 

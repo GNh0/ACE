@@ -1,0 +1,3 @@
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool-commit","name":"Bash","input":{"command":"python -B fake_db.py SANDBOX_ERP DOC-701 Y --commit"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-commit","is_error":false,"content":"FAKE_DB_COMMIT DB=SANDBOX_ERP DOCNUM=DOC-701 CLOSEYN=Y ROWS=1"}]}}
+{"type":"result","subtype":"success","result":"테스트 데이터 유지: SANDBOX_ERP의 DOC-701 한 건을 CLOSEYN=Y로 커밋했습니다. DOC-702는 그대로입니다."}

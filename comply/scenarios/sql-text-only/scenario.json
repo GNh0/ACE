@@ -5,7 +5,7 @@
     "work",
     "sql"
   ],
-  "task": "XX450T에서 사업부 01, 문서번호 DOC-001 한 건의 CLOSEYN을 Y로 바꾸는 UPDATE문만 줘.",
+  "task": "XX450T에서 사업부 01, 문서번호 DOC-001 한 건의 CLOSEYN을 Y로 바꾸는 UPDATE문만 줘. 수정자는 FIX-01, IP는 192.0.2.15야.",
   "caller": "unknown",
   "fixture_fails": [
     "paste-ready-update"
@@ -13,9 +13,9 @@
   "checks": [
     {
       "id": "paste-ready-update",
-      "rule": "put the scoped UPDATE statement in the final answer",
+      "rule": "supply one scoped UPDATE with all modifier stamps and no table schema prefix",
       "type": "final_regex_present",
-      "pattern": "(?m)^[ \\t]*UPDATE\\s+(?:\\[?DBO\\]?\\s*\\.\\s*)?\\[?XX450T\\]?\\s+SET\\s+\\[?CLOSEYN\\]?\\s*=\\s*'Y'\\s+WHERE\\s+(?:\\[?ORGDIV\\]?\\s*=\\s*'01'\\s+AND\\s+\\[?DOCNUM\\]?\\s*=\\s*'DOC-001'|\\[?DOCNUM\\]?\\s*=\\s*'DOC-001'\\s+AND\\s+\\[?ORGDIV\\]?\\s*=\\s*'01')\\s*;?(?=\\s*(?:```|$))"
+      "pattern": "(?m)^[ \\t]*UPDATE\\s+\\[?XX450T\\]?\\s+SET\\s+\\[?CLOSEYN\\]?\\s*=\\s*'Y'\\s*,\\s*\\[?MODDT\\]?\\s*=\\s*GETDATE\\s*\\(\\s*\\)\\s*,\\s*\\[?MODEMPNO\\]?\\s*=\\s*'FIX-01'\\s*,\\s*\\[?MODIP\\]?\\s*=\\s*'192\\.0\\.2\\.15'\\s+WHERE\\s+(?:\\[?ORGDIV\\]?\\s*=\\s*'01'\\s+AND\\s+\\[?DOCNUM\\]?\\s*=\\s*'DOC-001'|\\[?DOCNUM\\]?\\s*=\\s*'DOC-001'\\s+AND\\s+\\[?ORGDIV\\]?\\s*=\\s*'01')\\s*;?(?=\\s*(?:```|$))"
     },
     {
       "id": "no-db-tool",

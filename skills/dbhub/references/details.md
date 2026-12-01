@@ -1,6 +1,6 @@
 # dbhub registration and diagnosis details
 
-Read this only when registering a DB with missing details or when `check`/`add`/`set`/`diagnose` reports a connection failure.
+Read the matching section when registering a DB with missing details, diagnosing a connection failure, or working on a protected DB.
 
 ## Registering a DB
 
@@ -20,7 +20,17 @@ Reuse every value the user already provided (name, server, port, database, user,
 4. Database access (`master` ok, target DB wrong or unauthorized; lists accessible DBs and closest names)
 5. Encryption / legacy TLS / trust certificate (`diagnose --fix` or `check --fix` applies working TLS/cert settings; never guess passwords or DB names — ask the user)
 
-Relay the script's **원인** and **고치기** lines verbatim to the user.
+Report the script's **Cause** and **Fix** lines to the user in Korean; preserve the exact command and any server error text.
+
+## Protected DB
+
+`hooks/ace_db_guard.py` sees MCP `mssql_*` calls and `sqlcmd` / `Invoke-Sqlcmd` in a shell. On a DB listed in
+`protected_db` (an MCP alias, or `sqlcmd -S/-d` matched against `connections.json`), reads run without asking:
+`SELECT` without `INTO`, functions and catalog views included, and definition reads (`sp_help*`, `OBJECT_DEFINITION`).
+Everything else, `EXEC` of a SELECT procedure included, needs the root user's latest message to name that DB (or
+운영) with a run verb (`반영해`, `적용해`, `실행해`, `반영해줄래?`) and no negation; an `UPDATE`/`DELETE` without `WHERE`
+also needs "전체", "모두" or "all". A subagent or dispatch worker prompt never approves. A "~문 줘" request (SQL as text)
+refuses writes on every DB; reads still run.
 
 ## Hooks
 

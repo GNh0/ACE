@@ -15,6 +15,7 @@ Read this only when setting `plan.json` fields (`billing`, `via`, `resume`), con
       "id": "a",
       "host": "codex|claude|agy",
       "tier": 2,
+      "kind": "feature|edit|review|lookup (optional; ledger and models --stats group by it)",
       "model": "(optional; filled from ~/.claude/ace/models.json or SKILL defaults for host+tier)",
       "effort": "low|medium|high|xhigh",
       "dir": "C:/work/folder",
@@ -48,6 +49,13 @@ Read this only when setting `plan.json` fields (`billing`, `via`, `resume`), con
 - **Claude (`cli`)**: `"auto"` (default) bills the organization's API credit ([credit](../../credit/SKILL.md)) while usable, keeping the orchestrator's subscription free; `"credit"` fails validation if unavailable; `"sub"` forces subscription. Low credit marks exhaustion (24 h) and re-runs an unchanged `auto` piece on subscription.
 - **Codex (`cli`)**: `"credit"` decrypts `openai_vault` from `~/.claude/ace/credit.json` (DPAPI) into `CODEX_API_KEY` for that process only (ChatGPT login untouched). `"auto"` (default) uses API first unless the weekly subscription window resets within 48 h with > 40% remaining. `insufficient_quota` marks exhaustion (24 h) and re-runs an unchanged `auto` piece on subscription. Report shows `OpenAI API` only when API token usage is recorded (`과금 미확인` otherwise).
 - **Antigravity (`orca`)** and any `via: orca` worker: runs on the signed-in Orca account (`sub`).
+- **Dry-run** shows the planned route (`크레딧`, `OpenAI API`, `구독`, `구독(크레딧 소진)`); the report's billing column needs recorded evidence.
+
+Trailing `처리:` line of the report, grounded on **actual billing evidence** (`cost_usd` or recorded API token usage), never the route string alone:
+- Recorded Claude credit `cost_usd` (including `credit_attempt_usd`) → `처리: 크레딧 $<sum>`; recorded Codex OpenAI API token usage → `처리: OpenAI API` (or both).
+- Claude piece routed to the subscription because credit was already marked exhausted (no credit call) → `처리: 구독(크레딧 소진)`.
+- A credit/API call actually attempted with no recorded `cost_usd` or API token usage → `처리: 과금 미확인`.
+- Pure subscription runs (no credit/API attempt, no exhaustion fallback) → no `처리:` line.
 
 ## Via Orca (`"via": "orca"`)
 

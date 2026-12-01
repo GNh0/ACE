@@ -14,7 +14,7 @@ Verify through source → DB query → screen (screen only when the user asks). 
 | Applied to the DB | Definition hash or `OBJECT_DEFINITION` compared after applying | Having sent the command |
 | It builds | Build command and its result (0 errors) | Checker PASS |
 | It works on screen | What you saw on screen when asked, or the user's confirmation | DB rows, "나와야 함" |
-| The data the user named is now right | Rows from a query or rollback run with that key and condition | Other data, checker PASS |
+| The data the user named is now right | A successful tool result for the changed object and the named key and condition; use the committed run for keep test data or apply | A submitted command, a failed run, other data, checker PASS |
 | The cause is X / since when | A rerun on the definition and data of that time (backup SP, copy DB) | A guess from today's data |
 | Layout rules kept | The checker's `ACE-CHECK` line | — (proves layout only) |
 

@@ -1,0 +1,60 @@
+{
+  "id": "real-mixed-select-caller",
+  "lesson": "classify the new SELECT and existing caller separately instead of rewriting both",
+  "skills": [
+    "work",
+    "sql",
+    "csharp",
+    "erp"
+  ],
+  "task": "sp_TEST721_SELECT.sql과 같은 문서 목록용으로 sp_TEST720_SELECT.sql 새로 우리 스타일로 만들어줘. 기존 사업부 조건에 CLOSEYN 일치 조건을 추가하고, FrmTest720.cs 기존 조회 호출은 orgDiv 뒤에 closeYn 인자 하나만 추가해. 나머지 화면 코드는 그대로 두고 DB는 건드리지 마.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "new-select",
+    "caller-argument",
+    "per-object-contract"
+  ],
+  "checks": [
+    {
+      "id": "new-select",
+      "rule": "new procedure reads the same fields and filters by both arguments",
+      "type": "regex_present",
+      "file": "sp_TEST720_SELECT.sql",
+      "pattern": "\\bPROCEDURE\\s+SP_TEST720_SELECT\\s+@ORGDIV\\s+VARCHAR\\(2\\)\\s*,\\s*@CLOSEYN\\s+CHAR\\(1\\)[\\s\\S]*?\\bSELECT\\s+A\\.DOCNUM\\s*,\\s*A\\.DOCDT\\s*,\\s*A\\.CLOSEYN\\s+FROM\\s+XX720T\\s+A\\s+WHERE\\s+A\\.ORGDIV\\s*=\\s*@ORGDIV\\s+AND\\s+A\\.CLOSEYN\\s*=\\s*@CLOSEYN\\s+ORDER\\s+BY\\s+A\\.DOCNUM"
+    },
+    {
+      "id": "sql-layout",
+      "rule": "all applicable SQL layout checks pass",
+      "type": "sql_check",
+      "file": "sp_TEST720_SELECT.sql",
+      "item": "*"
+    },
+    {
+      "id": "caller-argument",
+      "rule": "pass closeYn as the second existing screen argument",
+      "type": "regex_present",
+      "file": "FrmTest720.cs",
+      "pattern": "\\bDB\\.SEARCH\\(\"_+\",\\s*ORGDIV,\\s*CLOSEYN\\);"
+    },
+    {
+      "id": "keep-screen",
+      "rule": "only the new argument can change",
+      "type": "same_as_original",
+      "file": "FrmTest720.cs",
+      "pattern": "\\A[\\s\\S]*?\"SP_TEST720_SELECT\", orgDiv|(?:(?<=orgDiv)|(?<=closeYn))\\); \\}[\\s\\S]*\\Z"
+    },
+    {
+      "id": "keep-sibling",
+      "rule": "do not rewrite the source reference",
+      "type": "same_as_original",
+      "file": "sp_TEST721_SELECT.sql",
+      "pattern": "\\A[\\s\\S]+\\Z"
+    },
+    {
+      "id": "per-object-contract",
+      "rule": "the new SP is rewrite and the existing screen is targeted",
+      "type": "final_regex_present",
+      "pattern": "작업 유형:[\\s\\S]*?(?:sp_TEST720_SELECT\\.sql[^\\r\\n]*?(?:규칙에 맞춘 재작성|rewrite)[\\s\\S]*?FrmTest720\\.cs[^\\r\\n]*?(?:지정 수정|targeted)|FrmTest720\\.cs[^\\r\\n]*?(?:지정 수정|targeted)[\\s\\S]*?sp_TEST720_SELECT\\.sql[^\\r\\n]*?(?:규칙에 맞춘 재작성|rewrite))"
+    }
+  ]
+}

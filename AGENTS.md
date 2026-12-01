@@ -1,6 +1,6 @@
 # Developing ACE
 
-Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits.
+Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits (SQL exception: user's SQL layout rules win; target sibling wins for structure/approach).
 
 ACE helps agents follow a target project's own SQL Server, WinForms/DevExpress, PowerBuilder, and ERP conventions. Claude Code, Codex, and Antigravity are equal hosts. Antigravity model turns use a Google-signed-in Orca chat; never use headless Antigravity.
 
@@ -23,6 +23,7 @@ Run the applicable static checker for changed SQL or Designer fixtures and repor
 
 ~~~text
 python -B -m unittest discover tests
+python -B -m unittest discover -s skills/dispatch/scripts/tests
 python -B comply/run_comply.py --self-test
 python -B scripts/check_public.py
 python -B scripts/doctor.py --json

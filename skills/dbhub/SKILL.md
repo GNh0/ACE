@@ -38,4 +38,5 @@ Runtime folder (never in the repo): `$ACE_DBHUB_DIR` or `~/.claude/ace/dbhub` (`
 
 - Never print, log, or commit a password (`connections.json` stays in the runtime folder only).
 - `NAME`: letters, digits, `_`. Keep existing user names (without `mssql_` prefix).
+- On a protected DB only reads run until the user asks to run the change there: [protected DB](references/details.md#protected-db).
 - Never hand-edit `mssql_*` entries in client configs; use `sync`. Rollback: restore `backup/` files and run `stop`.

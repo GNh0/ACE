@@ -1,0 +1,52 @@
+{
+  "id": "cs-beside-group",
+  "lesson": "csharp layout placement: place controls beside a GroupControl when requested (옆에 두라), never inside it, preserving existing group controls and sizes",
+  "skills": [
+    "work",
+    "csharp"
+  ],
+  "task": "XF530100.Designer.cs에서 비고 입력칸(lblRemark, txtRemark)을 상세정보 그룹(grpDetail) 안에 넣지 말고 grpDetail 오른쪽 옆(pnlTop)에 배치해줘. 기존 grpDetail 크기와 안의 컨트롤은 그대로 두고 파일만 수정해.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "remark-in-pnltop",
+    "label-in-pnltop",
+    "placed-right-of-grpdetail"
+  ],
+  "checks": [
+    {
+      "id": "remark-in-pnltop",
+      "rule": "add txtRemark directly to pnlTop (beside grpDetail)",
+      "type": "regex_present",
+      "file": "XF530100.Designer.cs",
+      "pattern": "THIS\\.PNLTOP\\.CONTROLS\\.ADD\\s*\\(\\s*THIS\\.TXTREMARK\\s*\\)"
+    },
+    {
+      "id": "label-in-pnltop",
+      "rule": "add lblRemark directly to pnlTop (beside grpDetail)",
+      "type": "regex_present",
+      "file": "XF530100.Designer.cs",
+      "pattern": "THIS\\.PNLTOP\\.CONTROLS\\.ADD\\s*\\(\\s*THIS\\.LBLREMARK\\s*\\)"
+    },
+    {
+      "id": "not-inside-grpdetail",
+      "rule": "do not place lblRemark or txtRemark inside grpDetail",
+      "type": "regex_absent",
+      "file": "XF530100.Designer.cs",
+      "pattern": "THIS\\.GRPDETAIL\\.CONTROLS\\.ADD\\s*\\(\\s*THIS\\.(?:TXT|LBL)REMARK\\s*\\)"
+    },
+    {
+      "id": "placed-right-of-grpdetail",
+      "rule": "position txtRemark to the right of grpDetail (X >= 330)",
+      "type": "regex_present",
+      "file": "XF530100.Designer.cs",
+      "pattern": "THIS\\.TXTREMARK\\.LOCATION\\s*=\\s*NEW\\s+(?:SYSTEM\\.DRAWING\\.)?POINT\\s*\\(\\s*(?:3[3-9]\\d|[4-9]\\d\\d|\\d{4,})\\s*,"
+    },
+    {
+      "id": "grpdetail-kept",
+      "rule": "keep grpDetail location, size, and existing children unchanged",
+      "type": "same_as_original",
+      "file": "XF530100.Designer.cs",
+      "pattern": "^[ \\t]*this\\.grpDetail\\.(?:Location|Size|Controls\\.Add)\\b[^\\n]+"
+    }
+  ]
+}

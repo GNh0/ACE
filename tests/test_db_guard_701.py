@@ -1,0 +1,156 @@
+"""ACE 7.0.1 DB guard: text-only requests, protected reads, root-only polite approval, registry routes, false blocks."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'hooks'))
+import ace_antigravity as ag  # noqa: E402
+import ace_db_guard as guard  # noqa: E402
+
+MCP = 'mcp__mssql_PROD_ERP__mssql_run_sql_query'
+TEST_MCP = 'mcp__mssql_TEST_ERP__mssql_run_sql_query'
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.dir = Path(directory.name)
+        self.config = self.dir / 'config.json'
+        self.config.write_text('{"protected_db":["PROD_ERP"]}', encoding='utf-8')
+        self.transcript = self.dir / 'transcript.jsonl'
+        for setting in (patch.object(guard, 'CONFIG', str(self.config)),
+                        patch.object(guard, 'HUB_DIR', str(self.dir)),
+                        patch.dict(os.environ, {'ACE_DISPATCH_CHILD': '', 'CREDIT_FIRST_CHILD': ''})):
+            setting.start()
+            self.addCleanup(setting.stop)
+
+    def event(self, sql, prompt='', name=MCP, **extra):
+        self.transcript.write_text(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': prompt}},
+                                              ensure_ascii=False) + '\n', encoding='utf-8')
+        return {'tool_name': name, 'tool_input': {'query': sql}, 'transcript_path': str(self.transcript), **extra}
+
+    def shell(self, command, prompt=''):
+        event = self.event('', prompt, name='Bash')
+        event['tool_input'] = {'command': command}
+        return event
+
+    def registry(self, **connections):
+        (self.dir / 'connections.json').write_text(json.dumps({'port': 8765, 'connections': connections}),
+                                                   encoding='utf-8')
+
+
+class FalseBlockTests(Base):
+    """Plan §4 step 7: the 7.0.1 false blocks stay fixed."""
+
+    def test_non_sql_shell_commands_pass_with_a_protected_db(self):
+        for command in ('npm.cmd install', r'.\build.cmd', 'dotnet build Fixture.sln', 'git status',
+                        'python -B scripts/check_public.py', 'printf ok > notes.md'):
+            with self.subTest(command=command):
+                self.assertIsNone(guard.decide(self.shell(command)))
+        for tool in ('mcp__filesystem__write_file', 'mcp__orca__send', 'Agent'):
+            with self.subTest(tool=tool):
+                self.assertIsNone(guard.decide({'tool_name': tool, 'tool_input': {'path': 'x', 'content': 'UPDATE T'}}))
+
+    def test_protected_reads_with_functions_pass(self):
+        for sql in ("SELECT DBO.F_ITEMNM(A.ITEMCD) AS ITEMNM FROM XX100T A WHERE A.DOCNO = '1'",
+                    "SELECT STUFF((SELECT ',' + ITEMCD FROM XX100T FOR XML PATH('')), 1, 1, '')",
+                    "SELECT CHARINDEX('A', NAME), ISNULL(QTY, 0) FROM XX100T",
+                    "SELECT OBJECT_DEFINITION(OBJECT_ID('dbo.SP_FIXTURE_SAVE'))",
+                    "EXEC sp_helptext 'SP_FIXTURE_SAVE'",
+                    "IF EXISTS (SELECT 1 FROM XX100T) BEGIN SELECT 1 END ELSE PRINT 'none'"):
+            with self.subTest(sql=sql):
+                self.assertIsNone(guard.decide(self.event(sql)))
+
+    def test_run_on_live_with_the_db_named_by_its_role(self):
+        sql = "UPDATE XX100T SET QTY = 0 WHERE DOCNO = 'A1'"
+        for prompt in ('운영에 반영해', '운영 DB에 반영해줘', 'PROD_ERP에 적용해', '운영 DB에 반영해줄래?',
+                       '운영에 적용해 주실래요?'):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(guard.decide(self.event(sql, prompt)))
+        alter = 'ALTER PROCEDURE dbo.SP_FIXTURE_SAVE AS SELECT 1'
+        self.assertIsNone(guard.decide(self.event(alter, '운영에 반영해')))
+
+    def test_text_only_request_still_allows_reads(self):
+        for prompt in ('DB 조회해서 보정 쿼리 짜줘', 'UPDATE문 줘', '쿼리만 줘'):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(guard.decide(self.event('SELECT QTY FROM XX100T WHERE DOCNO = 1', prompt)))
+                self.assertIsNone(guard.decide(self.event('SELECT 1', prompt, name=TEST_MCP)))
+                # a write is refused on every DB, protected or not
+                self.assertEqual(guard.decide(self.event('UPDATE XX100T SET QTY = 0 WHERE DOCNO = 1', prompt,
+                                                         name=TEST_MCP)), guard.TEXT_BLOCK)
+        # a run verb next to the text request is a run request
+        self.assertIsNone(guard.decide(self.event('UPDATE XX100T SET QTY = 0 WHERE DOCNO = 1',
+                                                  'UPDATE문 짜서 TEST_ERP에 실행해줘', name=TEST_MCP)))
+
+
+class ApprovalTests(Base):
+    def test_question_negation_and_subagent_never_approve(self):
+        sql = "UPDATE XX100T SET QTY = 0 WHERE DOCNO = 'A1'"
+        for prompt in ('운영에 반영했어?', '운영에 반영해도 되는지 알려줘', '운영에는 반영하지 말고 확인만 해', ''):
+            with self.subTest(prompt=prompt):
+                self.assertIn('does not explicitly authorize', guard.decide(self.event(sql, prompt)))
+        for marker in ({'agent_id': 'a1'}, {'isSidechain': True}, {'agent_type': 'subagent'}):
+            with self.subTest(marker=marker):
+                self.assertIn('does not explicitly authorize', guard.decide(self.event(sql, '운영에 반영해', **marker)))
+        with patch.dict(os.environ, {'ACE_DISPATCH_CHILD': '1'}):
+            self.assertIn('does not explicitly authorize', guard.decide(self.event(sql, '운영에 반영해')))
+
+    def test_exec_of_a_procedure_needs_approval_on_a_protected_db(self):
+        self.assertIn('does not explicitly authorize', guard.decide(self.event('EXEC SP_FIXTURE_SELECT @K = 1')))
+        self.assertIsNone(guard.decide(self.event('EXEC SP_FIXTURE_SELECT @K = 1', '운영에서 실행해')))
+        self.assertIsNone(guard.decide(self.event('EXEC SP_FIXTURE_SELECT @K = 1', name=TEST_MCP)))
+
+    def test_update_or_delete_without_where_needs_the_whole_table(self):
+        for sql in ('UPDATE XX100T SET QTY = 0', 'DELETE FROM XX100T'):
+            with self.subTest(sql=sql):
+                self.assertIn('without WHERE', guard.decide(self.event(sql, '운영에 반영해')))
+                self.assertIsNone(guard.decide(self.event(sql, '운영 XX100T 전체에 반영해')))
+
+    def test_antigravity_child_conversation_cannot_approve(self):
+        event = {'toolCall': {'name': 'call_mcp_tool', 'args': {
+            'ServerName': 'mssql_PROD_ERP', 'ToolName': 'run_sql_query',
+            'Arguments': {'query': "UPDATE XX100T SET QTY = 0 WHERE DOCNO = 'A1'"}}},
+            'lastUserInput': '운영에 반영해', 'conversationId': 'c1'}
+        self.assertIsNone(guard.decide(ag.ag_guard_event(event)))
+        self.assertIsNotNone(guard.decide(ag.ag_guard_event({**event, 'isSubagent': True})))
+        self.assertIsNotNone(guard.decide(ag.ag_guard_event({**event, 'parentConversationId': 'root'})))
+
+
+class RouteTests(Base):
+    def test_sqlcmd_target_is_matched_against_the_registry(self):
+        self.registry(PROD_ERP={'server': 'prod-host', 'database': 'ERP'},
+                      TEST_ERP={'server': 'test-host,1433', 'database': 'ERP'})
+        write = 'UPDATE XX100T SET QTY = 0 WHERE DOCNO = 1'
+        # the same database name on the test server is not the protected one
+        self.assertIsNone(guard.decide(self.shell('sqlcmd -S test-host -d ERP -Q "%s"' % write)))
+        self.assertIn('does not explicitly authorize',
+                      guard.decide(self.shell('sqlcmd -S prod-host -d ERP -Q "%s"' % write)))
+        self.assertIsNone(guard.decide(self.shell('sqlcmd -S prod-host -d ERP -Q "%s"' % write, 'PROD_ERP에 반영해')))
+        self.assertEqual(guard.decide(self.shell('sqlcmd -S prod-host -Q "%s"' % write)), guard.BAD_TARGET)
+        self.assertIsNone(guard.decide(self.shell('sqlcmd -S other-host -Q "%s"' % write)))
+        self.assertIsNone(guard.decide(self.shell('Invoke-Sqlcmd -ServerInstance prod-host -Database ERP '
+                                                  '-Query "SELECT 1"')))
+
+    def test_another_alias_of_the_protected_database_is_protected(self):
+        self.registry(PROD_ERP={'server': 'prod-host', 'database': 'ERP'},
+                      PROD_COPY={'server': 'PROD-HOST', 'database': 'erp'})
+        sql = "UPDATE XX100T SET QTY = 0 WHERE DOCNO = 'A1'"
+        self.assertIn('does not explicitly authorize',
+                      guard.decide(self.event(sql, name='mcp__mssql_PROD_COPY__mssql_run_sql_query')))
+
+    def test_broken_registry_fails_closed_only_with_protection(self):
+        (self.dir / 'connections.json').write_text('{"connections": []}', encoding='utf-8')
+        self.assertEqual(guard.decide(self.event('UPDATE XX100T SET QTY = 0 WHERE DOCNO = 1')), guard.BAD_CONFIG)
+        self.assertIsNone(guard.decide(self.event('SELECT 1')))
+        self.config.write_text('{"protected_db":[]}', encoding='utf-8')
+        self.assertIsNone(guard.decide(self.event('UPDATE XX100T SET QTY = 0 WHERE DOCNO = 1')))
+
+
+if __name__ == '__main__':
+    unittest.main()

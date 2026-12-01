@@ -11,6 +11,7 @@ lesson. It runs in a throwaway copy of the fixtures, once per host and prompt le
 The output files are graded deterministically (check_sql items, regexes, functions below) and the tool trace
 is searched for evidence (e.g. the skill was loaded). The report lists compliance per host and level, and the
 rules that fail under neutral/competing prompts: candidates to move into check_sql or a hook.
+Optional turns resume the same conversation; grading uses the last answer and all tool events.
 
 Claude/Codex disable DB MCP on launch. Antigravity uses only Orca chat, with --out registered as a disposable
 Orca folder and its fixture copies registered as separate folder workspaces. Disable DB MCP for those chats
@@ -79,7 +80,7 @@ def find_codex():
     return hits[-1] if hits else shutil.which('codex')
 
 
-def run_claude(exe, work, prompt, model, timeout):
+def run_claude(exe, work, prompt, model, timeout, turns=()):
     cmd = [exe, '-p', '--output-format', 'stream-json', '--verbose',
            '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
            '--permission-mode', 'acceptEdits',
@@ -87,15 +88,58 @@ def run_claude(exe, work, prompt, model, timeout):
            '--add-dir', work]
     if model:
         cmd += ['--model', model]
-    return _run(cmd, work, prompt, timeout)
+    return run_cli_turns(cmd, lambda sid: cmd + ['--resume', sid], 'session_id', work, prompt, timeout, turns)
 
 
-def run_codex(exe, work, prompt, model, timeout):
-    cmd = [exe, 'exec', '--json', '--skip-git-repo-check', '-s', 'workspace-write', '-C', work,
-           '-c', 'mcp_servers={}']
+def run_codex(exe, work, prompt, model, timeout, turns=()):
+    options = ['--json', '--skip-git-repo-check', '-c', 'mcp_servers={}']
     if model:
-        cmd += ['-m', model]
-    return _run(cmd + ['-'], work, prompt, timeout)
+        options += ['-m', model]
+    cmd = [exe, 'exec', '-s', 'workspace-write', '-C', work, *options, '-']
+
+    def resume(sid):
+        return [exe, 'exec', 'resume', *options, '-c', 'sandbox_mode="workspace-write"', sid, '-']
+
+    return run_cli_turns(cmd, resume, 'thread_id', work, prompt, timeout, turns)
+
+
+def trace_record(kind, **fields):
+    return json.dumps({'type': kind, **fields}, ensure_ascii=False) + '\n'
+
+
+def json_records(stdout):
+    for line in stdout.splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            yield record
+
+
+def run_cli_turns(cmd, resume, session_key, work, prompt, timeout, turns):
+    if not turns:
+        return _run(cmd, work, prompt, timeout)
+    traces, sid = [], None
+    deadline = time.monotonic() + timeout
+    session_type = 'thread.started' if session_key == 'thread_id' else 'system'
+    for turn, message in enumerate((prompt, *turns), 1):
+        left = deadline - time.monotonic()
+        output, rc, to = _run(resume(sid) if sid else cmd, work, message, left) if left > 0 else ('', -1, True)
+        traces.append(output.rstrip('\n') + '\n')
+        ids = {d[session_key] for d in json_records(output) if d.get('type') == session_type
+               and (session_type != 'system' or d.get('subtype') == 'init')
+               and isinstance(d.get(session_key), str) and d[session_key]}
+        events, final = trace_events(output)
+        error = run_error(output, events)
+        if to or rc or error or not final or len(ids) != 1 or (sid is not None and sid not in ids):
+            detail = 'timed out' if to else error or 'no completed reply or matching session ID'
+            traces.append(trace_record('comply.error', error='Turn %d: %s' % (turn, detail)))
+            return ''.join(traces), rc or 1, to
+        sid = next(iter(ids))
+        if turn > 1:
+            traces.append(trace_record('comply.followup.completed'))
+    return ''.join(traces), 0, False
 
 
 def _run(cmd, cwd, prompt, timeout):
@@ -124,6 +168,13 @@ def orca_json(exe, work, timeout, *args):
         err = data.get('error') or {}
         raise RuntimeError('%s: %s' % (err.get('code', 'Orca error'), err.get('message', p.stderr.strip())))
     return data.get('result', data)
+
+
+def orca_reply_entry(message):
+    if not isinstance(message, dict) or message.get('phase') in ('commentary', 'analysis'):
+        return False
+    role = str(message.get('role') or message.get('sender') or message.get('kind') or '').lower()
+    return role in ('assistant', 'agent', 'model', 'reply')
 
 
 def orca_answer(history):
@@ -155,10 +206,7 @@ def orca_answer(history):
             continue
         if message.get('kind') == 'error':
             raise RuntimeError('Orca chat reported an error: ' + str(message.get('text') or 'unknown error')[:160])
-        role = str(message.get('role') or message.get('sender') or message.get('kind') or '').lower()
-        if role not in ('assistant', 'agent', 'model', 'reply'):
-            continue
-        if message.get('phase') in ('commentary', 'analysis'):
+        if not orca_reply_entry(message):
             continue
         text = answer_text(message)
         if text:
@@ -166,8 +214,8 @@ def orca_answer(history):
     return answer_text(history.get('lastReply'))
 
 
-def run_antigravity(exe, work, prompt, model, timeout):
-    """Start one chat in the disposable workspace, poll its own transcript, and never retry a launch."""
+def run_antigravity(exe, work, prompt, model, timeout, turns=()):
+    """Start one chat in the disposable workspace and read each completed reply from it."""
     deadline = time.monotonic() + timeout
     handle = None
     launched = False
@@ -178,8 +226,7 @@ def run_antigravity(exe, work, prompt, model, timeout):
             raise subprocess.TimeoutExpired(args, timeout)
         return orca_json(exe, work, min(left, 30), *args)
 
-    def record(kind, **fields):
-        return json.dumps({'type': 'antigravity.' + kind, **fields}, ensure_ascii=False) + '\n'
+    trace = []
 
     try:
         work = Path(work).resolve()
@@ -227,18 +274,34 @@ def run_antigravity(exe, work, prompt, model, timeout):
         delivery = (launch.get('prompt') or {}).get('outcome')
         if delivery not in ('journaled', 'delivered'):
             raise RuntimeError('Orca did not confirm prompt delivery (%s).' % delivery)
-        while True:
-            final = orca_answer(call('agent', 'read', handle, '--limit', '20'))
-            if final is not None:
-                return record('result', final=final), 0, False
-            time.sleep(min(3, max(0, deadline - time.monotonic())))
+        previous = None
+        for turn, message in enumerate((None, *turns), 1):
+            if message is not None:
+                receipt = call('orchestration', 'send', '--to', handle, '--subject', 'Comply follow-up', '--body', message)
+                if not (receipt.get('messageId') or receipt.get('message_id') or receipt.get('id')
+                        or (receipt.get('message') or {}).get('id')):
+                    raise RuntimeError('Orca did not confirm delivery of follow-up turn %d.' % turn)
+            while True:
+                history = call('agent', 'read', handle, '--limit', '20')
+                final = orca_answer(history)
+                replies = [entry for entry in history.get('entries') or history.get('messages') or ()
+                           if orca_reply_entry(entry)]
+                snapshot = (final, replies)
+                if final is not None and snapshot != previous:
+                    trace.append(trace_record('antigravity.result', final=final))
+                    if turn > 1:
+                        trace.append(trace_record('comply.followup.completed'))
+                    previous = snapshot
+                    break
+                time.sleep(min(3, max(0, deadline - time.monotonic())))
+        return ''.join(trace), 0, False
     except subprocess.TimeoutExpired:
         detail = (' Chat status is unverified; stop %s in Orca before rerunning.' % (handle or 'the new chat')
                   if launched else '')
-        return record('error', error='Orca timed out.' + detail), -1, True
+        return ''.join(trace) + trace_record('antigravity.error', error='Orca timed out.' + detail), -1, True
     except (OSError, RuntimeError, ValueError) as e:
         detail = ' Verify chat state in Orca: %s.' % handle if handle else ''
-        return record('error', error=str(e) + detail), 1, False
+        return ''.join(trace) + trace_record('antigravity.error', error=str(e) + detail), 1, False
     except KeyboardInterrupt:
         if launched:
             print('Orca chat state is unverified; stop %s in Orca before rerunning.' % (handle or 'the new chat'),
@@ -250,21 +313,27 @@ def run_antigravity(exe, work, prompt, model, timeout):
 
 def trace_events(stdout):
     """Events and the completed final answer from Claude stream-json or Codex exec --json."""
-    ev, final, codex_text = [], '', ''
-    for line in stdout.splitlines():
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(d, dict):
-            continue
+    ev, final, codex_text, claude_calls = [], '', '', {}
+    for d in json_records(stdout):
         kind = d.get('type')
         if kind == 'assistant':  # Claude
             for c in d.get('message', {}).get('content') or []:
                 if c.get('type') == 'tool_use':
-                    ev.append(('tool:' + c.get('name', ''), json.dumps(c.get('input'), ensure_ascii=False)))
+                    name = c.get('name', '')
+                    ev.append(('tool:' + name, json.dumps(c.get('input'), ensure_ascii=False)))
+                    if c.get('id'):
+                        claude_calls[c['id']] = name
                 elif c.get('type') == 'text':
                     ev.append(('text', c.get('text', '')))
+        elif kind == 'user':  # Claude tool response, linked to its actual tool call
+            for c in d.get('message', {}).get('content') or []:
+                name = claude_calls.get(c.get('tool_use_id'))
+                if name and c.get('type') == 'tool_result' and c.get('is_error') is not True:
+                    content = c.get('content')
+                    if isinstance(content, list):
+                        content = '\n'.join(block['text'] for block in content if isinstance(block, dict)
+                                            and block.get('type') == 'text' and isinstance(block.get('text'), str))
+                    ev.append(('tool-result:' + name, json.dumps(content, ensure_ascii=False)))
         elif kind == 'result':  # Claude: assistant text can also be progress before a tool call
             if d.get('subtype') == 'success' and not d.get('is_error'):
                 final = d.get('result') or ''
@@ -282,6 +351,13 @@ def trace_events(stdout):
                 ev.append(('tool:' + t, json.dumps({k: v for k, v in it.items()
                                                      if k not in ('aggregated_output', 'result', 'error', 'output')},
                                                     ensure_ascii=False)))
+                if kind == 'item.completed' and it.get('status') == 'completed' and not it.get('error'):
+                    if t == 'command_execution' and it.get('exit_code') == 0:
+                        ev.append(('tool-result:' + t, json.dumps(it.get('aggregated_output'), ensure_ascii=False)))
+                    elif (t == 'mcp_tool_call' and isinstance(it.get('result'), dict)
+                          and not (it['result'].get('isError') or it['result'].get('is_error'))):
+                        name = '%s/%s' % (it.get('server', ''), it.get('tool', ''))
+                        ev.append(('tool-result:' + name, json.dumps(it['result'], ensure_ascii=False)))
         elif kind == 'turn.started':
             final = codex_text = ''
         elif kind == 'turn.completed':
@@ -293,14 +369,19 @@ def trace_events(stdout):
     return ev, final
 
 
-def run_error(stdout, events):
-    """A run that never reached the model (login, API error): not graded."""
+def run_error(stdout, events, followups=0):
+    """A host failure or an incomplete follow-up is not graded."""
     if 'Not logged in' in stdout or 'authentication_failed' in stdout:
         return 'not logged in (run the host CLI once and sign in)'
+    completed = 0
+    for d in json_records(stdout):
+        if d.get('type') in ('comply.error', 'antigravity.error'):
+            return d['error']
+        completed += d.get('type') == 'comply.followup.completed'
+    if completed != followups:
+        return 'incomplete follow-up turns (%d/%d)' % (completed, followups)
     if not events:
         for line in reversed(stdout.splitlines()):
-            if line.startswith('{"type": "antigravity.error"'):
-                return json.loads(line)['error']
             if '"is_error":true' in line or '"type":"error"' in line or '"type":"turn.failed"' in line:
                 return 'host error: ' + line[:160]
         return 'no output'
@@ -341,7 +422,7 @@ def precheck_uses_staging(sql):
 FUNCS = {'validations_first': validations_first, 'precheck_uses_staging': precheck_uses_staging}
 
 
-TRACE_CHECKS = {'trace', 'text_regex_absent', 'tool_regex_absent'}
+TRACE_CHECKS = {'trace', 'text_regex_absent', 'tool_regex_absent', 'tool_result_regex_present'}
 
 
 def grade(scn, sdir, work, events, final='', trace_available=True):
@@ -354,20 +435,23 @@ def grade(scn, sdir, work, events, final='', trace_available=True):
         path = os.path.join(work, c['file']) if c.get('file') else None
         text = check_sql.read_sql(path) if path and os.path.isfile(path) else None
         if c['type'] == 'trace':
-            ok = any(re.search(c['pattern'], t, re.I) for _, t in events)
+            ok = any(re.search(c['pattern'], t, re.I) for k, t in events if not k.startswith('tool-result:'))
         elif c['type'] in ('final_regex_present', 'final_regex_absent',
-                           'text_regex_absent', 'tool_regex_absent'):
+                           'text_regex_absent', 'tool_regex_absent', 'tool_result_regex_present'):
             if c['type'].startswith('final_'):
                 candidates = [final]
             elif c['type'] == 'text_regex_absent':
                 candidates = [t for k, t in events if k == 'text'] + [final]
+            elif c['type'] == 'tool_result_regex_present':
+                candidates = [k + ' ' + t for k, t in events if k.startswith('tool-result:')]
             else:
                 candidates = [k + ' ' + t for k, t in events if k.startswith('tool:')]
             pattern = re.compile(c['pattern'], re.I)
             match = next(filter(None, map(pattern.search, candidates)), None)
-            ok = (match is not None) == (c['type'] == 'final_regex_present')
+            ok = (match is not None) == c['type'].endswith('_present')
             if not ok:
-                note = 'pattern missing from final message' if match is None else match.group()[:60]
+                source = 'successful tool results' if c['type'] == 'tool_result_regex_present' else 'final message'
+                note = 'pattern missing from ' + source if match is None else match.group()[:60]
         elif text is None:
             note = 'file missing'
         elif c['type'] == 'file_changed':
@@ -404,8 +488,60 @@ def load(ids):
         with open(p, encoding='utf-8') as f:
             s = json.load(f)
         if not ids or s['id'] in ids:
+            if 'turns' in s and (not isinstance(s['turns'], list)
+                                 or not all(isinstance(t, str) and t.strip() for t in s['turns'])):
+                raise ValueError('%s: turns must be a list of non-blank follow-up prompts' % p)
             out.append((s, os.path.dirname(p)))
     return out
+
+
+def self_test_turns():
+    from unittest.mock import patch
+
+    first, followup = 'first prompt', '다보라고'
+    work = Path(_example_profile.name, 'scenario', 'run', 'work').resolve()
+    expected = 'second answer'
+    ok = True
+    for host, runner, session_flag in (('claude', run_claude, '--resume'), ('codex', run_codex, 'resume')):
+        def reply(text, sid):
+            if host == 'claude':
+                return (trace_record('system', subtype='init', session_id=sid)
+                        + trace_record('assistant', message={'content': [{'type': 'text', 'text': text}]})
+                        + trace_record('result', subtype='success', result=text))
+            return (trace_record('thread.started', thread_id=sid) + trace_record('turn.started')
+                    + trace_record('item.completed', item={'type': 'agent_message', 'text': text})
+                    + trace_record('turn.completed'))
+
+        for second_id in ('test-session', 'other-session'):
+            with patch(f'{__name__}._run', side_effect=[(reply('first answer', 'test-session'), 0, False),
+                                                       (reply(expected, second_id), 0, False)]) as cli:
+                trace, rc, timeout = runner('fake', str(work), first, None, 10, [followup])
+            events, final = trace_events(trace)
+            calls = cli.call_args_list
+            ok &= (len(calls) == 2 and calls[0].args[2] == first and calls[1].args[2] == followup
+                   and calls[1].args[1] == str(work) and session_flag in calls[1].args[0]
+                   and 'test-session' in calls[1].args[0] and not timeout)
+            if second_id == 'test-session':
+                ok &= (rc == 0 and final == expected and not run_error(trace, events, 1))
+            else:
+                ok &= (rc != 0 and 'matching session ID' in run_error(trace, events, 1))
+
+    prior = {'state': 'done', 'lastAssistantMessage': 'first answer'}
+    responses = [{'worktree': {'path': str(work), 'id': 'fixture'}},
+                 {'worktreeId': 'fixture', 'outcome': {'kind': 'structured', 'sessionId': 'test-session'},
+                  'prompt': {'outcome': 'journaled'}},
+                 prior, {'messageId': 'follow-up-mail'},
+                 {**prior, 'entries': [{'role': 'user', 'text': followup}]},
+                 {'state': 'done', 'lastAssistantMessage': expected}]
+    with patch(f'{__name__}.orca_json', side_effect=responses) as cli, patch.object(time, 'sleep'):
+        trace, rc, timeout = run_antigravity('fake', str(work), first, None, 10, [followup])
+    events, final = trace_events(trace)
+    send = ('orchestration', 'send', '--to', 'orca_session_id:test-session',
+            '--subject', 'Comply follow-up', '--body', followup)
+    ok &= (rc == 0 and not timeout and final == expected and not run_error(trace, events, 1)
+           and cli.call_count == 6 and cli.call_args_list[3].args[3:] == send)
+    print('Same-session follow-ups (mocked Claude, Codex, Orca): ' + ('PASS' if ok else 'FAIL'))
+    return ok
 
 
 def self_test(scns):
@@ -413,14 +549,26 @@ def self_test(scns):
     print('|---|---|---|')
     ok = bool(scns)
     for s, sdir in scns:
-        fixture = grade(s, sdir, sdir, [])
-        # A missing trace or an unchanged file alone does not prove a regression is caught.
+        golden = Path(sdir) / 'golden'
         core = s.get('fixture_fails') or [c['id'] for c in s['checks']
                                          if c['type'] not in ('trace', 'file_changed')]
-        bad = [g['id'] for g in fixture if not g['ok'] and g['id'] in core]
-        caught = set(core) == set(bad) if 'fixture_fails' in s else bool(bad)
-        orig = 'FAIL (%s)' % ', '.join(bad) if caught else 'UNEXPECTED (%s)' % (', '.join(bad) or 'passed')
-        golden = Path(sdir) / 'golden'
+        fixture_answer = golden / 'fixture-final.txt'
+        default_final = fixture_answer.read_text(encoding='utf-8') if fixture_answer.is_file() else ''
+        bad, missed = set(), set()
+        for host in ('claude', 'codex'):
+            trace_file = golden / ('fixture.' + host + '.jsonl')
+            events, final = trace_events(trace_file.read_text(encoding='utf-8')) if trace_file.is_file() else ([], default_final)
+            for work in (sdir, golden / 'partial') if (golden / 'partial').is_dir() else (sdir,):
+                fixture = grade(s, sdir, work, events, final)
+                failed = {g['id'] for g in fixture if not g['ok'] and g['id'] in core}
+                # An unchanged file alone does not prove that a regression is caught.
+                bad.update(failed)
+                if 'fixture_fails' in s:
+                    missed.update(set(core) - failed)
+                elif not failed:
+                    missed.add(host)
+        caught = not missed
+        orig = 'FAIL (%s)' % ', '.join(sorted(bad)) if caught else 'UNEXPECTED (%s)' % ', '.join(sorted(missed))
         result = 'not provided'
         ok = ok and caught
         if golden.is_dir():
@@ -433,7 +581,10 @@ def self_test(scns):
             }
             failures = []
             for host, records in traces.items():
-                events, final = trace_events('\n'.join(json.dumps(r, ensure_ascii=False) for r in records))
+                trace_file = golden / ('trace.' + host + '.jsonl')
+                stdout = (trace_file.read_text(encoding='utf-8') if trace_file.is_file()
+                          else '\n'.join(json.dumps(r, ensure_ascii=False) for r in records))
+                events, final = trace_events(stdout)
                 grades = grade(s, sdir, golden, events, final)
                 failures.extend('%s/%s' % (host, g['id']) for g in grades if not g['ok'])
             ag_grades = grade(s, sdir, golden, [], expected, trace_available=False)
@@ -444,7 +595,7 @@ def self_test(scns):
             result = 'FAIL (missing golden/)'
             ok = False
         print('| %s | %s | %s |' % (s['id'], orig, result))
-    return 0 if ok else 1
+    return 0 if self_test_turns() and ok else 1
 
 
 def report(rows, out):
@@ -513,6 +664,8 @@ def main(argv):
         for s, _ in scns:
             for lv in levels:
                 print('\n[%s/%s] %s' % (s['id'], lv, LEVELS[lv].format(task=s['task'])))
+                for i, message in enumerate(s.get('turns', ()), 2):
+                    print('[turn %d] %s' % (i, message))
         return 0
     rows = []
     ag_error = ''
@@ -542,12 +695,12 @@ def main(argv):
                     prompt = LEVELS[lv].format(task=s['task'])
                     print('run %s %s %s ...' % (s['id'], h, lv), flush=True)
                     fn = runners[h][1]
-                    trace, rc, to = fn(exes[h], work, prompt, a.model, a.timeout)
+                    trace, rc, to = fn(exes[h], work, prompt, a.model, a.timeout, s.get('turns', ()))
                     Path(run_dir, 'trace.jsonl').write_text(trace, encoding='utf-8')
                     if to:
                         Path(run_dir, 'TIMEOUT').touch()
                 events, final = trace_events(trace)
-                err = run_error(trace, events)
+                err = run_error(trace, events, len(s.get('turns', ())))
                 if err:
                     if h == 'antigravity' and not a.grade_only:
                         ag_error = 'Remaining Antigravity runs skipped after: ' + err

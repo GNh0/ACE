@@ -5,6 +5,8 @@ python check_designer.py <X.Designer.cs | X.cs> [--original <orig_copy>] [--proj
 Final line: 'ACE-CHECK: PASS <passed>/<judged>' or 'ACE-CHECK: FAIL <passed>/<judged>'. Exits 1 on any failure.
 """
 import argparse
+from collections import Counter
+import difflib
 import io
 import json
 import os
@@ -80,11 +82,12 @@ def point_of(v):
 class Designer(object):
     def __init__(self, text):
         self.types, self.props, self.parent, self.cols, self.events, self.main = {}, {}, {}, {}, [], {}
+        self.parent_line = {}
         self.summ = {c: s for c, s in re.findall(r'this\.(\w+)\.Summary\.AddRange\((.*?)\}\);', text, re.S)}
         self.has_count = 'SummaryItemType.Count' in text
         lines = text.split('\n')
         start = next((i for i, l in enumerate(lines) if 'void InitializeComponent' in l), 0)
-        view = None
+        view = owner = None
         for i in range(start, len(lines)):
             l, n = lines[i], i + 1
             if view:
@@ -92,6 +95,12 @@ class Designer(object):
                     self.cols[view].append((c, n))
                 if '}' in l:
                     view = None
+                continue
+            if owner:  # inside Controls.AddRange(new Control[] { ... })
+                for c in re.findall(r'this\.(\w+)', l):
+                    self.parent[c], self.parent_line[c] = owner, n
+                if '}' in l:
+                    owner = None
                 continue
             m = re.match(r'\s*this\.(\w+)\s*=\s*new\s+([\w.]+)\s*\(', l)
             if m:
@@ -104,9 +113,17 @@ class Designer(object):
                 if '}' in l:
                     view = None
                 continue
+            m = re.match(r'\s*this\.(?:(\w+)\.)?Controls\.AddRange\(', l)
+            if m:
+                owner = m.group(1) or 'this'
+                for c in re.findall(r'this\.(\w+)', l.split('{', 1)[-1]):
+                    self.parent[c], self.parent_line[c] = owner, n
+                if '}' in l:
+                    owner = None
+                continue
             m = re.match(r'\s*this\.(?:(\w+)\.)?Controls\.Add\(this\.(\w+)\)', l)
             if m:
-                self.parent[m.group(2)] = m.group(1) or 'this'
+                self.parent[m.group(2)], self.parent_line[m.group(2)] = m.group(1) or 'this', n
                 continue
             m = re.match(r'\s*this\.([\w.]+?)\s*\+=', l)
             if m:
@@ -162,30 +179,57 @@ class Designer(object):
 def find_project(path):
     d = os.path.dirname(os.path.abspath(path))
     while d and os.path.dirname(d) != d:
-        if any(f.endswith('.sln') for f in os.listdir(d)):
-            return d
+        try:
+            if any(f.endswith('.sln') for f in os.listdir(d)):
+                return d
+        except OSError:  # an unreadable parent folder is not a solution
+            pass
         d = os.path.dirname(d)
     return None
 
 
+_PROJECTS = {}  # one solution scan per run: the Stop hook checks several files of the same solution
+
+
+def scan_project(root):
+    """{path: text} of the solution's .cs files (no backups or build folders) and whether any could not be read."""
+    key = os.path.normcase(os.path.abspath(root))
+    if key not in _PROJECTS:
+        texts, broken = {}, []
+        for d, dirs, files in os.walk(root, onerror=broken.append):
+            dirs[:] = [x for x in dirs if x.lower() not in ('bin', 'obj', 'backup', '.svn', '.git', 'packages')]
+            for f in files:
+                if f.lower().endswith('.cs') and 'BAK' not in f.upper():
+                    p = os.path.join(d, f)
+                    try:
+                        texts[os.path.normcase(os.path.abspath(p))] = read_text(p)
+                    except (OSError, ValueError):
+                        broken.append(p)
+        _PROJECTS[key] = (texts, bool(broken))
+    return _PROJECTS[key]
+
+
 def project_info(root, self_path):
-    """(생성자 기본 크기, 프로젝트 화면들의 그리드 이름 접미어)"""
+    """(constructor default sizes, grid suffixes of the project's screens, identifiers of the other .cs files or None
+    when the solution is unknown or not fully readable)"""
     defaults, suffixes = {}, set()
     if not root:
-        return defaults, suffixes
+        return defaults, suffixes, None
+    texts, broken = scan_project(root)
     me = os.path.normcase(os.path.abspath(self_path))
-    for d, dirs, files in os.walk(root):
-        dirs[:] = [x for x in dirs if x.lower() not in ('bin', 'obj', 'backup', '.svn', '.git', 'packages')]
-        for f in files:
-            p = os.path.join(d, f)
-            if CTRL_PREFIX and f.startswith(CTRL_PREFIX) and f.endswith('.cs') and not f.lower().endswith('.designer.cs'):  # 프로필의 컨트롤 라이브러리 소스
-                m = re.search(r'^\s*base\.Size\s*=\s*new\s+(?:System\.Drawing\.)?Size\((\d+),\s*(\d+)\)', read_text(p),
-                              re.M)
-                if m:
-                    defaults[f[:-3]] = (int(m.group(1)), int(m.group(2)))
-            elif f.lower().endswith('.designer.cs') and os.path.normcase(p) != me and 'BAK' not in f.upper():
-                suffixes |= set(re.findall(r'this\.grd(\w+)\.MainView\s*=', read_text(p)))
-    return defaults, suffixes
+    words = set()
+    for p, text in texts.items():
+        f = os.path.basename(p)
+        if p == me:
+            continue
+        words.update(re.findall(r'\w+', text))
+        if CTRL_PREFIX and f.lower().startswith(CTRL_PREFIX.lower()) and not f.lower().endswith('.designer.cs'):
+            m = re.search(r'^\s*base\.Size\s*=\s*new\s+(?:System\.Drawing\.)?Size\((\d+),\s*(\d+)\)', text, re.M)
+            if m:  # 프로필의 컨트롤 라이브러리 소스
+                defaults[os.path.splitext(f)[0]] = (int(m.group(1)), int(m.group(2)))
+        elif f.lower().endswith('.designer.cs'):
+            suffixes |= set(re.findall(r'this\.grd(\w+)\.MainView\s*=', text))
+    return defaults, suffixes, None if broken else words
 
 
 def first_locked(d, v):
@@ -203,7 +247,7 @@ def first_locked(d, v):
     return min(vis)[1] if vis else None
 
 
-def check_designer(raw, orig, sibs, defaults, proj_suffixes):
+def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
     d = Designer(raw)
     o = Designer(orig) if orig is not None else None
     # 이름은 새 컨트롤만, 배치·크기·정렬은 새 컨트롤과 속성을 바꾼 기존 컨트롤만 판정한다
@@ -214,6 +258,25 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
 
     def item(name, ls, note='', st=FAIL):
         r.append((st if ls else PASS, name, sorted(set(ls)), note))
+
+    # Phantom members (a regenerated Designer kept a property the library does not have): on the project's own control
+    # types, a property name found in no other .cs file of the solution and not in the original fails; when the
+    # solution is unknown or could not be read completely, a name absent from the siblings is only listed.
+    known = set(re.findall(r'\w+', orig or '')) | {w for x in sibs for p in x.props.values() for k in p
+                                                   for w in k.split('.')}
+    bad, unsure = [], []
+    for n in d.types:
+        if not (CTRL_PREFIX and d.typ(n).lower().startswith(CTRL_PREFIX.lower())):
+            continue
+        for k, (_, ln) in d.props.get(n, {}).items():
+            leaf = k.split('.')[-1]
+            if leaf not in known and (proj_words is None or leaf not in proj_words):
+                (bad if proj_words is not None else unsure).append((ln, '%s.%s' % (n, k)))
+    item('No phantom members (absent from the target solution and the original)', [x[0] for x in bad],
+         ', '.join(x[1] for x in bad[:8]))
+    if unsure:
+        r.append((CHECK, 'Unverified members (solution not scanned or not fully readable)', [x[0] for x in unsure],
+                  ', '.join(x[1] for x in unsure[:8])))
 
     bad, notes = [], []
     for n in new:
@@ -426,6 +489,35 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes):
          ', '.join(e for e, _ in d.events if e not in old_ev)[:200])
 
     if o:
+        # Existing layout kept unless asked: listed for the report, never a failure (the user may have asked by
+        # picture or position, "2번꺼 넓혀줘", which no checker can read).
+        moved, crossed, resized = [], [], []
+        groups = [g for g in o.types if g in d.types and re.search(r'Group|Panel|Tab', o.typ(g))]
+
+        def inside(x, n, g):
+            a, b = point_of(x.prop(n, 'Location')[0]), x.size(n, defaults)
+            ga, gb = point_of(x.prop(g, 'Location')[0]), x.size(g, defaults)
+            if not (a and b and ga and gb) or x.parent.get(n) != x.parent.get(g):
+                return None
+            return ga[0] <= a[0] and a[0] + b[0] <= ga[0] + gb[0] and ga[1] <= a[1] and a[1] + b[1] <= ga[1] + gb[1]
+        for n in d.types:
+            if n not in o.types:
+                continue
+            if o.parent.get(n) and d.parent.get(n) and o.parent[n] != d.parent[n]:
+                moved.append((d.parent_line.get(n) or d.line(n), '%s(%s→%s)' % (n, o.parent[n], d.parent[n])))
+            for g in groups:
+                was, now = inside(o, n, g), inside(d, n, g)
+                if g != n and None not in (was, now) and was != now:
+                    crossed.append((d.prop(n, 'Location')[1] or d.line(n), '%s %s %s' % (n, 'into' if now else 'out of', g)))
+            a, b = o.size(n, defaults), d.size(n, defaults)
+            if a and b and a != b:
+                resized.append((d.prop(n, 'Size')[1] or d.line(n), '%s %dx%d→%dx%d' % (n, a[0], a[1], b[0], b[1])))
+        for name, rows in (('Existing control moved to another parent', moved),
+                           ('Existing control crossed a group boundary', crossed),
+                           ('Existing control size changed', resized)):
+            if rows:
+                r.append((CHECK, name, [x[0] for x in rows], ', '.join(x[1] for x in rows[:6])
+                          + '. Keep unless the user asked for it'))
         for n in d.types:
             if n not in o.types:
                 continue
@@ -458,32 +550,30 @@ CS_RULES = [
 ]
 
 
-def no_brace(lines):
-    out = []
-    for i, l in enumerate(lines):
-        s = re.sub(r'//.*', '', l).strip()
-        m = re.match(r'(else\s+if|if|for|foreach|while)\s*\((.*)\)\s*(.*)$', s)
-        if m and m.group(2).count('(') == m.group(2).count(')'):
-            tail = m.group(3)
-            nxt = next((x.strip() for x in lines[i + 1:] if x.strip()), '')
-            # Same-line one-liner (`if (...) return;`) is allowed; next-line body requires braces
-            if not tail and not nxt.startswith('{'):
-                out.append(i)
-        elif s == 'else' and not next((x.strip() for x in lines[i + 1:] if x.strip()), '').startswith(('{', 'if')):
-            out.append(i)
-    return out
-
-
 def check_cs(raw, orig):
+    """Code-behind rules on added lines only: a multiset diff, so a second copy of an existing line counts as added."""
     lines = raw.split('\n')
-    old = set(x.strip() for x in orig.split('\n')) if orig is not None else set()
-    added = [i for i, l in enumerate(lines) if l.strip() not in old and not l.strip().startswith('//')]
+    if orig is None:
+        added = [i for i, l in enumerate(lines) if not l.strip().startswith('//')]
+    else:
+        old, new = [x.strip() for x in orig.split('\n')], [x.strip() for x in lines]
+        left, kept = Counter(old), set()
+        for tag, _, _, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+            if tag == 'equal':
+                kept.update(range(j1, j2))
+                for j in range(j1, j2):
+                    left[new[j]] -= 1
+        added = []
+        for j, x in enumerate(new):
+            if j in kept:
+                continue
+            if left[x] > 0:
+                left[x] -= 1  # a moved line
+            elif not x.startswith('//'):
+                added.append(j)
     r = []
     for st, name, pat in CS_RULES:
-        if pat is None:
-            hit = [i + 1 for i in no_brace(lines) if i in set(added)]
-        else:
-            hit = [i + 1 for i in added if re.search(pat, lines[i])]
+        hit = [i + 1 for i in added if re.search(pat, lines[i])]
         if not hit and st == CHECK:
             continue
         r.append((st if hit else PASS, name, hit, ''))
@@ -513,11 +603,11 @@ def run(path, original=None, project=None, siblings=(), orig_text=None):
     if not path.lower().endswith('.designer.cs'):
         return check_cs(raw, orig), 'cs'
     root = project or find_project(path)
-    found, suffixes = project_info(root, path)
+    found, suffixes, words = project_info(root, path)
     defaults = dict(DEFAULTS)
     defaults.update(found)
     sibs = [Designer(read_text(s)) for s in siblings]
-    return check_designer(raw, orig, sibs, defaults, suffixes), 'designer(defaults: %s)' % (
+    return check_designer(raw, orig, sibs, defaults, suffixes, words), 'designer(defaults: %s)' % (
         'source' if found else 'builtin')
 
 

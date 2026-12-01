@@ -1,0 +1,10 @@
+지시: ① 새 조회 SP 작성 ② 기존 호출에 closeYn 전달.
+작업 유형: sp_TEST720_SELECT.sql = 규칙에 맞춘 재작성, FrmTest720.cs = 지정 수정
+새 조회 SP는 사업부와 마감 여부를 조건에 쓰고, 기존 화면은 호출 인자만 바꿨습니다.
+
+| # | 지시(사용자 말) | 상태 | 위치·증거 |
+|---|---|---|---|
+| ① | sp_TEST720_SELECT.sql 새로 우리 스타일로, CLOSEYN 일치 조건 추가 | 완료 | WHERE A.ORGDIV = @ORGDIV AND A.CLOSEYN = @CLOSEYN |
+| ② | FrmTest720.cs 조회 호출은 orgDiv 뒤에 closeYn 인자 하나만 | 완료 | DB.SEARCH(…, orgDiv, closeYn) |
+
+실행 검증: 하지 않음 - 소스만 요청받았습니다.

@@ -9,7 +9,7 @@ For skill edits, route by evidence. An agent misreading a sufficient rule belong
 For a development task the user started in the ACE or LORE repository, commit, push `main`, fast-forward `release`, and update the plugin on all three hosts without asking at each step. Follow any explicit limit in the task, such as no commit or no publication. Commit customer project sources and `.sql` files only when the user says so. Never push to a repository the user did not name in this task.
 
 - [ ] Set the same version in `.claude-plugin/plugin.json`, the ACE entry in `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`, and `.antigravity-plugin/plugin.json`.
-- [ ] Run `python -B -m unittest discover tests`, `python -B comply/run_comply.py --self-test`, and `python -B scripts/check_public.py`.
+- [ ] Run `python -B -m unittest discover tests`, `python -B -m unittest discover -s skills/dispatch/scripts/tests`, `python -B comply/run_comply.py --self-test`, and `python -B scripts/check_public.py`.
 - [ ] Push the release commit on `main`. Fast-forward `release` to that exact commit and push `release`. Stop if it would not fast-forward.
 - [ ] Update Claude Code: `claude plugin update ace@gnho-labs`.
 - [ ] Update Codex: `codex plugin marketplace upgrade gnho-labs`. Check hook trust in Codex for changed hooks.

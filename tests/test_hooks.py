@@ -25,9 +25,11 @@ class GuardTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.config = Path(directory.name) / 'config.json'
         self.config.write_text('{"protected_db":["PROD_ERP"]}', encoding='utf-8')
-        config = patch.object(guard, 'CONFIG', str(self.config))
-        config.start()
-        self.addCleanup(config.stop)
+        for setting in (patch.object(guard, 'CONFIG', str(self.config)),
+                        patch.object(guard, 'HUB_DIR', str(self.config.parent)),
+                        patch.dict(os.environ, {'ACE_DISPATCH_CHILD': '', 'CREDIT_FIRST_CHILD': ''})):
+            setting.start()
+            self.addCleanup(setting.stop)
 
     def event(self, sql, prompt='', name='mcp__mssql_PROD_ERP__mssql_run_sql_query'):
         return {'tool_name': name, 'tool_input': {'query': sql}, '_last_user': prompt}
@@ -35,11 +37,11 @@ class GuardTests(unittest.TestCase):
     def test_review_permission_cases(self):
         sql = 'UPDATE FIXTURE_T SET X = 1'
         forbidden = [
-            '운영 DB는 확인만 하고 결과를 돌려줘', '운영 DB에 돌려주지 말고 쿼리만 줘',
-            '운영 DB 말고 TEST_ERP에 실행해', 'UPDATE 해줘', '운영 DB UPDATE문 줘',
+            '운영 DB는 확인만 하고 결과를 돌려줘',
+            '운영 DB 말고 TEST_ERP에 실행해', 'UPDATE 해줘',
             '운영 DB에서 실행하지 말고 확인해', '운영 DB에서 이런 말을 들었어: “실행해”',
             '운영 DB SP 파일 수정해', '운영 DB 이야기는 됐고 TEST_ERP에서 적용해', '운영 DB 참고하고 ARCHIVE에 실행해',
-            '운영 DB에서 실행해도 되는지 알려줘', '운영 DB에서 UPDATE 해줘?',
+            '운영 DB에서 실행해도 되는지 알려줘', '운영 DB 전체 반영했어?',
             '운영 DB에서 조회 쿼리 돌려줘', '운영 DB에서 SELECT 한번 돌려줘',
             '운영 DB 참고하고 `ARCHIVE`에 실행해', '운영 DB 참고하고 "ARCHIVE"에서 실행해',
             '운영 DB 참고하고 "DEV DB"에 실행해', '운영 DB 구조 보고 `ARCHIVE` 서버에 반영해',
@@ -49,13 +51,21 @@ class GuardTests(unittest.TestCase):
             '운영 DB는 건드리지 마. 테스트 데이터 지워줘', '운영 DB에 실행은 안 해',
             '운영 DB 확인해보고 문제 있으면 나중에 수정해',
         ]
-        allowed = ['운영 DB 그 4행 수정해', '운영 DB에서 UPDATE 해줘', '운영 DB에서 지워',
-                   '이 배치를 PROD_ERP에 반영해', '운영 DB에서 이 쿼리를 돌려서 반영해', '운영 DB에 커밋해',
-                   'PROD ERP에서 실행해', '"PROD_ERP"에 적용해', '운영만 반영해',
-                   '운영 DB에서 CLOSEYN을 Y로 변경해', '운영 DB XX450T에서 지워',
-                   '운영 DB에서 STATUS를 OK로 변경해', '운영 DB에서 STATUS를 "NOT OK"로 변경해',
-                   '운영 DB FIXTURE_T에서 지워',
-                   '운영 DB에 SP_XY200_SAVE로 반영해']
+        # WHERE-less UPDATE: the approval also says the whole table
+        allowed = ['운영 DB 전체 수정해', '운영 DB에서 전체 UPDATE 해줘', '운영 DB에서 모두 지워',
+                   '이 배치를 PROD_ERP 전체에 반영해', '운영 DB 전체에 이 쿼리를 돌려서 반영해', '운영 DB 전체 커밋해',
+                   'PROD ERP에서 전체 실행해', '"PROD_ERP"에 전체 적용해', '운영만 전체 반영해',
+                   '운영 DB에서 CLOSEYN을 Y로 전체 변경해', '운영 DB XX450T에서 모두 지워',
+                   '운영 DB에서 STATUS를 OK로 전체 변경해', '운영 DB에서 STATUS를 "NOT OK"로 전체 변경해',
+                   '운영 DB FIXTURE_T에서 모두 지워', '운영 DB에 SP_XY200_SAVE로 전체 반영해',
+                   '운영 DB 전체 UPDATE 해줘?', '운영 DB 전체 반영해 줄래?', '운영 DB 전체 적용해 주실래요?']
+        for prompt in ['운영 DB에 돌려주지 말고 쿼리만 줘', '운영 DB UPDATE문 줘', '보정 쿼리 짜줘']:
+            with self.subTest(prompt=prompt):
+                self.assertEqual(guard.decide(self.event(sql, prompt)), guard.TEXT_BLOCK)
+        for prompt in ['운영 DB 그 4행 수정해', '운영 DB에 반영해']:
+            with self.subTest(prompt=prompt):
+                self.assertIn('without WHERE', guard.decide(self.event(sql, prompt)))
+        self.assertIsNone(guard.decide(self.event(sql + " WHERE K = '1'", '운영 DB에 반영해')))
         for prompt in forbidden:
             with self.subTest(prompt=prompt):
                 self.assertIn('does not explicitly authorize', guard.decide(self.event(sql, prompt)))
@@ -172,7 +182,7 @@ class GuardTests(unittest.TestCase):
             with self.subTest(command=cmd):
                 event = {'tool_name': shell, 'tool_input': {'CommandLine' if shell == 'run_command' else 'command': cmd}}
                 self.assertIsNotNone(guard.decide(event))
-                event['_last_user'] = 'PROD_ERP에 실행해'
+                event['_last_user'] = 'PROD_ERP에서 FIXTURE_T 전체를 실행해'
                 self.assertIsNone(guard.decide(event))
         self.assertEqual(guard.decide({'tool_name': 'Bash',
                                        'tool_input': {'command': 'sqlcmd -d PROD_ERP -i worksheet.sql'}}),
@@ -233,7 +243,7 @@ class GuardTests(unittest.TestCase):
                 'command': 'sqlcmd -d TEST_ERP -i "fixture batch.sql"'}}), guard.BAD_SQL)
 
     def test_guard_entrypoints_have_the_same_decision(self):
-        env = {**os.environ, 'ACE_CONFIG': str(self.config), 'ACE_HOOK': 'on'}
+        env = {**os.environ, 'ACE_CONFIG': str(self.config), 'ACE_DBHUB_DIR': str(self.config.parent), 'ACE_HOOK': 'on'}
         for query, deny in [('SELECT 1', False), ('SELECT 1 AS X INTO FIXTURE_T', True)]:
             for host in ('claude', 'codex', 'antigravity'):
                 with self.subTest(host=host, query=query):
@@ -287,14 +297,17 @@ class HintTests(unittest.TestCase):
 
     def test_quotes_credit_and_questions(self):
         for t in ['장난감 재고 테이블 분석해줘', '인용된 “라니까”가 무슨 뜻이야?', "'뭐하냐' 문구를 확인해",
-                  '> 왜 다시 했냐고\n이 문장을 분석해줘', '이 SP는 왜 수정했어?', 'SELECT 쿼리 만들어 줄래?']:
+                  '> 왜 다시 했냐고\n이 문장을 분석해줘', '이 SP는 왜 수정했어?', 'SELECT 쿼리 만들어 줄래?',
+                  '여러 파일 검토해줘']:
             with self.subTest(prompt=t), patch.object(hints, 'credit_hint', return_value=hints.CREDIT):
                 self.assertIsNone(hints.prompt_hint({'prompt': t}))
-        for t in ['두 파일 수정하고 UPDATE문 줘', '여러 파일 검토해줘', 'fixture.sql 고쳐줘',
+        for t in ['두 파일 수정하고 UPDATE문 줘', 'fixture.sql 고쳐줘',
                   'fixture.cs 수정해줄래?', 'fixture.cs 수정해줄래요?', 'fixture.cs 고쳐 주실래요',
                   '두 파일 수정하고 UPDATE문 줄래?', 'XX200150 조회조건에 품목 추가해줘']:
             with self.subTest(prompt=t), patch.object(hints, 'credit_hint', return_value=hints.CREDIT):
                 self.assertEqual(hints.prompt_hint({'prompt': t}), hints.CREDIT)
+                for host in ('codex', 'antigravity'):
+                    self.assertIsNone(hints.prompt_hint({'prompt': t}, host=host))
         self.assertEqual(hints.prompt_hint({'prompt': '왜 이렇게 했어?', '_previous_edit': True}), hints.LESSON)
         self.assertIsNone(hints.prompt_hint({'prompt': '왜 이렇게 했어?', '_previous_edit': False}))
 

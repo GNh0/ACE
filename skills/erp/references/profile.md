@@ -1,6 +1,6 @@
 # Framework profile: roles and names
 
-The rules in this layer are written for **roles** (base form, save call, numbering SP …). The concrete names in the other references (`FrmBase`, `ux` controls, `SaveTrn`, `SY100T` …) are a **made-up example profile** (`ExampleLib`); they never exist in a real project. The real names live only on the user's machine in `<profile>` (`~/.claude/ace/profile`, or `$ACE_PROFILE_DIR`): `profile.md` (this role table with real names), `profile.json` and `designer.json` (read by the checkers; formats in [data](../data/)) and `projects/<PROJECT>.md` (project-only facts). The repository never holds real project, DB, table, screen, framework or person names.
+The rules in this layer are written for **roles** (base form, save call, numbering SP …). The concrete names in the other references (`FrmBase`, `ux` controls, `SaveTrn`, `SY100T` …) are a **made-up example profile** (`ExampleLib`); they never exist in a real project. The real names live only on the user's machine in `<profile>` (`~/.claude/ace/profile`, or `$ACE_PROFILE_DIR`): `profile.md` (this role table with real names), [profile.json](../data/profile.example.json) and [designer.json](../data/designer.example.json) (read by the checkers), and `projects/<PROJECT>.md` (project-only facts). The repository never holds real project, DB, table, screen, framework or person names.
 
 ## Before the first task in a project
 

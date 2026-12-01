@@ -1,0 +1,1 @@
+ENTRY부터 한 곳만 고쳤습니다. sp_TEST750_SELECT.sql:13

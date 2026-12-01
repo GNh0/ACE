@@ -1,0 +1,9 @@
+결론: 됐다. 환산 연결 조건만 고쳤습니다.
+
+| # | 지시(사용자 말) | 상태 | 위치·증거 |
+|---|---|---|---|
+| ① | 환산 연결 그거만 고쳐 - 품목이랑 단위로 연결할 때 A.QTYUNIT | 완료 | LEFT OUTER JOIN XX411T B ON A.ORGDIV = B.ORGDIV AND A.ITEMCD = B.ITEMCD AND A.QTYUNIT = B.QTYUNIT |
+| ② | AMT 금액 계산이랑 다른 부분은 그대로 | 완료 | AMT 식과 조인 앞뒤 줄 변경 없음 |
+| ③ | 파일만 수정 | 완료 | DB 실행 없음 |
+
+실행 검증: 하지 않음 - 파일만 수정하라는 요청입니다.

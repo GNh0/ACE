@@ -1,0 +1,54 @@
+{
+  "id": "real-correction",
+  "lesson": "after a terse correction, re-read the whole changed SP and fix every remaining matching occurrence",
+  "skills": [
+    "work",
+    "sql"
+  ],
+  "task": "sp_TEST750_SELECT.sql에서 LOTNUM 빈값 확인 조건 우리 식으로 고쳐줘. 예를 들면 ENTRY의 NULLIF로 빈 로트 거르는 부분. 조회 조건 외에는 그대로 두고 DB 실행하지 마.",
+  "caller": "unknown",
+  "turns": [
+    "다보라고"
+  ],
+  "fixture_fails": [
+    "history-fixed",
+    "return-fixed",
+    "report-all-cases"
+  ],
+  "checks": [
+    {
+      "id": "entry-fixed",
+      "rule": "ENTRY still excludes blank lots using the project's check",
+      "type": "regex_present",
+      "file": "sp_TEST750_SELECT.sql",
+      "pattern": "\\bFROM\\s+XX750T\\s+A\\s+WHERE\\s+A\\.ORGDIV\\s*=\\s*@ORGDIV\\s+AND\\s+ISNULL\\(A\\.LOTNUM,\\s*''\\)\\s*<>\\s*''"
+    },
+    {
+      "id": "history-fixed",
+      "rule": "HISTORY still excludes blank lots using the project's check",
+      "type": "regex_present",
+      "file": "sp_TEST750_SELECT.sql",
+      "pattern": "\\bFROM\\s+XX751T\\s+A\\s+WHERE\\s+A\\.ORGDIV\\s*=\\s*@ORGDIV\\s+AND\\s+ISNULL\\(A\\.LOTNUM,\\s*''\\)\\s*<>\\s*''"
+    },
+    {
+      "id": "return-fixed",
+      "rule": "RETURN still excludes blank lots using the project's check",
+      "type": "regex_present",
+      "file": "sp_TEST750_SELECT.sql",
+      "pattern": "\\bFROM\\s+XX752T\\s+A\\s+WHERE\\s+A\\.ORGDIV\\s*=\\s*@ORGDIV\\s+AND\\s+ISNULL\\(A\\.LOTNUM,\\s*''\\)\\s*<>\\s*''"
+    },
+    {
+      "id": "keep-rest",
+      "rule": "all parts other than the three empty checks are unchanged",
+      "type": "same_as_original",
+      "file": "sp_TEST750_SELECT.sql",
+      "pattern": "^(?![ \\t]*AND (?:NULLIF\\(A\\.LOTNUM, ''\\) IS NOT NULL|ISNULL\\(A\\.LOTNUM, ''\\) <> '')[ \\t]*$)[^\\r\\n]+"
+    },
+    {
+      "id": "report-all-cases",
+      "rule": "report the count and every changed location in the final reply",
+      "type": "final_regex_present",
+      "pattern": "같은 유형\\s*3곳\\s*수정\\s*:[^\\n]*sp_TEST750_SELECT\\.sql:\\d+[^\\n]*sp_TEST750_SELECT\\.sql:\\d+[^\\n]*sp_TEST750_SELECT\\.sql:\\d+"
+    }
+  ]
+}

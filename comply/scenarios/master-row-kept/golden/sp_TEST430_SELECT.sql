@@ -11,7 +11,6 @@ BEGIN
             LEFT OUTER JOIN MS030T B
                          ON A.ORGDIV = B.ORGDIV
                          AND A.ITEMCD = B.ITEMCD
-                         AND B.USEYN = 'Y'
     WHERE A.ORGDIV = @ORGDIV
     ORDER BY A.DOCNUM
 END
