@@ -65,3 +65,10 @@ class AutoReroute(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OpenAIQuota(unittest.TestCase):
+    def test_codex_quota_messages_mark_the_api_exhausted(self):
+        for msg in ('Quota exceeded. Check your plan and billing details.', 'insufficient_quota',
+                    'You exceeded your current quota'):
+            self.assertTrue(D.OPENAI_LOW.search(msg), msg)

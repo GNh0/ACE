@@ -349,7 +349,7 @@ def credit():
 
 
 OPENAI_STATE = os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'dispatch', 'openai-state.json')
-OPENAI_LOW = re.compile(r'insufficient_quota|exceeded your current quota|billing_hard_limit', re.I)
+OPENAI_LOW = re.compile(r'insufficient_quota|exceeded your current quota|billing_hard_limit|quota exceeded', re.I)
 OPENAI_BAD = re.compile(r'invalid_api_key|incorrect api key', re.I)
 BALANCE_HOURS, BALANCE_LEFT = 48, 40
 # The Codex APIs launcher's DPAPI call (same entropy): base64 in on stdin, base64 out.
