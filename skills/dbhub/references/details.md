@@ -31,11 +31,11 @@ Report the script's **Cause** and **Fix** lines to the user in Korean; preserve 
 `hooks/ace_db_guard.py` sees MCP `mssql_*` calls and `sqlcmd` / `Invoke-Sqlcmd` in a shell. On a DB listed in
 `protected_db` (an MCP alias, or `sqlcmd -S/-d` matched against `connections.json`), reads run without asking:
 `SELECT` without `INTO`, functions and catalog views included, and definition reads (`sp_help*`, `OBJECT_DEFINITION`).
-Everything else, `EXEC` of a SELECT procedure included, runs only after a confirmation: show the user the DB, the
-exact statement and the affected keys, ask "<DB>에 적용할까요?", and run it when the user's next message says yes
-(`네`, `응`, `진행해`, `적용해`, …) with no negation. An apply verb in the original request is not enough on its own; the
-guard checks that the agent's last message asked about that DB. An `UPDATE`/`DELETE` without `WHERE` also needs "전체",
-"모두" or "all" from the user. A subagent or dispatch worker prompt never approves. Antigravity events carry no
+Everything else, `EXEC` of a SELECT procedure included, runs after one confirmation: show the user the DB, the
+exact statements and the affected keys, and ask "<DB>에 적용할까요?" once. Any later go-ahead from the user opens writes
+to that DB for the rest of the conversation: "네", "ㅇㅇ", "적용해", "적용하라고 했잖아"; the reply need not name the DB. Never
+ask again for the same work; a later "하지 마"/"잠깐" withdraws it. An `UPDATE`/`DELETE` without `WHERE` also needs
+"전체", "모두" or "all" from the user. A subagent or dispatch worker prompt never approves. Antigravity events carry no
 transcript, so there the request itself must name the DB with a run verb. A "~문 줘" request (SQL as text) refuses
 writes on every DB; reads still run.
 

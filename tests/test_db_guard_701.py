@@ -179,3 +179,33 @@ class ConfirmTests(Base):
         for reply in ('아니 하지 마', '적용하지 말고 쿼리만 줘', '잠깐'):
             with self.subTest(reply=reply):
                 self.assertIsNotNone(guard.decide(self.event(self.SQL, reply)))
+
+
+class AskOnceTests(Base):
+    """The tern chat (2026-12-02): after one question, any go-ahead counts; never ask twice."""
+    SQL = "UPDATE FIXTURE_T SET X = 1 WHERE K = 'A'"
+
+    def convo(self, *turns):
+        records = []
+        for role, text in turns:
+            if role == 'user':
+                records.append({'type': 'user', 'message': {'role': 'user', 'content': text}})
+            else:
+                records.append({'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}})
+        self.transcript.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in records), encoding='utf-8')
+        return {'tool_name': MCP, 'tool_input': {'query': self.SQL}, 'transcript_path': str(self.transcript)}
+
+    def test_angry_reminder_without_db_name_counts(self):
+        ev = self.convo(('user', 'PROD_ERP SP 고쳐서 적용해'), ('assistant', 'PROD_ERP에 아래 두 SP를 적용할까요?'),
+                             ('user', '아 내가 적용하라고 했잖아'))
+        self.assertIsNone(guard.decide(ev))
+
+    def test_go_ahead_survives_later_turns_and_other_statements(self):
+        ev = self.convo(('assistant', 'PROD_ERP SP 적용은 답을 기다리고 있습니다'), ('user', 'ㅇㅇ 그거 넣어줘'),
+                             ('assistant', '적용합니다.'), ('user', '몇번 물어보냐'))
+        self.assertIsNone(guard.decide(ev))
+
+    def test_no_question_yet_or_a_stop_blocks(self):
+        self.assertIsNotNone(guard.decide(self.convo(('user', 'PROD_ERP에 적용해'))))
+        ev = self.convo(('assistant', 'PROD_ERP에 적용할까요?'), ('user', '네'), ('user', '아니 잠깐 하지 마'))
+        self.assertIsNotNone(guard.decide(ev))

@@ -595,46 +595,69 @@ def unbounded_write(query):
                                                                                         'FUNCTION', 'TRIGGER'}
 
 
-# Protected DBs (user rule): a write runs only after the agent asked "<DB>에 적용할까요?" (showing the statement)
-# and the user's next message says yes. An instruction in the first message alone is not enough.
-CONFIRM_ASK = r'(?:적용|반영|실행)\s*할까요'
-YES = re.compile(r'^\s*(?:네|예|응|ㅇㅇ|ㅇㅋ|오케이|ok|okay|yes|y|그래|좋아|맞아|진행|적용|반영|실행)'
-                 r'(?:\s*(?:해|해요|해줘|해 주세요|해주세요|하세요|합니다|요|!|\.|,))*', re.I)
+# Protected DBs (user rule, 2026-12-02): the agent asks once whether to apply, showing the DB and the statement.
+# After that, any go-ahead from the user opens writes to that DB for the rest of the conversation — "네", "ㅇㅇ",
+# "적용해", "적용하라고 했잖아" all count, the DB name is not required in the reply — until the user says stop.
+# Never ask twice. An apply request in the very first message still gets that one question.
+ASKED = re.compile(r'(?:적용|반영|실행|진행|넣)\s*(?:할까요|하시겠|해도\s*될까요|할지)|답을\s*기다리|apply\s+(?:it|this)\?', re.I)
+GO = re.compile(r'^\s*(?:네|예|응|ㅇㅇ|ㅇㅋ|ㅇ\b|오케이|ok|okay|yes|y\b|그래|좋아|맞아|해|해줘|진행|적용|반영|실행)'
+                r'|(?:적용|반영|실행|진행|넣|돌려|처리)\s*(?:해|하라|하라고|하세요|해요|해줘|해 줘|해주세요|해 주세요|시켜)'
+                r'|하라고\s*(?:했|하잖|했잖)', re.I)
+LOOKBACK_USER_TURNS = 12
 
 
-def last_exchange(data):
-    """(assistant text right before the latest user message, latest user message) of the root session."""
+def conversation(data):
+    """Root-session turns, oldest first, as (role, text); None when the host gives no transcript."""
     if child_context(data) or any(os.environ.get(k) for k in ('ACE_DISPATCH_CHILD', 'CREDIT_FIRST_CHILD')):
-        return '', ''
+        return []
     path = os.path.expanduser(str(data.get('transcript_path') or ''))
     if not path or not os.path.isfile(path):
-        return None, latest_user(data)  # host without a transcript (Antigravity): no question can be verified
+        return None
     from ace_hints import tail_records
     try:
         records = ace_hosts.read_jsonl(path, strict=True) if path.endswith('.zst') else tail_records(path, strict=True)
     except (OSError, ValueError, ImportError):
-        return '', ''
-    user, asked = '', []
-    for record in reversed(records):
-        if not user:
-            user = ace_hosts.user_message(record).strip()
+        return []
+    turns = []
+    for record in records:
+        user = ace_hosts.user_message(record).strip()
+        if user:
+            turns.append(('user', user))
             continue
-        if ace_hosts.user_message(record).strip():
-            break
-        text = ace_hosts.assistant_text(record)
+        text = ace_hosts.assistant_text(record).strip()
         if text:
-            asked.append(text)
-    return ' '.join(reversed(asked)), user
+            turns.append(('assistant', text))
+    return turns
 
 
 def confirmed(data, key):
-    asked, user = last_exchange(data)
-    if asked is None:
-        return allows_text(user, key)  # cannot see the agent's question: keep the explicit-instruction rule
-    names = re.escape(key).replace('_', r'[_ ]')
-    asked_ok = bool(re.search(r'(?<![\w])' + names + r'(?![A-Za-z0-9_]).{0,80}?' + CONFIRM_ASK, asked, re.I | re.S))
-    said_yes = bool(YES.match(user or '')) or allows_text(user, key)
-    return asked_ok and said_yes and not NEGATION.search(user or '')
+    turns = conversation(data)
+    if turns is None:
+        return allows_text(latest_user(data), key)  # no transcript (Antigravity): the request must name the DB
+    names = r'(?<![\w])' + re.escape(key).replace('_', r'[_ ]') + r'(?![A-Za-z0-9_])|(?<![가-힣])운영'
+    question, users_seen = None, 0
+    for i in range(len(turns) - 1, -1, -1):
+        role, text = turns[i]
+        if role == 'user':
+            users_seen += 1
+            if users_seen > LOOKBACK_USER_TURNS:
+                break
+        elif re.search(names, text, re.I) and ASKED.search(text):
+            question = i  # the latest time the agent asked about this DB
+            break
+    if question is None:
+        return False
+    approved = False
+    for role, text in turns[question + 1:]:
+        if role != 'user':
+            continue
+        plain = ace_hosts.unquoted(text)
+        asking = re.search(r'[?？]|되는지|될까|해도\s*(?:되|돼)|했어|했나|인지\s*(?:알려|확인)', plain)             and not re.search(r'했잖|하라고|줄래|주실래|주시겠|줄\s*수\s*있|해\s*줘', plain)
+        if GO.search(plain) and not asking:
+            approved = True
+        elif NEGATION.search(plain):
+            approved = False  # "stop" after the go-ahead withdraws it
+    return approved
 
 
 def decide(data):
