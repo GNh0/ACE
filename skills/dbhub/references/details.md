@@ -4,12 +4,16 @@ Read the matching section when registering a DB with missing details, diagnosing
 
 ## Registering a DB
 
-Reuse every value the user already provided (name, server, port, database, user, password delivery method, or whether it is a live/protected DB). Ask once in one message **only** for missing required values (from: name shown as `mssql_<name>`, server address, database name, user, and how to pass the password; port defaults to `1433`) and, if not yet stated, whether `<name>` is a live DB to add to `protected_db`:
+When a database the task needs is not registered, say so with the registered list. Then ask in one message, before doing anything:
+1. How to register it: **from project settings** (the program's own settings next to its executable, such as an INI file or an encoded settings image, read with the program's own settings reader), or **direct input** (the user gives server, port, database, user and password, and you register them).
+2. Whether to protect it as a live DB (see [Protected DB](#protected-db)).
 
-- **Terminal prompt (recommended)**: give the full command to run themselves (`! python -B "<ACE>/skills/dbhub/scripts/dbhub.py" add <name> --server … --database … --user … --password-prompt` in Claude Code). Password stays out of chat; then run `check <name>` and report.
-- **Via chat**: pipe the pasted password on stdin with `add … --password-stdin` (never on argv, never echoed back), and note once that it remains in chat history.
+Never pick the way or protect it on your own, even when the user said "register it". Reuse values the user already gave and ask only for missing ones (name shown as `mssql_<name>`, server, database, user, password; port defaults to `1433`). Name the connection after the server and database it reaches, and mark copies (dated or `_BAK` databases) in the name.
 
-`add` tests the connection (retrying encrypt off / legacy TLS on failure), syncs all three clients, and reports. Extra flags: `--port`, `--no-encrypt`, `--no-trust-cert`, `--legacy-tls`, `--force`. If `<name>` was marked as a live DB, run `protect <name>` after `add` without asking again.
+- **Direct input**: pipe the password on stdin with `add … --password-stdin` (never on argv, never echoed back), and note once that it remains in chat history. The user may instead run `! python -B "<ACE>/skills/dbhub/scripts/dbhub.py" add <name> --server … --database … --user … --password-prompt` themselves.
+- **Project settings**: read the values in a script and pass them straight to `add … --password-stdin`; print only the database name and port.
+
+`add` tests the connection (retrying encrypt off / legacy TLS on failure), syncs all three clients, and reports. Extra flags: `--port`, `--no-encrypt`, `--no-trust-cert`, `--legacy-tls`, `--force`. Run `protect <name>` only when the user said yes to protection.
 
 ## Connection diagnosis
 
@@ -27,10 +31,13 @@ Report the script's **Cause** and **Fix** lines to the user in Korean; preserve 
 `hooks/ace_db_guard.py` sees MCP `mssql_*` calls and `sqlcmd` / `Invoke-Sqlcmd` in a shell. On a DB listed in
 `protected_db` (an MCP alias, or `sqlcmd -S/-d` matched against `connections.json`), reads run without asking:
 `SELECT` without `INTO`, functions and catalog views included, and definition reads (`sp_help*`, `OBJECT_DEFINITION`).
-Everything else, `EXEC` of a SELECT procedure included, needs the root user's latest message to name that DB (or
-운영) with a run verb (`반영해`, `적용해`, `실행해`, `반영해줄래?`) and no negation; an `UPDATE`/`DELETE` without `WHERE`
-also needs "전체", "모두" or "all". A subagent or dispatch worker prompt never approves. A "~문 줘" request (SQL as text)
-refuses writes on every DB; reads still run.
+Everything else, `EXEC` of a SELECT procedure included, runs only after a confirmation: show the user the DB, the
+exact statement and the affected keys, ask "<DB>에 적용할까요?", and run it when the user's next message says yes
+(`네`, `응`, `진행해`, `적용해`, …) with no negation. An apply verb in the original request is not enough on its own; the
+guard checks that the agent's last message asked about that DB. An `UPDATE`/`DELETE` without `WHERE` also needs "전체",
+"모두" or "all" from the user. A subagent or dispatch worker prompt never approves. Antigravity events carry no
+transcript, so there the request itself must name the DB with a run verb. A "~문 줘" request (SQL as text) refuses
+writes on every DB; reads still run.
 
 ## Hooks
 

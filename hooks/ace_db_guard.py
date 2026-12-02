@@ -595,6 +595,48 @@ def unbounded_write(query):
                                                                                         'FUNCTION', 'TRIGGER'}
 
 
+# Protected DBs (user rule): a write runs only after the agent asked "<DB>에 적용할까요?" (showing the statement)
+# and the user's next message says yes. An instruction in the first message alone is not enough.
+CONFIRM_ASK = r'(?:적용|반영|실행)\s*할까요'
+YES = re.compile(r'^\s*(?:네|예|응|ㅇㅇ|ㅇㅋ|오케이|ok|okay|yes|y|그래|좋아|맞아|진행|적용|반영|실행)'
+                 r'(?:\s*(?:해|해요|해줘|해 주세요|해주세요|하세요|합니다|요|!|\.|,))*', re.I)
+
+
+def last_exchange(data):
+    """(assistant text right before the latest user message, latest user message) of the root session."""
+    if child_context(data) or any(os.environ.get(k) for k in ('ACE_DISPATCH_CHILD', 'CREDIT_FIRST_CHILD')):
+        return '', ''
+    path = os.path.expanduser(str(data.get('transcript_path') or ''))
+    if not path or not os.path.isfile(path):
+        return None, latest_user(data)  # host without a transcript (Antigravity): no question can be verified
+    from ace_hints import tail_records
+    try:
+        records = ace_hosts.read_jsonl(path, strict=True) if path.endswith('.zst') else tail_records(path, strict=True)
+    except (OSError, ValueError, ImportError):
+        return '', ''
+    user, asked = '', []
+    for record in reversed(records):
+        if not user:
+            user = ace_hosts.user_message(record).strip()
+            continue
+        if ace_hosts.user_message(record).strip():
+            break
+        text = ace_hosts.assistant_text(record)
+        if text:
+            asked.append(text)
+    return ' '.join(reversed(asked)), user
+
+
+def confirmed(data, key):
+    asked, user = last_exchange(data)
+    if asked is None:
+        return allows_text(user, key)  # cannot see the agent's question: keep the explicit-instruction rule
+    names = re.escape(key).replace('_', r'[_ ]')
+    asked_ok = bool(re.search(r'(?<![\w])' + names + r'(?![A-Za-z0-9_]).{0,80}?' + CONFIRM_ASK, asked, re.I | re.S))
+    said_yes = bool(YES.match(user or '')) or allows_text(user, key)
+    return asked_ok and said_yes and not NEGATION.search(user or '')
+
+
 def decide(data):
     if not data.get('tool_name'):
         return BAD_EVENT
@@ -626,8 +668,9 @@ def decide(data):
         if effect == 'unknown' or ambiguous or unsure or len(matched) != 1:
             return BAD_TARGET
         key = next(iter(matched))
-        if not allows_text(last, key):
-            return '[ACE] Blocked: the latest user message does not explicitly authorize a write to %s.' % key
+        if not confirmed(data, key):
+            return ('[ACE] Blocked: the conversation does not explicitly authorize a write to %s yet (protected DB). Show the user the DB, the exact statement and '
+                    'the affected keys, ask "%s에 적용할까요?", and run it only after the user says yes.' % (key, key))
         if unbounded_write(query) and not ALL_ROWS.search(ace_hosts.unquoted(last)):
             return ('[ACE] Blocked: UPDATE/DELETE without WHERE on %s. Run it only when the user says the whole table '
                     '(전체/모두).' % key)

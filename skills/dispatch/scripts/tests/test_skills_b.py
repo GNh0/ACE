@@ -92,7 +92,7 @@ class TestSkillsBChecks(unittest.TestCase):
         # Step 4 after add/install must not ask the protection question a second time
         self.assertNotIn('If live/protection status was not decided during registration', skill_text)
         # Single pre-add question remains in details.md (referenced from Register DB row)
-        self.assertIn('whether `<name>` is a live DB to add to `protected_db`', details_text)
+        self.assertIn('Whether to protect it as a live DB', details_text)
 
 
 if __name__ == '__main__':

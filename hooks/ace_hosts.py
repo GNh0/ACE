@@ -154,6 +154,20 @@ def user_message(d):
     return ''
 
 
+def assistant_text(d):
+    """Visible text of an assistant message (Claude or Codex transcript record), '' otherwise."""
+    m = d.get('message')
+    if isinstance(m, dict) and d.get('type') == 'assistant' and m.get('role', 'assistant') == 'assistant':
+        c = m.get('content')
+        return c if isinstance(c, str) else ' '.join(
+            x.get('text', '') for x in c or [] if isinstance(x, dict) and x.get('type') == 'text')
+    p = d.get('payload')
+    if d.get('type') == 'response_item' and isinstance(p, dict) and p.get('type') == 'message' \
+            and p.get('role') == 'assistant':
+        return ' '.join(x.get('text', '') for x in p.get('content') or [] if isinstance(x, dict))
+    return ''
+
+
 def skills_in(text, cwd=None):
     found = {m.group(1).lower() for m in SKILL_PATH.finditer(text or '')}
     if ace_root(cwd):

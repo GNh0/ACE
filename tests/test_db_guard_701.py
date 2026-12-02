@@ -30,9 +30,15 @@ class Base(unittest.TestCase):
             setting.start()
             self.addCleanup(setting.stop)
 
-    def event(self, sql, prompt='', name=MCP, **extra):
-        self.transcript.write_text(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': prompt}},
-                                              ensure_ascii=False) + '\n', encoding='utf-8')
+    ASKED = 'PROD_ERP에 아래 UPDATE를 적용할까요?'  # the agent's confirmation question (user rule for protected DBs)
+
+    def event(self, sql, prompt='', name=MCP, asked=None, **extra):
+        records = [{'type': 'user', 'message': {'role': 'user', 'content': 'PROD_ERP 값 고쳐줘'}}]
+        asked = self.ASKED if asked is None else asked
+        if asked:
+            records.append({'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': asked}]}})
+        records.append({'type': 'user', 'message': {'role': 'user', 'content': prompt}})
+        self.transcript.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in records), encoding='utf-8')
         return {'tool_name': name, 'tool_input': {'query': sql}, 'transcript_path': str(self.transcript), **extra}
 
     def shell(self, command, prompt=''):
@@ -154,3 +160,22 @@ class RouteTests(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ConfirmTests(Base):
+    """User rule: on a protected DB the agent asks "<DB>에 적용할까요?" and runs the write only after a yes."""
+    SQL = "UPDATE FIXTURE_T SET X = 1 WHERE K = 'A'"
+
+    def test_instruction_alone_is_not_enough(self):
+        self.assertIn('적용할까요', guard.decide(self.event(self.SQL, 'PROD_ERP에 반영해', asked='')))
+
+    def test_yes_after_the_question_runs(self):
+        for reply in ('네', '응 적용해', 'ㅇㅇ', '진행해', 'PROD_ERP에 반영해'):
+            with self.subTest(reply=reply):
+                self.assertIsNone(guard.decide(self.event(self.SQL, reply)))
+
+    def test_question_about_another_db_or_a_no_does_not_count(self):
+        self.assertIsNotNone(guard.decide(self.event(self.SQL, '네', asked='TEST_ERP에 적용할까요?')))
+        for reply in ('아니 하지 마', '적용하지 말고 쿼리만 줘', '잠깐'):
+            with self.subTest(reply=reply):
+                self.assertIsNotNone(guard.decide(self.event(self.SQL, reply)))
