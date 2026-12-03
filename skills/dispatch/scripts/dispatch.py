@@ -703,6 +703,16 @@ BASE_CODEX = os.path.join(os.path.dirname(HERE), 'base', 'codex.md')
 BASE_CLAUDE_APPEND = os.path.join(os.path.dirname(HERE), 'base', 'claude-append.md')
 
 
+def claude_db_servers():
+    """Names of the DB MCP servers registered for Claude Code (mssql_*), for a needs_db worker's allowed tools."""
+    try:
+        with open(os.path.join(os.path.expanduser('~'), '.claude.json'), encoding='utf-8') as f:
+            servers = json.load(f).get('mcpServers') or {}
+    except (OSError, ValueError):
+        return []
+    return sorted(name for name in servers if re.fullmatch(r'mssql_[A-Za-z0-9_.-]+', name))
+
+
 def build(piece, prompt):
     """(cmd, stdin_text, env) for a piece. `resume` = the worker's own earlier session id (follow-up)."""
     host, model, effort = piece['host'], piece.get('model'), piece.get('effort')
@@ -737,7 +747,12 @@ def build(piece, prompt):
             cmd += ['--add-dir', extra]  # read the orchestrator's memory and transcript
         if again:
             cmd += ['--resume', again]
-        cmd += ['--allowedTools', 'Read,Glob,Grep' if ro else 'Read,Write,Edit,Glob,Grep,Bash,PowerShell,Skill']
+        tools = 'Read,Glob,Grep' if ro else 'Read,Write,Edit,Glob,Grep,Bash,PowerShell,Skill'
+        if db:
+            # A headless worker cannot answer a permission prompt: allow the registered DB MCP servers by name.
+            # Writes to protected databases stay behind the ACE DB guard hook.
+            tools += ''.join(',mcp__' + name for name in claude_db_servers())
+        cmd += ['--allowedTools', tools]
         if model:
             cmd += ['--model', model]
         if effort:
