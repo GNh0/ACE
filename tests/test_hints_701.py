@@ -74,7 +74,7 @@ class CorrectionTests(Base):
                 self.assertEqual(ag_context.pre_invocation(old), [])
                 run = {**old, 'toolCall': {'name': 'call_mcp_tool', 'args': {
                     'ServerName': 'mssql_TEST_ERP', 'ToolName': 'run_sql_query',
-                    'Arguments': {'Query': 'EXEC SP_FIXTURE_SELECT'}}}}
+                    'Arguments': {'Query': 'EXEC SP_FIXTURE_SELECT'}}}, 'result': '{"rows": []}'}
                 ag.antigravity('PostToolUse', run, lambda _: [])
                 ag.antigravity('Stop', {**old, 'fullyIdle': True}, lambda _: [])
                 self.assertEqual(ag_context.pre_invocation({**old, 'lastUserInput': WEAK}), [hints.LESSON])

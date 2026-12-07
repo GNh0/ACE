@@ -197,9 +197,16 @@ class RepositoryDocsTests(unittest.TestCase):
         self.assertIn('without asking at each step', contributing)
         self.assertIn('Commit customer project sources and `.sql` files only when the user says so.', contributing)
         skill = docs('skills/comply/SKILL.md')
-        self.assertIn('version: 7.0.0', skill)
-        self.assertIn('Reply to the user in Korean.', skill)
-        self.assertIn('Antigravity', skill.split('metadata:', 1)[0])
+        frontmatter = skill.split('\n---', 1)[0]
+        self.assertIn('Antigravity', frontmatter)
+        # metadata.version is read by nothing; the reply-language and precedence lines live in work and the bootstrap
+        for path in sorted((ROOT / 'skills').glob('*/SKILL.md')):
+            with self.subTest(skill=path.parent.name):
+                text = path.read_text(encoding='utf-8')
+                self.assertNotIn('metadata:', text.split('\n---', 1)[0])
+                if path.parent.name != 'work':
+                    self.assertNotIn('Precedence: user instruction', text)
+                    self.assertNotIn('Reply to the user in Korean', text)
 
 
 if __name__ == '__main__':

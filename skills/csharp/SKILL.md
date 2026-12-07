@@ -1,13 +1,10 @@
 ---
 name: csharp
 description: WinForms/DevExpress screens, Designer, grids, UserControls, and XtraReports. Use before creating or editing C# forms, Designer files, grids, or reports ("화면 고쳐", "그리드 추가", "디자이너 수정", "보고서"). Not for SQL-only or PowerBuilder-only tasks.
-metadata:
-  version: 7.0.0
 ---
 
 # C# screens
 
-Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits (SQL exception: user's SQL layout rules win; target sibling wins for structure/approach).
 Follow [work](../work/SKILL.md). Framework projects (the base library, base forms and projects named in the local [profile](../erp/references/profile.md)): also follow [erp](../erp/SKILL.md). Read only the reference row below that matches the task, one file per read.
 
 ## Start

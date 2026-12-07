@@ -2,7 +2,8 @@
 
   python -B ace_apply_gate.py [--host claude|codex|antigravity|auto]
 
-Stops the first attempt in a turn to CREATE/ALTER a real stored procedure (not a #temp proc) unless the
+Stops the first attempt in a turn to ALTER, CREATE OR ALTER or DROP a real stored procedure (not a #temp proc; a plain
+CREATE fails on the server when the SP exists, so it never overwrites and always passes) unless the
 current DB definition was checked first: an earlier query in this turn read its hash or definition
 (HASHBYTES / OBJECT_DEFINITION / sp_helptext / sql_modules naming the SP), or the apply batch itself is
 guarded (HASHBYTES compared in an IF that RETURNs, RAISERRORs or THROWs). The user edits the same SPs from
@@ -24,7 +25,8 @@ if HERE not in sys.path:
 import ace_hosts  # noqa: E402
 from ace_db_guard import sql_calls  # noqa: E402
 
-APPLY = re.compile(r'\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?PROC(?:EDURE)?\s+(?!#)([\w\[\]\.]+)', re.I)
+APPLY = re.compile(r'\b(?:ALTER|CREATE\s+OR\s+ALTER|DROP)\s+PROC(?:EDURE)?\s+(?:IF\s+EXISTS\s+)?(?!#)([\w\[\]\.]+)',
+                   re.I)
 DYNAMIC = re.compile(r"N?'ALTER'", re.I)
 OBJ = re.compile(r"OBJECT_ID\s*\(\s*N?'([^']+)'", re.I)
 READ_DEF = re.compile(r'HASHBYTES|OBJECT_DEFINITION|sp_helptext|sql_modules', re.I)
@@ -51,9 +53,26 @@ def guarded(q):
     return bool(re.search(r'HASHBYTES', q, re.I) and GUARD.search(q))
 
 
+MARKER_DIR = os.path.join(tempfile.gettempdir(), 'ace-apply-gate')
+MARKER_DAYS = 1
+
+
 def marker(transcript, name, turn_key):
     key = hashlib.sha1(('%s|%s|%s' % (transcript, name, turn_key)).encode('utf-8')).hexdigest()[:16]
-    return os.path.join(tempfile.gettempdir(), 'ace-apply-gate', key)
+    return os.path.join(MARKER_DIR, key)
+
+
+def prune_markers(now=None):
+    """Markers live for one turn; remove the ones older than a day so the folder does not grow."""
+    import time
+    limit = (now or time.time()) - MARKER_DAYS * 86400
+    try:
+        for name in os.listdir(MARKER_DIR):
+            path = os.path.join(MARKER_DIR, name)
+            if os.path.getmtime(path) < limit:
+                os.remove(path)
+    except OSError:
+        pass
 
 
 def decide(data, host):
@@ -69,8 +88,9 @@ def decide(data, host):
     todo = [n for n in sorted(names) if not checked_before(n, queries)]
     if not todo:
         return None
-    turn_key = data.get('turn_id') or len(records)
-    first = first_attempts(todo, lambda n: marker(path, n, turn_key if host == 'codex' else _claude_turn_start(records)))
+    # one gate per SP per user turn on every host (Codex without turn_id: the turn's first record, as on Claude)
+    turn_key = (data.get('turn_id') or _turn_start(records)) if host == 'codex' else _turn_start(records)
+    first = first_attempts(todo, lambda n: marker(path, n, turn_key))
     return message(first) if first else None
 
 
@@ -85,6 +105,7 @@ def pending_targets(data):
 
 
 def first_attempts(todo, key_of):
+    prune_markers()
     first = []
     for n in todo:
         m = key_of(n)
@@ -108,11 +129,11 @@ def decide_antigravity(event):
     return message(first) if first else None
 
 
-def _claude_turn_start(records):
-    """Index of the last real user message: one gate per SP per user turn."""
+def _turn_start(records):
+    """Index of the last real user message (Claude or Codex record): one gate per SP per user turn."""
     idx = 0
     for i, d in enumerate(records):
-        if d.get('type') == 'user' and isinstance(d.get('message'), dict) and ace_hosts._claude_real_user(d):
+        if ace_hosts.user_message(d).strip():
             idx = i
     return idx
 

@@ -1,6 +1,6 @@
 """Guard SQL batches on Claude Code, Codex and Antigravity without connecting to a database.
 
-Only MCP `mssql_*` tools and `sqlcmd` / `Invoke-Sqlcmd` in a shell are DB calls. Unprotected DBs are left to the model.
+Only MCP `mssql_*` tools and `sqlcmd` / `osql` / `Invoke-Sqlcmd` in a shell are DB calls. Unprotected DBs are left to the model.
 With `protected_db` set, a call to a protected DB (MCP alias, or sqlcmd -S/-d matched against the dbhub registry) passes
 when it only reads (no INTO, EXEC only of sp_help* and definition reads). A write passes once the agent has asked about
 that DB ("<DB>에 적용할까요?") and a real root-session user turn follows; whether that answer agrees is the model's
@@ -22,7 +22,7 @@ BAD_EVENT = '[ACE] Blocked: could not read the SQL tool event.'
 BAD_CONFIG = '[ACE] Blocked: could not read the protected database configuration.'
 BAD_SQL = '[ACE] Blocked: could not classify the SQL batch.'
 BAD_TARGET = '[ACE] Blocked: could not verify the target of a potentially writing SQL batch.'
-SHELL_SQL = re.compile(r'(?:sqlcmd(?:\.exe)?|Invoke-Sqlcmd)', re.I)
+SHELL_SQL = ace_hosts.SHELL_SQL
 SHELL_PART = re.compile(r"""'(?:''|[^'])*'|"(?:`.|\\"|""|[^"])*"|[^\s'"#;|&{}()]+""")
 SHELL_WORD = re.compile(r"""#[^\r\n]*|&&|\|\||[;|&\r\n{}()]|(?:%s)+|['"]""" % SHELL_PART.pattern)
 SQLCMD_FLAGS = {'d': 'database', 'S': 'server', 'Q': 'query', 'q': 'query', 'i': 'file', 'v': 'variable'}
@@ -32,7 +32,7 @@ SHELL_END = {';', '|', '||', '&&', '&', '\r', '\n', '{', '}', '(', ')'}
 SHELL_WRAPPERS = {'cmd': {'/c', '/k'}, 'powershell': {'-c', '-command'}, 'pwsh': {'-c', '-command'}}
 SHELL_CWD = {'cd', 'chdir', 'pushd', 'popd', 'set-location', 'push-location', 'pop-location', 'sl'}
 SHELL_TOOLS = {'bash', 'powershell', 'shell', 'exec', 'exec_command', 'run_command', 'terminal', 'shell_command'}
-SQL_TOOLS = re.compile(r'(?:^|[.:_])(?:mssql|run_sql|execute_sql|sql_query)(?:[.:_]|$)', re.I)
+SQL_TOOLS = ace_hosts.SQL_TOOLS
 MCP_WRAPPER = re.compile(r'\btools\.mcp__\w*(?:mssql|run_sql|execute_sql|sql_query)\w*\s*\(', re.I)
 MUTATION = set('INSERT UPDATE DELETE MERGE TRUNCATE DROP ALTER CREATE GRANT REVOKE DENY UPDATETEXT '
                'WRITETEXT BULK BACKUP RESTORE DBCC RECONFIGURE KILL SEND RECEIVE'.split())
@@ -366,7 +366,7 @@ def shell_sql_command(words, cwd, depth, cmdline):
     if not SHELL_SQL.fullmatch(executable):
         return
     values, opaque, ambiguous = {}, False, False
-    native = executable == 'sqlcmd'
+    native = executable in ('sqlcmd', 'osql')
     j = 1
     while j < len(words):
         word = words[j]

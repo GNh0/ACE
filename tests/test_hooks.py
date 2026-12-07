@@ -135,7 +135,7 @@ class GuardTests(unittest.TestCase):
                              guard.BAD_TARGET)
 
     def test_only_actual_shell_invocations_and_default_server(self):
-        proc = 'CREATE PROC SP_FIXTURE_SAVE AS SELECT 1'
+        proc = 'ALTER PROC SP_FIXTURE_SAVE AS SELECT 1'
         for cmd in ('rg "sqlcmd" hooks/', 'Write-Output "Invoke-Sqlcmd -Query ' + proc + '"',
                     'git log --grep=sqlcmd', 'echo sqlcmd', '# sqlcmd -d PROD_ERP'):
             event = {'tool_name': 'PowerShell', 'tool_input': {'command': cmd}}
@@ -155,6 +155,7 @@ class GuardTests(unittest.TestCase):
         for shell, cmd in [
             ('PowerShell', 'Invoke-Sqlcmd -Database PROD_ERP -Query "' + q + '"'),
             ('run_command', 'sqlcmd -S localhost -d PROD_ERP -Q "' + q + '"'),
+            ('Bash', 'osql -E -d PROD_ERP -Q "' + q + '"'),
         ]:
             with self.subTest(command=cmd):
                 event = {'tool_name': shell, 'tool_input': {'CommandLine' if shell == 'run_command' else 'command': cmd}}
@@ -166,7 +167,7 @@ class GuardTests(unittest.TestCase):
                          guard.BAD_SQL)
 
     def test_shell_flags_wrappers_and_unresolved_targets_reach_both_gates(self):
-        proc = 'CREATE PROC SP_FIXTURE_SAVE AS SELECT 1'
+        proc = 'ALTER PROC SP_FIXTURE_SAVE AS SELECT 1'
         protected = [
             f'sqlcmd -S PROD_ERP -d TEST_ERP -Q "{proc}"',
             f'sqlcmd -SPROD_ERP -dTEST_ERP -q"{proc}"',
@@ -197,7 +198,7 @@ class GuardTests(unittest.TestCase):
     def test_shell_input_files_used_by_guard_and_apply_gate(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'fixture batch.sql'
-            path.write_text('CREATE PROC SP_FIXTURE_SAVE AS SELECT 1', encoding='utf-16')
+            path.write_text('ALTER PROC SP_FIXTURE_SAVE AS SELECT 1', encoding='utf-16')
             commands = ['sqlcmd -dPROD_ERP -i "fixture batch.sql"',
                         'Invoke-Sqlcmd -Database PROD_ERP -InputFile:\'fixture batch.sql\'',
                         'pwsh -Command \'Invoke-Sqlcmd -Database:PROD_ERP -InputFile "fixture batch.sql"\'']
@@ -388,6 +389,7 @@ class StopTests(unittest.TestCase):
 
     def test_targeted_old_findings_are_report_only(self):
         turn = self.turn(self.orig + 'SELECT 2;\n')
+        turn.skills.add('review')  # reviewed: only the SQL note is left
         self.assertEqual(stop.analyze(turn), [])
         self.assertIn('fixture.sql:3', turn.notes[0])
         self.assertIn('Do not edit', stop.report_notes(turn)[0])
@@ -537,8 +539,10 @@ class AntigravityPayloadTests(unittest.TestCase):
         config = json.loads((ROOT / 'hooks.json').read_text(encoding='utf-8'))
         for group, event in (('ace-db-guard', 'PreToolUse'), ('ace-stop-check', 'PostToolUse')):
             self.assertRegex('call_mcp_tool', config[group][event][0]['matcher'])
-        apply = self.sql_event('CREATE PROC SP_FIXTURE_SAVE AS SELECT 1')
+        apply = self.sql_event('ALTER PROC SP_FIXTURE_SAVE AS SELECT 1')
         self.assertIn('sp_fixture_save', apply_gate.decide_antigravity(apply))
+        # a plain CREATE fails on the server when the SP exists: it never overwrites, so the gate lets it pass
+        self.assertIsNone(apply_gate.decide_antigravity(self.sql_event('CREATE PROC SP_FIXTURE_NEW AS SELECT 1')))
         read = "SELECT HASHBYTES('SHA2_256', OBJECT_DEFINITION(OBJECT_ID('SP_FIXTURE_SAVE')))"
         failed = self.sql_event(read, error='No active database connection')
         ag.antigravity('PostToolUse', failed, stop.analyze)

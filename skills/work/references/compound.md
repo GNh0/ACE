@@ -104,8 +104,6 @@ Pick the layer by the rule, not by the file you were editing: language-independe
 4. When a checker enforces an entry's rule, move its body to `references/lessons-checked.md` (same title, plus a `Check:` line naming the checker item) and leave a one-line `(c)` link with the full title in `lessons.md`.
 5. Clean up duplicate and stale entries. Rewrite any entry whose `Rule:` contradicts the [task-type table](../SKILL.md#scope) or a later entry; keep its date and mistake, add `Revised (<date>): …`. If other documents link to a lessons.md title as an anchor, fix those links too.
 6. When a rule or lesson is new or keeps being missed, add or extend a scenario in `comply/scenarios/` (fixture + task + checks) and run `python -B comply/run_comply.py <scenario>` on the hosts the user works in; a rule that fails under the neutral or competing prompt goes into a checker or hook, or gets a shorter SKILL.md line.
-7. Bump the version in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json` and `.antigravity-plugin/plugin.json` (hosts cache by version) and commit.
-8. Push `main` and fast-forward `release` without asking again: promotion runs only because the user asked for it ([publishing](files.md#publishing)).
-9. Update the installed plugin on the three hosts (README "Install and update").
-10. Delete the moved entries from the local file; keep the others.
-11. In the answer list moved entries, rules raised into references, deleted entries and the new version.
+7. Release with the repository's `CONTRIBUTING.md` release checklist (version bump, real-agent check, push, fast-forward, plugin updates) without asking again: promotion runs only because the user asked for it ([publishing](files.md#publishing)).
+8. Delete the moved entries from the local file; keep the others.
+9. In the answer list moved entries, rules raised into references, deleted entries and the new version.

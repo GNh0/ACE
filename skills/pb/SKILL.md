@@ -1,13 +1,10 @@
 ---
 name: pb
 description: PowerBuilder PBLs, DataWindows, PowerScript events, and migration to WinForms/DevExpress and SQL Server. Use before analyzing a PBL or DataWindow, exporting PBLs, or migrating PB screens ("PBL 분석", "데이터윈도우", "C# 이관", "PBL 내보내기"). Not for C#-only or SQL-only tasks with no PowerBuilder source.
-metadata:
-  version: 7.0.0
 ---
 
 # PB analysis and migration
 
-Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits.
 Follow [work](../work/SKILL.md). Open only the reference row below that matches the task, one file per read.
 
 ## Start

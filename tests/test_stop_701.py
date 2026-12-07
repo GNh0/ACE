@@ -442,7 +442,7 @@ class AntigravityTests(unittest.TestCase):
         captured = []
 
         def judge(turn):
-            turn.skills, turn.docs = {'work', 'sql'}, {'sql'}
+            turn.skills, turn.docs, turn.docs_before_write = {'work', 'sql'}, {'sql'}, {'sql'}
             captured.append(turn)
             return stop.judge(turn)
         result = ag.antigravity('Stop', {**self.base, 'fullyIdle': True, 'terminationReason': 'NO_TOOL_CALL'}, judge)

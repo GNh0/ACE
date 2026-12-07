@@ -115,8 +115,11 @@ def current_request(event, state, start=False):
                 'initial_steps': state.get('initial_steps'),
                 'stop_notes': state.get('stop_notes', []),
                 'subagent': bool(state.get('subagent')),  # an earlier event may carry the marker Stop lacks
-                # a weak correction needs the previous request to have edited a file or run SQL
-                'previous_edit': bool(state.get('writes') or state.get('shell_edit') or state.get('db'))}
+                # the correction hint needs the previous request to have changed a file or run SQL with a
+                # result, as on Claude Code and Codex: failed writes and calls without a result do not count
+                'previous_edit': bool(any(w.get('ok') is not False for w in state.get('writes') or [])
+                                      or state.get('shell_edit')
+                                      or any(r.get('ok') is True for r in state.get('db_runs') or []))}
     return state
 
 
@@ -268,9 +271,14 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
             state['shell_acted'] = True
         if ok is True and ace_hosts.DELEGATE_TOOL.search(tool):
             state['delegated'] = True
+        docs_prior = sorted(docs)
         skills |= skills_in(text, work_folder(event))
         docs |= docs_in(text, work_folder(event))
         target = write_path(event, args) if tool in AG_WRITES | {'read_file', 'view_file'} else None
+        source_write = (tool in AG_WRITES and isinstance(target, str) and target.lower().endswith(('.sql', '.cs'))) or (
+            tool == 'run_command' and ace_hosts.SHELL_WRITE.search(args.get('CommandLine') or ''))
+        if source_write and 'docs_before_write' not in state:  # the first .sql/.cs write of this request
+            state['docs_before_write'] = docs_prior
         if tool in ('read_file', 'view_file') and isinstance(target, str) and target.lower().endswith('.cs'):
             state['caller_paths'] = list(dict.fromkeys(state.get('caller_paths', []) + [target]))[-32:]
         if tool in AG_WRITES and isinstance(target, str) and len(state['writes']) < MAX_WRITES:
@@ -310,6 +318,8 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
         if event.get('fullyIdle') is True and normal and not event.get('continuationActive') and not state.get('blocked'):
             turn = Turn()
             turn.host, turn.skills, turn.docs = 'antigravity', skills, docs
+            if 'docs_before_write' in state:
+                turn.docs_before_write = set(state['docs_before_write'])
             turn.request = state['request']
             turn.shell_writes = bool(state.get('shell_edit'))
             turn.caller_paths = state.get('caller_paths', [])
@@ -349,18 +359,12 @@ def work_folder(event):
 def save_work_state(event, hist):
     """Same file as ace_state.py PreCompact (~/.claude/ace/state/<folder key>.md). Antigravity has no compaction
     event, so it is written at every Stop from what PostToolUse saw (user requests, files, SPs)."""
-    import datetime
     import ace_state
     folder = work_folder(event)
     if not folder:
         return
-    uniq = lambda xs: list(dict.fromkeys(reversed(xs)))
-    lines = ['# ACE work state (%s, Antigravity)' % datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), '',
-             'Folder: %s' % folder, '', '## Recent user requests (newest last)', '']
-    lines += ['- ' + ' '.join(u.split())[:300] for u in (hist.get('users') or [])[-8:]] or ['- None']
-    lines += ['', '## Written or edited files (newest first)'] + (['- ' + f for f in uniq(hist.get('files') or [])[:25]] or ['- None'])
-    lines += ['', '## SPs created or updated in the database'] + (['- ' + p for p in uniq(hist.get('procs') or [])[:15]] or ['- None'])
-    lines += ['', 'Check the live definition hash again before applying a change.']
+    text = ace_state.render(folder, (hist.get('users') or [])[-8:], hist.get('files') or [], hist.get('procs') or [],
+                            host='Antigravity')
     os.makedirs(ace_state.STATE_DIR, exist_ok=True)
     with open(os.path.join(ace_state.STATE_DIR, ace_state.key_of(folder) + '.md'), 'w', encoding='utf-8') as f:
-        f.write('\n'.join(lines) + '\n')
+        f.write(text)

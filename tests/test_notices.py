@@ -1,0 +1,104 @@
+"""Host parity and notices: rule documents read before the first write on Codex, the previous-change condition on
+Antigravity, review/sibling/type notices and the local-lessons count. Fake payloads only, no database."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'hooks'))
+import ace_antigravity as ag  # noqa: E402
+import ace_hosts as hosts  # noqa: E402
+import ace_state  # noqa: E402
+import ace_stop_check as stop  # noqa: E402
+
+OLD_SP = 'CREATE PROCEDURE SP_FIXTURE_SELECT\nAS\nSELECT X\nFROM FIXTURE_T\nWHERE X IS NULL;\n'
+
+
+def response(**payload):
+    return {'type': 'response_item', 'payload': payload}
+
+
+def user(text):
+    return response(type='message', role='user', content=[{'type': 'input_text', 'text': text}])
+
+
+def patch_call(path):
+    body = '*** Begin Patch\n*** Update File: %s\n@@\n-WHERE X IS NULL;\n+WHERE X = 1;\n*** End Patch' % path
+    return response(type='custom_tool_call', name='apply_patch', call_id='p1', input=body)
+
+
+def read_call(path):
+    return response(type='function_call', name='shell', call_id='r1',
+                    arguments='{"command": ["Get-Content", "%s"]}' % path.replace('\\', '/'))
+
+
+class CodexDocsBeforeWriteTests(unittest.TestCase):
+    def test_a_rule_file_read_after_the_first_write_does_not_count(self):
+        lessons = 'C:/plugins/ace/skills/sql/references/lessons.md'
+        before = [user('fixture.sql 조건 고쳐'), read_call(lessons), patch_call('fixture.sql')]
+        after = [user('fixture.sql 조건 고쳐'), patch_call('fixture.sql'), read_call(lessons)]
+        self.assertEqual(hosts.codex_turn(before, {'cwd': 'C:/work'}).docs_before_write, {'sql'})
+        turn = hosts.codex_turn(after, {'cwd': 'C:/work'})
+        self.assertEqual(turn.docs_before_write, set())
+        self.assertIn('sql', turn.docs)
+
+
+class AntigravityPreviousChangeTests(unittest.TestCase):
+    def test_only_a_change_or_a_run_with_a_result_counts(self):
+        cases = (({'writes': [{'ok': False}]}, False), ({'db_runs': [{'ok': None}]}, False),
+                 ({'writes': [{'ok': True}]}, True), ({'db_runs': [{'ok': True}]}, True), ({'shell_edit': True}, True))
+        for state, expected in cases:
+            with self.subTest(state=state):
+                new = ag.current_request({'lastUserInput': '다음'}, {'request': '이전', **state})
+                self.assertIs(new['previous_edit'], expected)
+
+
+class NoticeTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.dir = Path(self.folder.name)
+
+    def turn(self, answers=(), added=False, skills=('work', 'sql')):
+        path = self.dir / 'fixture.sql'
+        text = OLD_SP + 'SELECT 2;\n'
+        path.write_text(text, encoding='utf-8')
+        turn = hosts.Turn()
+        turn.skills, turn.docs = set(skills), set(skills)
+        turn.answers = list(answers)
+        turn.finals = ['실행 검증: 하지 않음 - 가짜 이벤트']
+        turn.add_write(str(path), text, original=None if added else OLD_SP, added=added)
+        return turn
+
+    def test_missing_type_review_and_sibling_are_notices(self):
+        turn = self.turn(added=True)
+        files = stop.doc_files(turn)
+        notes = stop.type_notes(turn, files) + stop.work_notes(turn, files)
+        self.assertEqual(stop.type_notes(turn, files), [])  # a new object is a rewrite, not an assumption
+        self.assertTrue(any('fresh-eyes review' in n for n in notes))
+        self.assertTrue(any('형제 파일' in n for n in notes))
+        done = self.turn(['작업 유형: 재작성\n형제 파일: SP_FIXTURE_LIST.sql → 따른 점: 머리말'], added=True,
+                         skills=('work', 'sql', 'review'))
+        self.assertEqual(stop.work_notes(done, stop.doc_files(done)), [])
+
+    def test_existing_object_without_a_type_line_is_checked_as_targeted(self):
+        turn = self.turn()
+        self.assertIn('지정 수정', stop.type_notes(turn, stop.doc_files(turn))[0])
+        turn.answers = ['작업 유형: 지정 수정']
+        self.assertEqual(stop.type_notes(turn, stop.doc_files(turn)), [])
+
+    def test_local_lessons_over_ten_entries_get_one_line(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(ace_state, 'LESSONS_DIR', folder):
+            (Path(folder) / 'sql.md').write_text('# SQL\n' + '## entry\n- Rule: x\n' * 11, encoding='utf-8')
+            (Path(folder) / 'work.md').write_text('# Work\n' + '### entry\n' * 3, encoding='utf-8')
+            self.assertIn('sql.md (11)', ace_state.lessons_notice())
+            self.assertNotIn('work.md', ace_state.lessons_notice())
+        with patch.object(ace_state, 'LESSONS_DIR', os.path.join(str(self.dir), 'missing')):
+            self.assertEqual(ace_state.lessons_notice(), '')
+
+
+if __name__ == '__main__':
+    unittest.main()

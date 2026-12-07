@@ -70,7 +70,7 @@ def build(records, cwd):
         for f in ace_hosts.patches_in(inp.get('text', '')) if 'text' in inp else []:
             if f.get('path'):
                 files.append(f['path'])
-        if 'mssql' in name.lower() or re.search(r'sqlcmd|Invoke-Sqlcmd', json.dumps(inp), re.I):
+        if ace_hosts.SQL_TOOLS.search(name) or ace_hosts.SHELL_SQL.search(json.dumps(inp)):
             q = ' '.join(ace_hosts.strings(inp))
             procs += sorted(ace_apply_gate.targets(q))
             if re.search(r'HASHBYTES', q, re.I):
@@ -78,8 +78,14 @@ def build(records, cwd):
                 hs = HASH.findall(res.get(tid, ''))
                 if objs and hs:
                     hashes.append('%s = %s' % (objs[0], hs[-1]))
+    return render(cwd, users, files, procs, hashes)
+
+
+def render(cwd, users, files, procs, hashes=(), host=''):
+    """The work-state file every host writes (Claude Code and Codex at PreCompact, Antigravity at Stop)."""
     uniq = lambda xs: list(dict.fromkeys(reversed(xs)))  # newest first, no repeats
-    lines = ['# ACE work state (%s)' % datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), '', 'Folder: %s' % cwd, '',
+    stamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M') + (', ' + host if host else '')
+    lines = ['# ACE work state (%s)' % stamp, '', 'Folder: %s' % cwd, '',
              '## Recent user requests (newest last)', '']
     lines += ['- ' + ' '.join(u.split())[:300] for u in users[-8:]] or ['- None']
     lines += ['', '## Written or edited files (newest first)', ''] + (['- ' + f for f in uniq(files)[:25]] or ['- None'])
@@ -90,6 +96,31 @@ def build(records, cwd):
     lines += ['', '## Last observed SP definition hashes', ''] + (['- ' + h for h in list(latest.values())[:15]] or ['- None'])
     lines += ['', 'Check the live definition hash again before applying a change.']
     return '\n'.join(lines) + '\n'
+
+
+LESSONS_DIR = os.environ.get('ACE_LESSONS_DIR') or os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'lessons')
+LESSON_LIMIT = 10
+
+
+def lessons_notice():
+    """compound.md Promotion: more than 10 local entries -> propose a cleanup at the end of an answer, once."""
+    crowded = []
+    try:
+        names = sorted(n for n in os.listdir(LESSONS_DIR) if n.lower().endswith('.md'))
+    except OSError:
+        return ''
+    for name in names:
+        try:
+            with open(os.path.join(LESSONS_DIR, name), encoding='utf-8-sig') as f:
+                count = sum(1 for line in f if line.startswith(('## ', '### ')))  # one heading per entry
+        except (OSError, UnicodeError):
+            continue
+        if count > LESSON_LIMIT:
+            crowded.append('%s (%d)' % (name, count))
+    if not crowded:
+        return ''
+    return ('\nLocal lessons over %d entries: %s. Propose a cleanup at the end of one answer (work compound.md '
+            'Promotion); do nothing until the user asks.' % (LESSON_LIMIT, ', '.join(crowded)))
 
 
 def bootstrap(cwd):
@@ -121,7 +152,7 @@ def main(argv):
         elif event == 'SessionStart':
             host = argv[argv.index('--host') + 1] if '--host' in argv[:-1] else 'claude'
             credit = ace_hints.credit_hint() if host == 'claude' else None  # once per session, never per prompt
-            context = bootstrap(cwd) + ('\n' + credit if credit else '')
+            context = bootstrap(cwd) + lessons_notice() + ('\n' + credit if credit else '')
             out = {'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}}
             sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode('utf-8'))
     except Exception:

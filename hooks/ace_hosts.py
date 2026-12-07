@@ -8,14 +8,14 @@ import json
 import os
 import re
 
-DOC_PATH = re.compile(r'[\\/]skills[\\/]+(work|sql|csharp|pb|erp|review|style|comply|dispatch)[\\/]+references[\\/]'
+DOC_PATH = re.compile(r'[\\/]skills[\\/]+(work|sql|csharp|pb|erp|review)[\\/]+references[\\/]'
                       r'|[\\/]ace[\\/]+lessons[\\/]+(work|sql|csharp|pb|erp)\.md', re.I)
 
 
 # Inside the ACE plugin folder itself a rule file is often opened by a relative path (`Get-Content
 # skills/work/SKILL.md`); only there does a bare `skills/<name>/` path name an ACE skill.
 REL_SKILL = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp)[\\/]+(?:SKILL\.md|references[\\/])', re.I)
-REL_DOC = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp|review|style|comply|dispatch)[\\/]+'
+REL_DOC = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp|review)[\\/]+'
                      r'references[\\/]', re.I)
 
 
@@ -37,19 +37,27 @@ NOT_USER = re.compile(r'^\s*(<|\[dispatch|\[ACE|# AGENTS\.md instructions|The fo
 JS_CONST = re.compile(r'\b(?:const|let|var)\s+(\w+)\s*=\s*(["\'`])((?:\\.|(?!\2).)*?)\2', re.S)
 PATCH = re.compile(r'\*\*\* Begin Patch(.*?)\*\*\* End Patch', re.S)
 MAX_WRITES = 64
+# Shell verbs that write a file: one list for every shell-write pattern below and in ace_hints.
+WRITE_VERBS = r'Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|New-Item|\bsed\s+-i|\btee\b|WriteAll(?:Text|Lines|Bytes)'
 # A shell command that writes a .cs/.sql file (a write verb or a redirect aimed at one); `2>$null`, builds and reads
 # do not count.
-SHELL_WRITE = re.compile(r'(?:Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|New-Item|\bsed\s+-i|\btee\b|'
-                         r'WriteAll(?:Text|Lines|Bytes))[^\n;|]*\.(?:cs|sql)\b'
+SHELL_WRITE = re.compile(r'(?:' + WRITE_VERBS + r')[^\n;|]*\.(?:cs|sql)\b'
                          r'|(?<![0-9])>>?\s*["\']?[^\s&|"\'>]*\.(?:cs|sql)\b', re.I)
+# A shell command that edits some file (a patch, or a write verb with an argument): the previous turn's change.
+SHELL_EDIT = re.compile(r'\bapply_patch\b|(?:' + WRITE_VERBS + r')\s+[^;\n]+', re.I)
 # A shell command that may change any file (write verbs, a redirect into a file, deletes, patches). Over-matching only
 # lets a "changed it" report through; it never blocks.
-SHELL_CHANGE = re.compile(r'Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|New-Item|Remove-Item|\bsed\s+-i|\btee\b'
-                          r'|WriteAll(?:Text|Lines|Bytes)|\bapply_patch\b|\bgit\s+(?:apply|checkout\s+--|restore)\b'
+SHELL_CHANGE = re.compile(WRITE_VERBS + r'|Remove-Item'
+                          r'|\bapply_patch\b|\bgit\s+(?:apply|checkout\s+--|restore)\b'
                           r'|\b(?:rm|del|mv|cp)\s|(?<![0-9&=>-])>>?\s*(?!&|\$null\b|/dev/null\b|nul\b)["\']?[\w.~/\\-]',
                           re.I)
 SHELL_TOOLS = {'bash', 'powershell', 'shell', 'exec', 'exec_command', 'run_command', 'terminal', 'shell_command',
                'local_shell'}
+# SQL tools and shell SQL clients: the guard, hints and work state all recognize DB calls with these two.
+SQL_TOOLS = re.compile(r'(?:^|[.:_])(?:mssql|run_sql|execute_sql|sql_query)(?:[.:_]|$)', re.I)
+SHELL_SQL = re.compile(r'(?:(?:sqlcmd|osql)(?:\.exe)?|Invoke-Sqlcmd)', re.I)  # osql takes sqlcmd's flags
+# The head of a stored procedure definition (CREATE, ALTER or CREATE OR ALTER).
+PROC_HEAD = r'\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?PROC(?:EDURE)?'
 DELEGATE_TOOL = re.compile(r'^(?:Agent|Task|invoke_subagent|run_workflow)$|subagent', re.I)
 # A tool result that reports a failure (MCP error object, SQL Server error message, non-zero shell exit).
 RESULT_ERROR = re.compile(r'"?(?:isError|is_error)"?\s*:\s*true|"error"\s*:\s*(?!null)["{\[]|\bMsg\s+\d+,\s*Level\s+(?:1[1-9]|2\d)'
@@ -93,7 +101,6 @@ class Turn:
         self.shell_writes = False
         self.docs = set()  # ACE skills whose references/lessons were opened in the session
         self.request = ''
-        self.caller = 'unknown'
         self.caller_paths = []
         self.notes = []
 
@@ -437,7 +444,6 @@ def claude_turn(records, event):
     from ace_db_guard import sql_calls
     entries = [d for d in records if d.get('type') in ('user', 'assistant') and isinstance(d.get('message'), dict)]
     turn = Turn()
-    turn.caller = event.get('caller', 'unknown')
     for name, inp in _claude_uses(entries):
         skill = str(inp.get('skill', '')).lower() if name == 'Skill' else ''
         if skill.startswith(('ace:', 'ace/')):
@@ -574,7 +580,6 @@ def _codex_call(p):
 def codex_turn(records, event):
     from ace_db_guard import sql_calls
     turn, cwd, start, by_id, last_user = Turn(), event.get('cwd'), None, None, 0
-    turn.caller = event.get('caller', 'unknown')
     for i, d in enumerate(records):
         t, p = d.get('type'), d.get('payload') if isinstance(d.get('payload'), dict) else {}
         if t == 'session_meta' and not cwd:
@@ -595,6 +600,17 @@ def codex_turn(records, event):
                 if re.search(r'\b(?:Get-Content|cat|ReadAllText|read_file)\b', call[1], re.I):
                     turn.caller_paths.extend(x for x in mentioned_files(call[1], cwd) if x.lower().endswith('.cs'))
     start = by_id if by_id is not None else (start if start is not None else last_user)
+    # rule documents opened before this turn's first .sql/.cs write (reading them only afterwards does not count)
+    before = set()
+    for i, d in enumerate(records):
+        call = _codex_call(d['payload']) if d.get('type') == 'response_item' and isinstance(d.get('payload'), dict) else None
+        if not call:
+            continue
+        if i >= start and (SHELL_WRITE.search(call[1]) or any(
+                (f['path'] or '').lower().endswith(('.sql', '.cs')) for f in patches_in(call[1]))):
+            break
+        before |= docs_in(call[1], cwd)
+    turn.docs_before_write = before
     if last_user < len(records) and last_user >= start:
         turn.request = user_message(records[last_user])
     p0 = records[start].get('payload') if start < len(records) and isinstance(records[start].get('payload'), dict) else {}

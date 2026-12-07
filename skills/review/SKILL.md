@@ -1,13 +1,11 @@
 ---
 name: review
 description: Use before reporting a finished SP or screen change, and when the user asks for a review ("리뷰해줘", "검토해줘", "이거 맞아?"). Not for fixing: it finds, the author fixes.
-metadata:
-  version: 7.0.0
 ---
 
 # ACE review
 
-Reply to the user in Korean. Review a change against the ACE rules with fresh eyes. **Find, don't fix**: report findings; the author decides. Ideas from ECC csharp-reviewer, database-reviewer and silent-failure-hunter (MIT), rewritten for SQL Server SPs and WinForms/DevExpress screens.
+Review a change against the ACE rules with fresh eyes. **Find, don't fix**: report findings; the author decides. Ideas from ECC csharp-reviewer, database-reviewer and silent-failure-hunter (MIT), rewritten for SQL Server SPs and WinForms/DevExpress screens.
 
 ## Start
 

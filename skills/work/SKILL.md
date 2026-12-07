@@ -1,8 +1,6 @@
 ---
 name: work
 description: Use before the first edit of any SQL, C# or PowerBuilder development request (file changes, new screens or SPs, bug causes, data-fix statements), and whenever the user objects to the previous result ("뭐하냐", "??", "~라니깐", "다보라고"). Use together with the language skill (sql, csharp, pb). Not for questions that only explain code and change nothing.
-metadata:
-  version: 7.0.0
 ---
 
 # Work method
@@ -15,7 +13,7 @@ Do the work and self-checks yourself, unless the user asked for credit or dispat
 ## Start
 1. Lessons: read `references/lessons.md` of each ACE skill you use and `~/.claude/ace/lessons/<skill>.md` (newer wins). Matching entries come before rules, except the task-type table below.
 2. Intent: question/review/"전달해줘"/"직접 생성하지 말고" → answer only, no edits or DB calls. Short protest ("뭐하냐", "??", ";;", "~라니깐", "~했잖아") → [When corrected](#when-corrected), no progress report. Image → first line `이미지에서 읽은 대상: …`. "왜 안 돼"/"원인" → cause and fix first. <a id="db-modes"></a>SQL text or DB work → read [DB modes](references/db-modes.md) and write the mode in the contract.
-3. Before the first edit, write the **work contract** at the top (copy names, formulas, conditions verbatim; one-line fix needs lines 1–2; `데이터`/`DB` only for data/DB tasks):
+3. Before the first edit, write the **work contract** at the top (copy names, formulas, conditions verbatim; a small change (≤ 15 changed lines per file in at most 3 files, no new file) needs lines 1–2; `데이터`/`DB` only for data/DB tasks):
    ```
    지시: ① <user's words as written> ② …
    작업 유형: 지정 수정 | 동작 보존 정리 | 규칙에 맞춘 재작성  (several objects: <object> = <type>, …)
@@ -63,7 +61,7 @@ Do each instruction as the user said it, add nothing they did not ask for, and c
 
 <a id="finish"></a>
 ## Finish
-Verify source → DB → screen (screen only when asked). When SPs or screens changed beyond a one-line edit or a pure-layout edit (no logic or contract change), run a fresh-eyes [review](../review/SKILL.md) (Claude Code: `ace-reviewer`). Report every instruction with evidence using [report](references/report.md) before the final answer or any "done" claim.
+Verify source → DB → screen (screen only when asked). When SPs or screens changed beyond a small change or a pure-layout edit (no logic or contract change), run a fresh-eyes [review](../review/SKILL.md): Claude Code `ace-reviewer`; Codex and Antigravity a [dispatch](../dispatch/SKILL.md) review piece on another host, or the review skill in a fresh session. Report every instruction with evidence using [report](references/report.md) before the final answer or any "done" claim.
 
 <a id="work-files-and-cleanup"></a>
 ## Files and operations

@@ -28,13 +28,15 @@ Report the script's **Cause** and **Fix** lines to the user in Korean; preserve 
 
 ## Protected DB
 
-`hooks/ace_db_guard.py` sees MCP `mssql_*` calls and `sqlcmd` / `Invoke-Sqlcmd` in a shell. On a DB listed in
+This section is the one home of the protected-DB rule; other skills link here. `hooks/ace_db_guard.py` sees MCP
+`mssql_*` calls and `sqlcmd` / `osql` / `Invoke-Sqlcmd` in a shell. On a DB listed in
 `protected_db` (an MCP alias, or `sqlcmd -S/-d` matched against `connections.json`), reads run without asking:
 `SELECT` without `INTO`, functions and catalog views included, and definition reads (`sp_help*`, `OBJECT_DEFINITION`).
 Everything else, `EXEC` of a SELECT procedure included, runs after one confirmation: show the user the DB, the
 exact statements and the affected keys, and ask "<DB>에 적용할까요?" once. The hook checks only that you asked about
 that DB and that the user answered after it; whether the answer agrees is your judgment of what the user meant, in any
-words. Never ask again for the same work; when the user later says to stop, stop. An `UPDATE`/`DELETE` with no
+words; an apply request in the first message still gets the question. Never ask again for the same work; when the user
+later says to stop, stop. An `UPDATE`/`DELETE` with no
 `WHERE` is blocked; when the user wants every row, say so in the question and write `WHERE 1 = 1`. A subagent or
 dispatch worker prompt never approves. On Antigravity the hook reads the conversation's transcript; without one, the
 write goes to Antigravity's own permission prompt. Whether the user wanted SQL as text only is the model's call; the

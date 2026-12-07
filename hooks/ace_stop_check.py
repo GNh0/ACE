@@ -4,15 +4,18 @@
 
 sql (or erp) skill used in the session: blocks once if this turn wrote or applied an SP with no execution evidence
 (a SQL tool result without an error: a rolled-back EXEC, an EXCEPT comparison, an ad hoc branch run with its DECLAREs,
-or in keep-test-data/apply mode a committed EXEC) and no `실행 검증: 하지 않음 - <이유>`, or if a written SP or
+or in keep-test-data/apply mode a committed EXEC; none needed in text-only mode) and no `실행 검증: 하지 않음 - <이유>`,
+or if a written SP or
 standalone data-fix .sql fails check_sql.py. csharp (or erp) skill used: blocks once if a written .cs fails
 check_designer.py (against the turn's original when it can be rebuilt, with same-folder sibling .Designer.cs files).
-Task type per object: the agent's `작업 유형:` line, else the user's words (negations honored), else targeted; only
-violations the edit introduced block a targeted fix. Skills missing: blocks once to load them (work and the language
-skill; erp too for a framework object unless the user asked for format-only SQL), except for a small code-behind change
+Task type per object: the agent's `작업 유형:` line, else a new object is a rewrite, else targeted (the user's words
+are never classified); only violations the edit introduced block a targeted fix. Skills missing: blocks once to load
+them (work and the language skill; erp too for a framework object unless its type is format-only SQL), except for a
+small code-behind change
 (SMALL_LINES changed lines per file, SMALL_FILES files at most, no Designer file, no .sql, no caption/message text):
 then only check_designer.py runs. Report: a turn that changed .sql/.cs gives the `| # | 지시` table or the `지시:` line,
-and a "changed it" claim needs a successful write, shell write, SQL write or delegation in the turn. Never blocks twice
+and a "changed it" claim in that report needs a successful write, shell write, SQL write or delegation in the turn.
+Notices only: no `작업 유형:` line, no fresh-eyes review, a new object without `형제 파일:`. Never blocks twice
 for one stop (stop_hook_active), never on its own errors; ACE_HOOK=off turns it off. Host adapters: ace_hosts.py
 (Claude Code, Codex), ace_antigravity.py.
 """
@@ -30,8 +33,8 @@ if HERE not in sys.path:
 import ace_antigravity  # noqa: E402
 import ace_hosts  # noqa: E402
 
-PROC = re.compile(r'\b(CREATE|ALTER)\s+(OR\s+ALTER\s+)?PROC(EDURE)?\b', re.I)
-REAL_PROC = re.compile(r'\b(CREATE|ALTER)\s+(OR\s+ALTER\s+)?PROC(EDURE)?\s+(?!#)[\w\[]', re.I)
+PROC = re.compile(ace_hosts.PROC_HEAD + r'\b', re.I)
+REAL_PROC = re.compile(ace_hosts.PROC_HEAD + r'\s+(?!#)[\w\[]', re.I)  # not a #temp procedure
 SKIP_REASON = re.compile(r'실행\s*검증\s*:\s*하지\s*않음\s*[-–—:]\s*\S')
 COPY_NAME = re.compile(r'_bak(?:_\w+)?(?:\.designer)?\.\w+$', re.I)  # `_BAK` backups (work files.md)
 FIXTURE_DIR = re.compile(r'[\\/]comply(?:_\w+)?[\\/]', re.I)  # comply scenario fixtures and graded runs
@@ -86,8 +89,7 @@ def failures(ck, path, results):
 
 
 def sql_caller(ck, turn, raw):
-    if isinstance(turn.caller, str) and turn.caller.lower() in {'trn', 'plain'} | ck.SAVE_CALLS.keys():
-        return turn.caller
+    """How the screen calls this SP (trn / plain / a save call), read from the .cs files of this turn."""
     proc = ck.procedure(raw, ck.mask(raw))
     if not proc or not ck.SAVE_CALLS:
         return 'unknown'
@@ -118,7 +120,7 @@ TYPE_LABELS = (('format-only', re.compile(r'동작\s*보존\s*정리|서식\s*(?
                ('targeted', re.compile(r'지정\s*수정|\btargeted\b', re.I)))
 TYPE_LINE = re.compile(r'^[ \t>*-]*(?:\*\*)?작업\s*유형(?:\*\*)?\s*[:：]\s*(.*)$', re.M)
 OBJECT_PAIR = re.compile(r'^\s*[-*·•]?\s*(.+?)\s*(?:=|:|：|→)\s*(.+?)\s*$')
-PROC_NAME = re.compile(r'\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?PROC(?:EDURE)?\s+(?:\[?\w+\]?\s*\.\s*)?\[?(\w+)\]?', re.I)
+PROC_NAME = re.compile(ace_hosts.PROC_HEAD + r'\s+(?:\[?\w+\]?\s*\.\s*)?\[?(\w+)\]?', re.I)
 STYLE = {'120자 이하', '탭 문자 없음', '리터럴·주석·[...] 밖 소문자 없음', 'LEFT/RIGHT/FULL JOIN에 OUTER',
          '선행 쉼표(줄 끝 쉼표 없음)', '오른쪽 맞춤 절(  FROM / WHERE) 없음', 'INSERT 열 목록을 한 줄로 쓰지 않음',
          'INSERT 열 목록에 한 칸짜리 줄 없음(마지막 줄 제외)', '테이블 변수·OPENXML WITH 열은 한 줄에 하나',
@@ -203,6 +205,39 @@ def task_type(turn, write):
     if agent:
         return agent
     return 'rewrite' if new_object(turn, write) else 'targeted'
+
+
+SIBLING_LINE = re.compile(r'^[ \t>*-]*(?:\*\*)?형제\s*파일(?:\*\*)?\s*[:：]\s*\S', re.M)
+
+
+def reviewable_size(files):
+    """work's small change: at most SMALL_FILES files, SMALL_LINES changed lines each, no new file (known sizes only)."""
+    if len(files) > SMALL_FILES:
+        return False
+    for w in files:
+        lines = changed_lines(w)
+        if w.get('added') or lines is None or len(lines) > SMALL_LINES:
+            return False
+    return True
+
+
+def work_notes(turn, files):
+    """Notices, never blocks: a non-layout change with no fresh-eyes review this turn (work Finish), and a new object
+    without the contract's `형제 파일:` line (sql/csharp Start)."""
+    if getattr(turn, 'subagent', False):
+        return []
+    texts = list(getattr(turn, 'answers', [])) + list(turn.finals)
+    notes = []
+    reviewed = 'review' in turn.skills or 'review' in turn.docs or getattr(turn, 'delegated', False)
+    if not reviewed and not reviewable_size(files) and any(task_type(turn, w) != 'format-only' for w in files):
+        notes.append('No fresh-eyes review ran this turn for %s (review skill, ace-reviewer, or another host via '
+                     'dispatch). Run one before reporting, or say why it was skipped.'
+                     % ', '.join(os.path.basename(w['path']) for w in files[:4]))
+    new = [os.path.basename(w['path']) for w in files if new_object(turn, w)]
+    if new and not any(SIBLING_LINE.search(t or '') for t in texts):
+        notes.append('New object %s without a `형제 파일:` line: name the same-role target file you followed.'
+                     % ', '.join(new[:4]))
+    return notes
 
 
 def type_notes(turn, files):
@@ -505,7 +540,7 @@ def analyze(turn):
     small = small_change(files, turn)
     reasons = doc_reasons(turn, small) + sql_reasons(turn) + csharp_reasons(turn, force=small)
     if files and not small:
-        turn.notes += type_notes(turn, files)
+        turn.notes += type_notes(turn, files) + work_notes(turn, files)
     return reasons
 
 

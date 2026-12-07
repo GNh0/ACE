@@ -1,13 +1,10 @@
 ---
 name: style
 description: Extract a user's SQL and C# coding conventions from a reference codebase and update ACE rules. Use when setting a style baseline from an existing project or DB ("스타일 분석해줘", "이 프로젝트 패턴 파악해줘", "내가 만든 SP 기준으로 규칙 맞춰줘"). Not for editing a single screen or SP.
-metadata:
-  version: 7.0.0
 ---
 
 # Style analysis
 
-Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits.
 Turns a reference codebase into ACE rules (user words > counts > guesses). Follow [work](../work/SKILL.md).
 
 ## Stages

@@ -15,16 +15,15 @@ BOOTSTRAP = (
     'Map every requested item to evidence; follow a same-role target sibling; change only what the task type covers.'
 )
 WRITE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit'}
-DB_TOOL = re.compile(r'^mcp__.*(?:mssql|sql)', re.I)
-DB_SHELL = re.compile(r'\b(?:sqlcmd|Invoke-Sqlcmd|osql)\b', re.I)
+DB_TOOL = H.SQL_TOOLS
+DB_SHELL = H.SHELL_SQL
 TAIL_BYTES = 3 * 1024 * 1024
 LESSON = ('[ACE] Your previous turn changed files or data. If this message objects to that result, name what was '
           'wrong in one line, fix it, check the same issue across the task files, then record the lesson as directed '
           'by work.')
 SHORT_REPLY = 200  # characters: a reaction to the last result, not a new task description
 CREDIT = '[ACE credit] API credit is available for file work; read credit for one task or dispatch for separate pieces.'
-SHELL_EDIT = re.compile(r'\bapply_patch\b|(?:Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|New-Item|'
-                        r'\bsed\s+-i|\btee\b|WriteAll(?:Text|Lines|Bytes))\s+[^;\n]+', re.I)
+SHELL_EDIT = H.SHELL_EDIT
 FAILED = re.compile(r'"?(?:exit_code|exitCode)"?\s*[:=]\s*[1-9]|verification failed|failed to apply|^error:', re.I | re.M)
 PATCH_OK = re.compile(r'\bSuccess\. (?:Updated|Added|Deleted)|\bApplied patch\b', re.I)
 SHELL_OK = re.compile(r'"?(?:exit_code|exitCode)"?\s*[:=]\s*0\b|Process exited with code 0\b', re.I)

@@ -1,13 +1,10 @@
 ---
 name: credit
 description: Route a single Claude Code task to the organization's API credit before the subscription. Use when the ACE credit hint notifies that credit is available or when the user asks to spend API credit ("크레딧 먼저 써", "API 크레딧으로"). Not for multi-piece tasks across files or hosts (use dispatch) or quick context-bound answers.
-metadata:
-  version: 7.0.0
 ---
 
 # ACE credit
 
-Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits (SQL exception: user's SQL layout rules win; target sibling wins for structure/approach).
 Keep orchestration on the subscription and send real work through `credit_run.py run`. `ACE_CREDIT=off` disables credit routing.
 
 Script: `python -B <ACE>/skills/credit/scripts/credit_run.py <status|setup|run|ledger>`.

@@ -2,7 +2,7 @@
 
 Follow [AGENTS.md](AGENTS.md). Make a focused change and include regression coverage for a hook or checker fix. Keep user-facing prose Korean and instructions read by agents English. Use Conventional Commits and only synthetic names in the public repository.
 
-For skill edits, route by evidence. An agent misreading a sufficient rule belongs in lessons, not in the skill. Put triggers and a “Not for” line in the description, set `metadata.version`, and put the decision table before the steps. Keep instructions short and English; link details with explicit read conditions. Use report templates for format problems and tests for mechanical errors.
+For skill edits, route by evidence. An agent misreading a sufficient rule belongs in lessons, not in the skill. Put triggers and a “Not for” line in the description and the decision table before the steps. The reply language and precedence line live only in `work/SKILL.md` and the session bootstrap (`hooks/ace_hints.py`). Keep instructions short and English; link details with explicit read conditions. Use report templates for format problems and tests for mechanical errors.
 
 ## Release checklist
 

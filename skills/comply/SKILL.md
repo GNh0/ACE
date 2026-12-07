@@ -1,13 +1,9 @@
 ---
 name: comply
 description: 'Use to measure ACE rule compliance on Claude Code, Codex, or Antigravity, including after a rule change: "ACE 규칙 잘 지키나 재 봐줘", "comply 돌려줘". Not for reviewing a single production change.'
-metadata:
-  version: 7.0.0
 ---
 
 # Comply measurement
-
-Reply to the user in Korean.
 
 Runs `comply/run_comply.py` of the ACE plugin (ideas from ECC skill-comply, MIT). Each scenario in `comply/scenarios/<id>/` is a fixture SP/screen + a task written the way the user writes it + checks (check_sql items, regexes, functions, trace patterns).
 

@@ -1,13 +1,10 @@
 ---
 name: dbhub
 description: Manage the shared local MSSQL MCP hub (mssql_* connections) across Claude Code, Codex, and Antigravity. Use for registering, listing, editing, renaming, toggling, protecting, diagnosing, or syncing DB connections ("DB 등록할거야", "DB 목록 보여줘", "어떤 DB 붙어 있어?", "비번 바뀌었어", "이 DB 빼줘", "이름 바꿔줘", "운영 DB로 막아줘", "DB 연결 안 돼", "MCP가 느려", "새 PC에 DB MCP 세팅"). Not for writing SQL or SPs (use sql skill).
-metadata:
-  version: 7.0.0
 ---
 
 # ACE dbhub
 
-Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits.
 One local hub (`127.0.0.1:<port>`, default 8765) serves `mssql_<NAME>` to Claude Code, Codex, and Antigravity, keeping ACE live-DB guard (`~/.claude/ace/config.json` `protected_db`) active across all three hosts.
 
 Script: `python -B <ACE>/skills/dbhub/scripts/dbhub.py <command>`.
@@ -38,6 +35,6 @@ Runtime folder (never in the repo): `$ACE_DBHUB_DIR` or `~/.claude/ace/dbhub` (`
 
 - Never print, log, or commit a password (`connections.json` stays in the runtime folder only).
 - `NAME`: letters, digits, `_`. Keep existing user names (without `mssql_` prefix).
-- On a protected DB only reads run directly; for a write, ask "<DB>에 적용할까요?" once with the statement; an answer that agrees, in any words, opens it for that work; never ask twice: [protected DB](references/details.md#protected-db).
+- On a protected DB only reads run directly; a write follows [protected DB](references/details.md#protected-db) (ask "<DB>에 적용할까요?" once, run when the answer agrees).
 - Adding a connection: ask how (from the program's own settings, or values the user gives you) and whether to protect it, in one question; protect only on a yes ([registering](references/details.md#registering-a-db)).
 - Never hand-edit `mssql_*` entries in client configs; use `sync`. Rollback: restore `backup/` files and run `stop`.

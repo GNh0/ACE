@@ -1,13 +1,11 @@
 ---
 name: erp
 description: Use together with sql or csharp before building or changing a business-system (ERP, MES, smart factory) screen or SP — base forms, save calls, screen ↔ SP contracts, numbering, closing, keys, code names, stock moves, project facts from the local profile ("화면 만들어줘", "저장 SP", "채번", "마감 체크"). Not for format-only SQL cleanup ("서식만", "줄만 맞춰").
-metadata:
-  version: 7.0.0
 ---
 
 # Business-system layer: framework roles, domain, projects
 
-Reply to the user in Korean. This layer sits below [sql](../sql/SKILL.md) and [csharp](../csharp/SKILL.md) (their self-checks still apply) and only adds to them. Follow [work](../work/SKILL.md); what to change per task type is its [task-type table](../work/SKILL.md#scope). Open only the references the table names, one at a time.
+This layer sits below [sql](../sql/SKILL.md) and [csharp](../csharp/SKILL.md) (their self-checks still apply) and only adds to them. Follow [work](../work/SKILL.md); what to change per task type is its [task-type table](../work/SKILL.md#scope). Open only the references the table names, one at a time.
 
 ## Start
 

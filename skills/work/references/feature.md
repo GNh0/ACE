@@ -1,6 +1,6 @@
 # Feature-level requests
 
-One instruction often covers several objects: a new screen, a new SP and changes to related screens/SPs, e.g. "PROJECT_B_1 에서 XD100100 를 참조만 하고 이걸 XQ500100으로 … XS100500랑 XS200100 … 단조LOTNUM도 같이 저장". In the Codex logs the most frequent correction was a misunderstood business flow (406 cases), then missing DB application (92) and missed dependent screens/tables.
+One instruction often covers several objects: a new screen, a new SP and changes to related screens/SPs, e.g. "PROJECT_B_1 에서 XD100100 를 참조만 하고 이걸 XQ500100으로 … XS100500랑 XS200100 … 단조LOTNUM도 같이 저장". The most frequent corrections are a misunderstood business flow, then missing DB application and missed dependent screens/tables.
 
 ## Steps
 
