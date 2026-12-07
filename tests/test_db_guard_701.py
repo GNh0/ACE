@@ -1,4 +1,4 @@
-"""ACE 7.0.1 DB guard: text-only requests, protected reads, root-only polite approval, registry routes, false blocks."""
+"""DB guard: protected writes run after the agent asked about that DB and the user answered; registry routes."""
 import json
 import os
 from pathlib import Path
@@ -82,50 +82,53 @@ class FalseBlockTests(Base):
         alter = 'ALTER PROCEDURE dbo.SP_FIXTURE_SAVE AS SELECT 1'
         self.assertIsNone(guard.decide(self.event(alter, '운영에 반영해')))
 
-    def test_text_only_request_still_allows_reads(self):
+    def test_reads_pass_and_unprotected_writes_are_left_to_the_model(self):
+        # "SQL as text only" is the model's call: the hook never reads the request to block a write
         for prompt in ('DB 조회해서 보정 쿼리 짜줘', 'UPDATE문 줘', '쿼리만 줘'):
             with self.subTest(prompt=prompt):
-                self.assertIsNone(guard.decide(self.event('SELECT QTY FROM XX100T WHERE DOCNO = 1', prompt)))
-                self.assertIsNone(guard.decide(self.event('SELECT 1', prompt, name=TEST_MCP)))
-                # a write is refused on every DB, protected or not
-                self.assertEqual(guard.decide(self.event('UPDATE XX100T SET QTY = 0 WHERE DOCNO = 1', prompt,
-                                                         name=TEST_MCP)), guard.TEXT_BLOCK)
-        # a run verb next to the text request is a run request
-        self.assertIsNone(guard.decide(self.event('UPDATE XX100T SET QTY = 0 WHERE DOCNO = 1',
-                                                  'UPDATE문 짜서 TEST_ERP에 실행해줘', name=TEST_MCP)))
+                self.assertIsNone(guard.decide(self.event('SELECT QTY FROM XX100T WHERE DOCNO = 1', prompt, asked='')))
+                self.assertIsNone(guard.decide(self.event('UPDATE XX100T SET QTY = 0 WHERE DOCNO = 1', prompt,
+                                                          name=TEST_MCP, asked='')))
 
 
 class ApprovalTests(Base):
-    def test_question_negation_and_subagent_never_approve(self):
+    def test_subagent_and_dispatch_never_approve(self):
         sql = "UPDATE XX100T SET QTY = 0 WHERE DOCNO = 'A1'"
-        for prompt in ('운영에 반영했어?', '운영에 반영해도 되는지 알려줘', '운영에는 반영하지 말고 확인만 해', ''):
-            with self.subTest(prompt=prompt):
-                self.assertIn('does not explicitly authorize', guard.decide(self.event(sql, prompt)))
         for marker in ({'agent_id': 'a1'}, {'isSidechain': True}, {'agent_type': 'subagent'}):
             with self.subTest(marker=marker):
-                self.assertIn('does not explicitly authorize', guard.decide(self.event(sql, '운영에 반영해', **marker)))
+                self.assertIn('have not asked', guard.decide(self.event(sql, '네', **marker)))
         with patch.dict(os.environ, {'ACE_DISPATCH_CHILD': '1'}):
-            self.assertIn('does not explicitly authorize', guard.decide(self.event(sql, '운영에 반영해')))
+            self.assertIn('have not asked', guard.decide(self.event(sql, '네')))
 
     def test_exec_of_a_procedure_needs_approval_on_a_protected_db(self):
-        self.assertIn('does not explicitly authorize', guard.decide(self.event('EXEC SP_FIXTURE_SELECT @K = 1')))
-        self.assertIsNone(guard.decide(self.event('EXEC SP_FIXTURE_SELECT @K = 1', '운영에서 실행해')))
-        self.assertIsNone(guard.decide(self.event('EXEC SP_FIXTURE_SELECT @K = 1', name=TEST_MCP)))
+        self.assertIn('have not asked', guard.decide(self.event('EXEC SP_FIXTURE_SELECT @K = 1', asked='')))
+        self.assertIsNone(guard.decide(self.event('EXEC SP_FIXTURE_SELECT @K = 1', '네')))
+        self.assertIsNone(guard.decide(self.event('EXEC SP_FIXTURE_SELECT @K = 1', name=TEST_MCP, asked='')))
 
-    def test_update_or_delete_without_where_needs_the_whole_table(self):
+    def test_update_or_delete_without_where_states_every_row(self):
         for sql in ('UPDATE XX100T SET QTY = 0', 'DELETE FROM XX100T'):
             with self.subTest(sql=sql):
-                self.assertIn('without WHERE', guard.decide(self.event(sql, '운영에 반영해')))
-                self.assertIsNone(guard.decide(self.event(sql, '운영 XX100T 전체에 반영해')))
+                self.assertIn('without WHERE', guard.decide(self.event(sql, '전체 다 해')))
+                self.assertIsNone(guard.decide(self.event(sql + ' WHERE 1 = 1', '네')))
 
-    def test_antigravity_child_conversation_cannot_approve(self):
+    def test_antigravity_uses_its_transcript_or_its_own_prompt(self):
+        sql = "UPDATE XX100T SET QTY = 0 WHERE DOCNO = 'A1'"
         event = {'toolCall': {'name': 'call_mcp_tool', 'args': {
-            'ServerName': 'mssql_PROD_ERP', 'ToolName': 'run_sql_query',
-            'Arguments': {'query': "UPDATE XX100T SET QTY = 0 WHERE DOCNO = 'A1'"}}},
+            'ServerName': 'mssql_PROD_ERP', 'ToolName': 'run_sql_query', 'Arguments': {'query': sql}}},
             'lastUserInput': '운영에 반영해', 'conversationId': 'c1'}
+        # no transcript: a pass is "ask", the host's own permission prompt; a child never passes
         self.assertIsNone(guard.decide(ag.ag_guard_event(event)))
         self.assertIsNotNone(guard.decide(ag.ag_guard_event({**event, 'isSubagent': True})))
         self.assertIsNotNone(guard.decide(ag.ag_guard_event({**event, 'parentConversationId': 'root'})))
+        path = self.dir / 'ag.jsonl'
+        event['transcriptPath'] = str(path)
+        rows = [{'type': 'USER_INPUT', 'content': '운영에 반영해'}]
+        path.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8')
+        self.assertIn('have not asked', guard.decide(ag.ag_guard_event(event)))
+        rows += [{'type': 'PLANNER_RESPONSE', 'source': 'MODEL', 'content': 'PROD_ERP에 적용할까요?'},
+                 {'type': 'USER_INPUT', 'content': 'ㅇㅋ'}]
+        path.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8')
+        self.assertIsNone(guard.decide(ag.ag_guard_event(event)))
 
 
 class RouteTests(Base):
@@ -135,7 +138,7 @@ class RouteTests(Base):
         write = 'UPDATE XX100T SET QTY = 0 WHERE DOCNO = 1'
         # the same database name on the test server is not the protected one
         self.assertIsNone(guard.decide(self.shell('sqlcmd -S test-host -d ERP -Q "%s"' % write)))
-        self.assertIn('does not explicitly authorize',
+        self.assertIn('have not asked',
                       guard.decide(self.shell('sqlcmd -S prod-host -d ERP -Q "%s"' % write)))
         self.assertIsNone(guard.decide(self.shell('sqlcmd -S prod-host -d ERP -Q "%s"' % write, 'PROD_ERP에 반영해')))
         self.assertEqual(guard.decide(self.shell('sqlcmd -S prod-host -Q "%s"' % write)), guard.BAD_TARGET)
@@ -147,7 +150,7 @@ class RouteTests(Base):
         self.registry(PROD_ERP={'server': 'prod-host', 'database': 'ERP'},
                       PROD_COPY={'server': 'PROD-HOST', 'database': 'erp'})
         sql = "UPDATE XX100T SET QTY = 0 WHERE DOCNO = 'A1'"
-        self.assertIn('does not explicitly authorize',
+        self.assertIn('have not asked',
                       guard.decide(self.event(sql, name='mcp__mssql_PROD_COPY__mssql_run_sql_query')))
 
     def test_broken_registry_fails_closed_only_with_protection(self):
@@ -169,16 +172,15 @@ class ConfirmTests(Base):
     def test_instruction_alone_is_not_enough(self):
         self.assertIn('적용할까요', guard.decide(self.event(self.SQL, 'PROD_ERP에 반영해', asked='')))
 
-    def test_yes_after_the_question_runs(self):
-        for reply in ('네', '응 적용해', 'ㅇㅇ', '진행해', 'PROD_ERP에 반영해'):
+    def test_an_answer_after_the_question_runs_whatever_its_words(self):
+        # whether the answer agrees is the model's judgment; the hook never reads the words
+        for reply in ('네', '응 적용해', 'ㅇㅇ', '진행해', '그렇게 해', '아까 말한 대로'):
             with self.subTest(reply=reply):
                 self.assertIsNone(guard.decide(self.event(self.SQL, reply)))
 
-    def test_question_about_another_db_or_a_no_does_not_count(self):
+    def test_question_about_another_db_or_no_answer_does_not_count(self):
         self.assertIsNotNone(guard.decide(self.event(self.SQL, '네', asked='TEST_ERP에 적용할까요?')))
-        for reply in ('아니 하지 마', '적용하지 말고 쿼리만 줘', '잠깐'):
-            with self.subTest(reply=reply):
-                self.assertIsNotNone(guard.decide(self.event(self.SQL, reply)))
+        self.assertIsNotNone(guard.decide(self.event(self.SQL, '')))
 
 
 class AskOnceTests(Base):
@@ -201,11 +203,11 @@ class AskOnceTests(Base):
         self.assertIsNone(guard.decide(ev))
 
     def test_go_ahead_survives_later_turns_and_other_statements(self):
-        ev = self.convo(('assistant', 'PROD_ERP SP 적용은 답을 기다리고 있습니다'), ('user', 'ㅇㅇ 그거 넣어줘'),
+        ev = self.convo(('assistant', 'PROD_ERP에 SP를 적용할까요?'), ('user', 'ㅇㅇ 그거 넣어줘'),
                              ('assistant', '적용합니다.'), ('user', '몇번 물어보냐'))
         self.assertIsNone(guard.decide(ev))
 
-    def test_no_question_yet_or_a_stop_blocks(self):
+    def test_no_question_yet_blocks(self):
         self.assertIsNotNone(guard.decide(self.convo(('user', 'PROD_ERP에 적용해'))))
-        ev = self.convo(('assistant', 'PROD_ERP에 적용할까요?'), ('user', '네'), ('user', '아니 잠깐 하지 마'))
-        self.assertIsNotNone(guard.decide(ev))
+        self.assertIsNotNone(guard.decide(self.convo(('user', 'PROD_ERP에 적용해'), ('assistant', '적용할까요?'),
+                                                     ('user', '네'))))  # the question did not name the DB

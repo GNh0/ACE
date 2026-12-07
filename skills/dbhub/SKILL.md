@@ -38,6 +38,6 @@ Runtime folder (never in the repo): `$ACE_DBHUB_DIR` or `~/.claude/ace/dbhub` (`
 
 - Never print, log, or commit a password (`connections.json` stays in the runtime folder only).
 - `NAME`: letters, digits, `_`. Keep existing user names (without `mssql_` prefix).
-- On a protected DB only reads run directly; for a write, ask "<DB>에 적용할까요?" once with the statement; any go-ahead opens it for the rest of the conversation, never ask twice: [protected DB](references/details.md#protected-db).
+- On a protected DB only reads run directly; for a write, ask "<DB>에 적용할까요?" once with the statement; an answer that agrees, in any words, opens it for that work; never ask twice: [protected DB](references/details.md#protected-db).
 - Adding a connection: ask how (from the program's own settings, or values the user gives you) and whether to protect it, in one question; protect only on a yes ([registering](references/details.md#registering-a-db)).
 - Never hand-edit `mssql_*` entries in client configs; use `sync`. Rollback: restore `backup/` files and run `stop`.

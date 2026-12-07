@@ -28,7 +28,6 @@ ROOT = os.path.dirname(HERE)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import ace_antigravity  # noqa: E402
-import ace_hints  # noqa: E402
 import ace_hosts  # noqa: E402
 
 PROC = re.compile(r'\b(CREATE|ALTER)\s+(OR\s+ALTER\s+)?PROC(EDURE)?\b', re.I)
@@ -249,9 +248,6 @@ def layout_lines(ck, raw, rule, lines):
 DB_LINE = re.compile(r'^[ \t>*-]*(?:\*\*)?DB(?:\*\*)?\s*[:：]\s*(.+)$', re.M)
 DB_LABELS = (('text', re.compile(r'텍스트\s*만|text only', re.I)), ('rollback', re.compile(r'롤백|rollback', re.I)),
              ('keep', re.compile(r'데이터\s*유지|keep test data', re.I)), ('apply', re.compile(r'반영|\bapply\b', re.I)))
-KEEP_WORDS = re.compile(r'남겨|넣어\s*(?:놔|둬)|보고\s*싶|\bkeep\b', re.I)
-APPLY_WORDS = re.compile(r'(?:반영|적용|실행)\s*(?:해|하고|하세요|부탁)', re.I)
-RUN_NEGATED = re.compile(r'(?:반영|적용|실행|남기|넣)\S*\s*(?:은|는)?\s*(?:하지|지)\s*(?:말|마|않)|말고', re.I)
 DATA_WRITE = re.compile(r'\b(?:INSERT\s+(?:INTO\s+)?|UPDATE\s+|DELETE\s+(?:FROM\s+)?|MERGE\s+(?:INTO\s+)?)(?![#@])[\[\w]',
                         re.I)
 EXEC = re.compile(r'\bEXEC(?:UTE)?\s+(?:@\w+\s*=\s*)?[\w\[#]', re.I)
@@ -259,21 +255,15 @@ ROLLBACK = re.compile(r'\bROLLBACK\b', re.I)
 
 
 def db_mode(turn):
-    """text / rollback / keep / apply: the contract's `DB:` line, else the user's words; default rollback."""
+    """text / rollback / keep / apply from the contract's `DB:` line, where the agent states what the user asked for;
+    default rollback. The user's words are never classified here."""
     found = None
     for text in list(getattr(turn, 'answers', [])) + list(turn.finals):
         for m in DB_LINE.finditer(text or ''):
             kinds = [kind for kind, rx in DB_LABELS if rx.search(m.group(1))]
             if len(kinds) == 1:
                 found = kinds[0]
-    if found:
-        return found
-    request = ace_hosts.unquoted(turn.request or '')
-    if KEEP_WORDS.search(request):
-        return 'keep'
-    if APPLY_WORDS.search(request) and not RUN_NEGATED.search(request):
-        return 'apply'
-    return 'rollback'
+    return found or 'rollback'
 
 
 def db_runs(turn):
@@ -321,8 +311,8 @@ def sql_reasons(turn):
     if ((sp_files or applied or unnamed_sp) and not execution_evidence(turn)
             and not any(SKIP_REASON.search(t or '') for t in turn.finals)):
         reasons.append('No SP execution verification was reported: no SQL tool result without an error ran the change '
-                       '(a query text alone or a failed run is not a run; DB mode %s). Run it per the DB mode, or '
-                       'state `실행 검증: 하지 않음 - <이유>` in the user report.' % db_mode(turn))
+                       '(a query text alone or a failed run is not a run; DB mode %s, from the contract `DB:` line). Run it per the '
+                       'DB mode, or state `실행 검증: 하지 않음 - <이유>` in the user report.' % db_mode(turn))
     fails, existing, unclassified = [], [], []
     try:
         ck = checker()
@@ -582,7 +572,8 @@ def claims_change(final):
 
 def report_reasons(turn):
     """(1) A turn that changed .sql/.cs reports per instruction: the `| # | 지시` table or the contract's `지시:` line.
-    (2) A "changed it" claim needs a change in this turn."""
+    (2) A work report (that table or `지시:` line) that says "changed" needs a change in this turn; a plain answer that
+    mentions past changes is never checked."""
     final = '\n'.join(t for t in turn.finals if t)
     everything = '\n'.join(t for t in list(getattr(turn, 'answers', [])) + list(turn.finals) if t)
     reasons = []
@@ -592,13 +583,11 @@ def report_reasons(turn):
         reasons.append('No per-instruction report: %s changed, but the answer has neither the `| # | 지시 | 상태 | '
                        '위치·증거 |` table nor the contract `지시:` line. Add one row per instruction with its evidence.'
                        % ', '.join(os.path.basename(w['path']) for w in files[:4]))
-    request = ace_hosts.unquoted(turn.request or '')
-    asked = (ace_hints.EDITS.search(request) or APPLY_WORDS.search(request)) and not ace_hints.QUESTION.search(
-        ace_hints.POLITE.sub('해', request))
-    if asked and not acted(turn) and claims_change(ace_hosts.unquoted(final)):
-        reasons.append('The final answer reports a change, but this turn wrote no file and ran no SQL write (failed '
-                       'writes and calls without a result do not count). Make the change now, or report it as not '
-                       'done.')
+    reported = REPORT_TABLE.search(final) or INSTRUCTION_LINE.search(everything)
+    if reported and not acted(turn) and claims_change(ace_hosts.unquoted(final)):
+        reasons.append('The work report says a change was made, but this turn wrote no file and ran no SQL write (failed '
+                       'writes and calls without a result do not count). Make the change now, report it as not '
+                       'done, or say when it was made (이미/앞서 …).')
     return reasons
 
 

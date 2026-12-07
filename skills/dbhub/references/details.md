@@ -32,12 +32,13 @@ Report the script's **Cause** and **Fix** lines to the user in Korean; preserve 
 `protected_db` (an MCP alias, or `sqlcmd -S/-d` matched against `connections.json`), reads run without asking:
 `SELECT` without `INTO`, functions and catalog views included, and definition reads (`sp_help*`, `OBJECT_DEFINITION`).
 Everything else, `EXEC` of a SELECT procedure included, runs after one confirmation: show the user the DB, the
-exact statements and the affected keys, and ask "<DB>에 적용할까요?" once. Any later go-ahead from the user opens writes
-to that DB for the rest of the conversation: "네", "ㅇㅇ", "적용해", "적용하라고 했잖아"; the reply need not name the DB. Never
-ask again for the same work; a later "하지 마"/"잠깐" withdraws it. An `UPDATE`/`DELETE` without `WHERE` also needs
-"전체", "모두" or "all" from the user. A subagent or dispatch worker prompt never approves. Antigravity events carry no
-transcript, so there the request itself must name the DB with a run verb. A "~문 줘" request (SQL as text) refuses
-writes on every DB; reads still run.
+exact statements and the affected keys, and ask "<DB>에 적용할까요?" once. The hook checks only that you asked about
+that DB and that the user answered after it; whether the answer agrees is your judgment of what the user meant, in any
+words. Never ask again for the same work; when the user later says to stop, stop. An `UPDATE`/`DELETE` with no
+`WHERE` is blocked; when the user wants every row, say so in the question and write `WHERE 1 = 1`. A subagent or
+dispatch worker prompt never approves. On Antigravity the hook reads the conversation's transcript; without one, the
+write goes to Antigravity's own permission prompt. Whether the user wanted SQL as text only is the model's call; the
+hook never reads the request.
 
 ## Hooks
 

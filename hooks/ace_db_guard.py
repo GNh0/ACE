@@ -1,10 +1,10 @@
 """Guard SQL batches on Claude Code, Codex and Antigravity without connecting to a database.
 
-Only MCP `mssql_*` tools and `sqlcmd` / `Invoke-Sqlcmd` in a shell are DB calls. In order: a "~문 줘" request (SQL as
-text, no run verb) refuses every write on any DB; reads pass. With `protected_db` set, a call to a protected DB (MCP
-alias, or sqlcmd -S/-d matched against the dbhub registry) passes when it only reads (no INTO, EXEC only of sp_help*
-and definition reads); a write needs the root session's latest user message to name that DB (or 운영) with a run verb
-and no negation, and an UPDATE/DELETE without WHERE also needs 전체/모두/all.
+Only MCP `mssql_*` tools and `sqlcmd` / `Invoke-Sqlcmd` in a shell are DB calls. Unprotected DBs are left to the model.
+With `protected_db` set, a call to a protected DB (MCP alias, or sqlcmd -S/-d matched against the dbhub registry) passes
+when it only reads (no INTO, EXEC only of sp_help* and definition reads). A write passes once the agent has asked about
+that DB ("<DB>에 적용할까요?") and a real root-session user turn follows; whether that answer agrees is the model's
+judgment, never a keyword list. An UPDATE/DELETE with no WHERE at all is blocked; every row is written `WHERE 1 = 1`.
 """
 import json
 import os
@@ -22,8 +22,6 @@ BAD_EVENT = '[ACE] Blocked: could not read the SQL tool event.'
 BAD_CONFIG = '[ACE] Blocked: could not read the protected database configuration.'
 BAD_SQL = '[ACE] Blocked: could not classify the SQL batch.'
 BAD_TARGET = '[ACE] Blocked: could not verify the target of a potentially writing SQL batch.'
-TEXT_BLOCK = ('[ACE] Blocked: the user asked for SQL text only. Give the statement as text; reads are fine, writes '
-              'run only when the user asks to run them.')
 SHELL_SQL = re.compile(r'(?:sqlcmd(?:\.exe)?|Invoke-Sqlcmd)', re.I)
 SHELL_PART = re.compile(r"""'(?:''|[^'])*'|"(?:`.|\\"|""|[^"])*"|[^\s'"#;|&{}()]+""")
 SHELL_WORD = re.compile(r"""#[^\r\n]*|&&|\|\||[;|&\r\n{}()]|(?:%s)+|['"]""" % SHELL_PART.pattern)
@@ -414,91 +412,6 @@ def shell_sql_command(words, cwd, depth, cmdline):
     yield None if opaque else query or None, target, ambiguous
 
 
-RUN = re.compile(r'(?<![가-힣])(?:실행|반영|적용|커밋|수정|업데이트|삭제|변경)\s*(?:해(?!도|야|보면|었|졌)|하세요|시켜)'
-                 r'|(?<![가-힣])지워(?:\s*줘)?|\b(?:DELETE|UPDATE|INSERT|ALTER)\s+해'
-                 r'|(?<![가-힣])돌려\s*서\s*반영'
-                 r'|(?:^|[.!;\n]\s*)(?:please\s+)?(?:execute|apply|commit)\b', re.I)
-NO_RUN = re.compile(r'하지\s*(?:는\s*)?(?:말|마|않)|말고|돌리지|(?:실행|반영|적용|커밋)\s*(?:은|는)?\s*'
-                    r'(?:전\b|금지|없이|말|마|않)|건드리지\s*(?:는\s*)?(?:마|말|않)|(?<![가-힣])안\s*해'
-                    r'|(?<![가-힣])안\s*(?:실행|반영|적용|커밋|수정|삭제|변경|지워)'
-                    r'|(?:있|없|되|나오|맞)(?:으)?면|나중에|확인\s*만|결과(?:를)?\s*(?:만\s*)?돌려'
-                    r'|(?:문|쿼리|구문|스크립트|SQL|코드)\s*(?:을|를|만)?\s*(?:줘|주세|줄래|달라|짜\s*줘|보여)'
-                    r'|(?:파일|소스|코드|화면)\s*(?:을|를|만)?\s*(?:수정|변경|삭제|업데이트|지워)'
-                    r'|(?<![가-힣])(?:텍스트|조회|SELECT)\s*만|\b(?:do not|don.t|never)\b', re.I)
-DB_PARTICLE = r'(?:에(?:서)?|으로|로|만|을|도|은|는)'
-DB_NAME = r'[\w.-]+(?:[ \t]+[\w.-]+)*'
-QUOTED_DB = re.compile(r"""(?:`(%s)`|"(%s)"|'(%s)'|“(%s)”|‘(%s)’|\[(%s)\])""" % ((DB_NAME,) * 6))
-TARGET_CONTEXT = re.compile(r'\s*(?:(?:DB|서버)\s*)?' + DB_PARTICLE + r'|\s+(?:DB|서버)(?!\w)', re.I)
-DESTINATION = r'(?:에서|에|으로|로)'
-OTHER_TARGET = re.compile(r'(?<![\w§])(?:(?P<quoted>§' + DB_NAME + r'§)|(?P<bare>[A-Z0-9][A-Z0-9_.-]*))'
-                          r'\s*(?:(?P<label>DB|서버)\s*(?P<labeled>' + DESTINATION + r')?'
-                          r'|(?P<particle>' + DESTINATION + r'))(?![\w§])', re.I)
-
-
-# A polite request ("반영해줄래?", "적용해 주실래요?") is a request, not a question about what happened.
-POLITE_ASK = re.compile(r'(해|지워)\s*(?:줘|줄래요?|주실래요?|주세요|주시겠어요|줄\s*수\s*있(?:어|나)요?'
-                        r'|주실\s*수\s*있(?:나요|을까요))\s*[?？]+')
-# The user wants SQL as text ("UPDATE문 줘", "보정 쿼리 짜줘", "쿼리만"): no write runs on any DB.
-STATEMENT = r'(?:[A-Za-z]+\s*문|(?:수정|조회|보정|삭제|업데이트|변경)\s*문|쿼리\s*(?:문|구문)?|구문|스크립트|SQL)'
-TEXT_ONLY = re.compile(STATEMENT + r'\s*(?:만|을|를|으로)?\s*(?:짜\s*|만들어\s*|작성해\s*)?(?:줘|주세|줄래|주실래|달라|보여)'
-                       r'|(?:쿼리|텍스트|SQL)\s*만(?![가-힣])|\b(?:sql|query)\s+only\b', re.I)
-NEGATION = re.compile(r'하지\s*(?:는\s*)?(?:말|마|않)|말고|돌리지|(?<![가-힣])안\s*해|(?:실행|반영|적용|커밋)\s*(?:은|는)?\s*'
-                      r'(?:전\b|금지|없이|말|마|않)|\b(?:do not|don.t|never)\b', re.I)
-CLAUSE = re.compile(r'[.!?？;,\n]|(?<=하고)\s+|(?<=해서)\s+')
-ALL_ROWS = re.compile(r'(?<![\w])(?:(?:전체|모두)(?![A-Za-z0-9_])|all\b)', re.I)
-
-
-def text_only(last):
-    """SQL as text and no clause that asks to run it."""
-    t = ace_hosts.unquoted(last or '')
-    return bool(TEXT_ONLY.search(t)) and not any(RUN.search(c) and not NEGATION.search(c) for c in CLAUSE.split(t))
-
-
-def allows_text(last, key):
-    names = (r'(?<![\w])(?:' + re.escape(key).replace('_', r'[_ ]') + r'|live)(?![A-Za-z0-9_])'
-             r'|(?<![가-힣])운영(?=$|[\s,.!?]|' + DB_PARTICLE + r'|DB)')
-    if ace_hosts.NOT_USER.match(last):
-        return False
-
-    def mark_target(m):
-        name = next(x for x in m.groups() if x)
-        if TARGET_CONTEXT.match(last, m.end()):
-            return '§' + name + '§'
-        if re.search(r'\s(?:DB|서버)$', name, re.I):
-            return '§' + name + '§ DB'
-        return m.group()
-
-    last = ace_hosts.unquoted(QUOTED_DB.sub(mark_target, POLITE_ASK.sub(r'\1줘.', last)))
-    if NO_RUN.search(last) or '?' in last or '？' in last or not any(
-            RUN.search(clause) and re.search(names, clause, re.I)
-            for clause in re.split(r'(?<=[.!;])\s+|\n', last)):
-        return False
-    if re.search(r'(?:테스트|개발|검증|스테이징)\s*(?:(?:DB|서버)\s*)?' + DESTINATION, last, re.I):
-        return False
-    matches = list(re.finditer(names, last, re.I))
-    for other in OTHER_TARGET.finditer(last):
-        start, end = other.span('quoted' if other['quoted'] else 'bare')
-        name = last[start:end].strip('§')
-        if other['quoted']:
-            start, end = start + 1, end - 1
-        if any(m.start() <= start and m.end() >= end for m in matches):
-            continue
-        nearby = [last[m.end():start].strip(' §') for m in matches if m.end() <= start]
-        if name.upper() in ('DB', '서버') and '' in nearby:
-            continue
-        particle = other['particle']
-        column = re.search(r'(?<!\w)([A-Z_][A-Z0-9_.]*)[을를]\s+$', last[:start].rstrip('§'), re.I)
-        if particle in ('로', '으로') and column and column[1].upper() != 'DB':
-            continue  # a value in “<column>을/를 <value>로 변경”
-        if (not (other['quoted'] or other['label'])
-                and (particle == '에서' and re.fullmatch(r'[A-Z_][\w.]*T', name, re.I)
-                     or particle in ('로', '으로') and re.fullmatch(r'(?:\w+\.)?SP_[\w.]+', name, re.I))
-                and any(re.fullmatch(r'(?:(?:DB|서버)\s*)?' + DB_PARTICLE + r'?', s, re.I) for s in nearby)):
-            continue  # the object within a just-named protected database
-        return False
-    return True
-
-
 def child_context(data):
     """A subagent / worker event: its prompt was written by an agent, never by the user."""
     for k, v in data.items():
@@ -509,23 +422,6 @@ def child_context(data):
         if field in ('agenttype', 'source') and re.search('subagent|sidechain|worker', str(v), re.I):
             return True
     return False
-
-
-def latest_user(data):
-    """The latest real user message of the root session ('' inside a subagent or a dispatch/credit worker)."""
-    if child_context(data) or any(os.environ.get(k) for k in ('ACE_DISPATCH_CHILD', 'CREDIT_FIRST_CHILD')):
-        return ''
-    if isinstance(data.get('_last_user'), str):  # Antigravity: lastUserInput of the event
-        return data['_last_user']
-    path = os.path.expanduser(str(data.get('transcript_path') or ''))
-    if not path or not os.path.isfile(path):
-        return ''
-    from ace_hints import tail_records
-    try:
-        records = ace_hosts.read_jsonl(path, strict=True) if path.endswith('.zst') else tail_records(path, strict=True)
-    except (OSError, ValueError, ImportError):
-        return ''
-    return next((s for record in reversed(records) if (s := ace_hosts.user_message(record).strip())), '')
 
 
 def sql_calls(data):
@@ -589,20 +485,19 @@ def protected_hits(keys, target, names, aliases):
 
 
 def unbounded_write(query):
-    """An UPDATE/DELETE batch with no WHERE at all (object definitions are judged by their own approval)."""
+    """An UPDATE/DELETE batch with no WHERE at all (object definitions are judged by their own approval). This reads
+    the statement, never the user's words: a whole-table write on a protected DB states it with `WHERE 1 = 1`."""
     words = {v.upper() for k, v in tokens(query, strict=False) if k == 'word'}
     return bool(words & {'UPDATE', 'DELETE'}) and 'WHERE' not in words and not words & {'PROC', 'PROCEDURE', 'VIEW',
                                                                                         'FUNCTION', 'TRIGGER'}
 
 
-# Protected DBs (user rule, 2026-12-02): the agent asks once whether to apply, showing the DB and the statement.
-# After that, any go-ahead from the user opens writes to that DB for the rest of the conversation — "네", "ㅇㅇ",
-# "적용해", "적용하라고 했잖아" all count, the DB name is not required in the reply — until the user says stop.
-# Never ask twice. An apply request in the very first message still gets that one question.
-ASKED = re.compile(r'(?:적용|반영|실행|진행|넣)\s*(?:할까요|하시겠|해도\s*될까요|할지)|답을\s*기다리|apply\s+(?:it|this)\?', re.I)
-GO = re.compile(r'^\s*(?:네|예|응|ㅇㅇ|ㅇㅋ|ㅇ\b|오케이|ok|okay|yes|y\b|그래|좋아|맞아|해|해줘|진행|적용|반영|실행)'
-                r'|(?:적용|반영|실행|진행|넣|돌려|처리)\s*(?:해|하라|하라고|하세요|해요|해줘|해 줘|해주세요|해 주세요|시켜)'
-                r'|하라고\s*(?:했|하잖|했잖)', re.I)
+# Protected DBs (user rule, 2026-12-02, 2026-12-07): the agent asks once whether to apply, showing the DB and the
+# statement, and the user answers. Whether the answer approves is the model's judgment, never a keyword list: the
+# hook checks only the facts it can see, that the agent asked about this DB and that the user answered after it.
+# Never ask twice. The same rule holds on every host; without a readable transcript only Antigravity passes, to its
+# own permission prompt.
+ASKED = re.compile(r'(?:적용|반영|실행|진행|넣)\s*(?:할까요|하시겠|해도\s*될까요|할지)|apply\s+(?:it|this)\?', re.I)
 LOOKBACK_USER_TURNS = 12
 
 
@@ -610,6 +505,8 @@ def conversation(data):
     """Root-session turns, oldest first, as (role, text); None when the host gives no transcript."""
     if child_context(data) or any(os.environ.get(k) for k in ('ACE_DISPATCH_CHILD', 'CREDIT_FIRST_CHILD')):
         return []
+    if '_ag_turns' in data:  # Antigravity: read by its adapter
+        return data['_ag_turns']
     path = os.path.expanduser(str(data.get('transcript_path') or ''))
     if not path or not os.path.isfile(path):
         return None
@@ -632,10 +529,10 @@ def conversation(data):
 
 def confirmed(data, key):
     turns = conversation(data)
-    if turns is None:
-        return allows_text(latest_user(data), key)  # no transcript (Antigravity): the request must name the DB
-    names = r'(?<![\w])' + re.escape(key).replace('_', r'[_ ]') + r'(?![A-Za-z0-9_])|(?<![가-힣])운영'
-    question, users_seen = None, 0
+    if turns is None:  # no readable transcript: only Antigravity's own permission prompt ("ask") can approve
+        return bool(data.get('_last_user'))
+    names = r'(?<![\w])' + re.escape(key).replace('_', r'[_ ]') + r'(?![A-Za-z0-9_])'  # its own name: one question opens one DB
+    users_seen = 0
     for i in range(len(turns) - 1, -1, -1):
         role, text = turns[i]
         if role == 'user':
@@ -643,36 +540,18 @@ def confirmed(data, key):
             if users_seen > LOOKBACK_USER_TURNS:
                 break
         elif re.search(names, text, re.I) and ASKED.search(text):
-            question = i  # the latest time the agent asked about this DB
-            break
-    if question is None:
-        return False
-    approved = False
-    for role, text in turns[question + 1:]:
-        if role != 'user':
-            continue
-        plain = ace_hosts.unquoted(text)
-        asking = re.search(r'[?？]|되는지|될까|해도\s*(?:되|돼)|했어|했나|인지\s*(?:알려|확인)', plain)             and not re.search(r'했잖|하라고|줄래|주실래|주시겠|줄\s*수\s*있|해\s*줘', plain)
-        if GO.search(plain) and not asking:
-            approved = True
-        elif NEGATION.search(plain):
-            approved = False  # "stop" after the go-ahead withdraws it
-    return approved
+            return any(role == 'user' for role, _ in turns[i + 1:])  # the latest question about this DB was answered
+    return False
 
 
 def decide(data):
     if not data.get('tool_name'):
         return BAD_EVENT
-    last = None
     for query, target, ambiguous in sql_calls(data):
         try:
             effect = sql_effect(query) if isinstance(query, str) and query.strip() else None
         except (ValueError, RecursionError):
             effect = None
-        if last is None:
-            last = latest_user(data)
-        if effect != 'read' and text_only(last):
-            return TEXT_BLOCK
         if effect == 'read':
             continue  # reads pass on every DB, protected ones included
         try:
@@ -692,11 +571,12 @@ def decide(data):
             return BAD_TARGET
         key = next(iter(matched))
         if not confirmed(data, key):
-            return ('[ACE] Blocked: the conversation does not explicitly authorize a write to %s yet (protected DB). Show the user the DB, the exact statement and '
-                    'the affected keys, ask "%s에 적용할까요?", and run it only after the user says yes.' % (key, key))
-        if unbounded_write(query) and not ALL_ROWS.search(ace_hosts.unquoted(last)):
-            return ('[ACE] Blocked: UPDATE/DELETE without WHERE on %s. Run it only when the user says the whole table '
-                    '(전체/모두).' % key)
+            return ('[ACE] Blocked: %s is a protected DB and you have not asked about this write yet. Show the user the '
+                    'DB, the exact statement and the affected keys, ask "%s에 적용할까요?", and run it only when the '
+                    "user's answer agrees." % (key, key))
+        if unbounded_write(query):
+            return ('[ACE] Blocked: UPDATE/DELETE without WHERE on %s. Add the WHERE the user asked for; when the user '
+                    'wants every row, say so in your question and write `WHERE 1 = 1`.' % key)
     return None
 
 

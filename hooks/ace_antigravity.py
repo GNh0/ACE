@@ -28,8 +28,30 @@ def ag_guard_event(event):
         raise ValueError('missing toolCall')
     tool, args = tool_call(event)
     # a child conversation's "user input" was written by an agent: never an approval
+    child = is_subagent(event)
+    path = event.get('transcriptPath')
     return {'tool_name': tool, 'tool_input': args, 'cwd': work_folder(event),
-            '_last_user': '' if is_subagent(event) else event.get('lastUserInput') or ''}
+            '_last_user': '' if child else event.get('lastUserInput') or '',
+            '_ag_turns': [] if child else conversation_turns(path) if isinstance(path, str) and path else None}
+
+
+def conversation_turns(path):
+    """(role, text) turns of an Antigravity transcript, oldest first; None when it cannot be read."""
+    from ace_hints import tail_records
+    try:
+        records = tail_records(path)
+    except OSError:
+        return None
+    turns = []
+    for row in records:
+        content = row.get('content') if isinstance(row.get('content'), str) else ''
+        if not content.strip():
+            continue
+        if row.get('type') == 'USER_INPUT':
+            turns.append(('user', content.strip()))
+        elif row.get('type') == 'PLANNER_RESPONSE' and row.get('source') == 'MODEL':
+            turns.append(('assistant', content.strip()))
+    return turns
 
 
 def tool_result(event):

@@ -165,6 +165,7 @@ class ReportTests(Base):
     def claim(self):
         turn = hosts.Turn()
         turn.request = 'fixture.sql 조건 고쳐줘'
+        turn.answers = ['지시: ① fixture.sql 조건 수정']
         turn.finals = ['결론: 됐다. 조건을 수정했습니다.']
         return turn
 
@@ -186,8 +187,10 @@ class ReportTests(Base):
                     other.add_write(str(self.dir / 'notes.txt'), 'x', ok=True)
                 elif change == 'earlier':
                     other.finals = ['그 조건은 이미 지난 턴에 수정했습니다.']
-                else:
+                else:  # no work report: an answer about history is never checked, whatever the request said
+                    other.answers = []
                     other.request = '조건 수정했어?'
+                    other.finals = ['11/20 배포에서 조건이 변경됐습니다.']
                 self.assertEqual(stop.report_reasons(other), [])
 
     def test_failed_and_read_only_calls_do_not_count_as_a_change(self):
@@ -223,7 +226,7 @@ class ReportTests(Base):
                     {'type': 'tool_result', 'tool_use_id': 'b1', 'content': 'clean'},
                     {'type': 'tool_result', 'tool_use_id': 'e1', 'is_error': True,
                      'content': 'String to replace not found in file.'}]}},
-                {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': '조건을 수정했습니다.'}]}}]
+                {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': '지시: ① 조건 수정\n조건을 수정했습니다.'}]}}]
         path = self.dir / 'transcript.jsonl'
         path.write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in rows), encoding='utf-8')
         out = stop.stop_hook({'transcript_path': str(path)}, 'claude')
@@ -263,10 +266,10 @@ class EvidenceTests(Base):
     def test_committed_run_counts_only_in_keep_or_apply_mode(self):
         commit = [('EXEC SP_FIXTURE_SAVE @K = 1', True)]
         self.assertTrue(self.blocked(commit))
-        self.assertFalse(self.blocked(commit, request='테스트 DB에 데이터 남겨줘, 보고 싶어'))
         self.assertFalse(self.blocked(commit, answers=['DB: 테스트 데이터 유지 — TEST_ERP']))
-        self.assertFalse(self.blocked(commit, request='TEST_ERP에 반영해'))
-        self.assertTrue(self.blocked(commit, request='반영하지 말고 확인만 해'))
+        self.assertFalse(self.blocked(commit, answers=['DB: 반영 — TEST_ERP']))
+        # the mode comes from the agent's contract line, never from the user's words
+        self.assertTrue(self.blocked(commit, request='TEST_ERP에 반영해'))
 
     def test_failed_apply_changed_nothing(self):
         turn = hosts.Turn()
@@ -491,7 +494,7 @@ class AntigravityTests(unittest.TestCase):
         shell = {'toolCall': {'id': 't3', 'name': 'run_command', 'args': {'CommandLine': 'git status'}},
                  'result': 'PRIVATE-MARKER-7732'}
         turn = self.stop_turn([edit, read, shell])
-        turn.request, turn.finals = 'fixture.sql 조건 고쳐줘', ['조건을 수정했습니다.']
+        turn.request, turn.finals = 'fixture.sql 조건 고쳐줘', ['지시: ① 조건 수정\n조건을 수정했습니다.']
         self.assertIs(turn.writes[0]['ok'], False)
         self.assertIn('wrote no file', stop.report_reasons(turn)[0])
         state = (self.folder / 'state.json').read_text(encoding='utf-8')

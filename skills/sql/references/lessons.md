@@ -113,3 +113,7 @@ Matching entries override rules, except what to change per task type: that is al
 ### Header change that changes details stamps the modifier (2026-11-24, PROJECT_A XM200150)
 - Mistake: the header-to-detail sync UPDATE dropped `MODDT/MODEMPNO/MODIP` (ACE said "without a modifier stamp"), so details changed by a header edit kept no modifier. User: "만약 헤더가 수정되어서 상세의 값이 바뀌는게 있으면 같이 바뀌어야지?".
 - Rule: stamp the modifier on details whose copied values change; rows left as they were are not touched. [save-edit.md](save-edit.md#row-states-in-edit)
+
+### Approval is the meaning of the answer, not its words (2026-12-07, ACE guard)
+- Mistake: the protected-DB guard approved writes from keyword lists of the user's reply ("네", "ㅇㅇ", "적용해", negation and "전체/모두" lists), so ordinary answers were refused or misread. User: "이런 키워드를 하드코딩해가지고 반영하는쪽에 구분을 하면 장난치냐??", "그냥 승인하는 뉘앙스의 응답이면 되는거지".
+- Rule: ask "<DB>에 적용할까요?" with the DB, statement and keys; whether the answer agrees is your judgment, in any words. Hooks check only facts: you asked about that DB, a real user turn followed, and an UPDATE/DELETE has a WHERE (`WHERE 1 = 1` for every row). [protected DB](../../dbhub/references/details.md#protected-db)

@@ -815,7 +815,7 @@ def cmd_protect(args, on):
     set_protected(nxt)
     out('Configured protection %s: %s. Current list: %s' % ('added' if on else 'removed', ', '.join(args), ', '.join(nxt) or '(none)'))
     if on:
-        out('(The ACE DB guard refuses writes to this connection unless the user names it with a run request.)')
+        out('(The ACE DB guard lets writes to this connection run only after the agent asks "<DB>에 적용할까요?" and the user answers.)')
     return 0
 
 
