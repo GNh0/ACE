@@ -261,8 +261,10 @@ def layout_lines(ck, raw, rule, lines):
 
 
 DB_LINE = re.compile(r'^[ \t>*-]*(?:\*\*)?DB(?:\*\*)?\s*[:：]\s*(.+)$', re.M)
+# The template's mode word at the start of the `DB:` value; a sentence ("DB에는 반영하지 않았습니다") names no mode.
 DB_LABELS = (('text', re.compile(r'텍스트\s*만|text only', re.I)), ('rollback', re.compile(r'롤백|rollback', re.I)),
-             ('keep', re.compile(r'데이터\s*유지|keep test data', re.I)), ('apply', re.compile(r'반영|\bapply\b', re.I)))
+             ('keep', re.compile(r'(?:테스트\s*)?데이터\s*유지|keep test data', re.I)),
+             ('apply', re.compile(r'반영(?![가-힣])|apply\b', re.I)))
 DATA_WRITE = re.compile(r'\b(?:INSERT\s+(?:INTO\s+)?|UPDATE\s+|DELETE\s+(?:FROM\s+)?|MERGE\s+(?:INTO\s+)?)(?![#@])[\[\w]',
                         re.I)
 EXEC = re.compile(r'\bEXEC(?:UTE)?\s+(?:@\w+\s*=\s*)?[\w\[#]', re.I)
@@ -275,7 +277,8 @@ def db_mode(turn):
     found = None
     for text in list(getattr(turn, 'answers', [])) + list(turn.finals):
         for m in DB_LINE.finditer(text or ''):
-            kinds = [kind for kind, rx in DB_LABELS if rx.search(m.group(1))]
+            value = m.group(1).lstrip(' *`')
+            kinds = [kind for kind, rx in DB_LABELS if rx.match(value)]
             if len(kinds) == 1:
                 found = kinds[0]
     return found or 'rollback'
@@ -620,6 +623,10 @@ def judge(turn):
     return analyze(turn) + work_reasons(turn) + report_reasons(turn)
 
 
+# After a block the next answer is the one the user reads last: it carries the whole report, not only the fix.
+AFTER_BLOCK = '\n\nThen give the complete final answer again (conclusion, report table, evidence), not only the fix.'
+
+
 def report_notes(turn):
     """Return non-blocking findings not already listed in the final report."""
     final = '\n'.join(t for t in turn.finals if t)
@@ -645,7 +652,7 @@ def stop_hook(data, host):
     reasons = judge(turn)
     notes = report_notes(turn)
     if reasons:
-        return {'decision': 'block', 'reason': '[ACE] ' + '\n\n'.join(reasons + notes)}
+        return {'decision': 'block', 'reason': '[ACE] ' + '\n\n'.join(reasons + notes) + AFTER_BLOCK}
     return {'systemMessage': '[ACE] ' + '\n\n'.join(notes)} if notes else None
 
 

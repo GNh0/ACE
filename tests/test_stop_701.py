@@ -252,6 +252,14 @@ class EvidenceTests(Base):
         self.assertTrue(self.blocked(commit))
         self.assertFalse(self.blocked(commit, answers=['DB: 테스트 데이터 유지 — TEST_ERP']))
         self.assertFalse(self.blocked(commit, answers=['DB: 반영 — TEST_ERP']))
+        # a sentence on the DB line names no mode: "반영하지 않았습니다" is not apply
+        for line, mode in (('**DB:** 파일만 고쳤고 DB에는 반영하지 않았습니다.', 'rollback'),
+                           ('DB: 롤백 테스트 — TEST_ERP', 'rollback'), ('- **DB**: 텍스트만', 'text'),
+                           ('DB: 반영 — TEST_ERP', 'apply')):
+            with self.subTest(line=line):
+                contract = hosts.Turn()
+                contract.answers = [line]
+                self.assertEqual(stop.db_mode(contract), mode)
         # the mode comes from the agent's contract line, never from the user's words
         self.assertTrue(self.blocked(commit, request='TEST_ERP에 반영해'))
 

@@ -25,3 +25,7 @@ Matching entries override rules, except what to change per task type: that is al
 ### No real data in the public repository (2026-11-25)
 - Mistake: README listed the real project files, framework names and a live DB connection name although the user had said not to; the rest of the repository also carried real project, DB, table, screen, framework and person names as examples. User: "README에 저렇게 넣지말라고했는데 실제 프로젝트명을 왜넣었지", "GITHUB 예시같은곳에 실제 사용하는 데이터들의 예시를 왜 넣어두냐고".
 - Rule: everything in the repository (README, SKILL.md, references, lessons, scripts, comply fixtures) uses the made-up example profile (`ExampleLib`, `FrmBase`, `ux` controls, `SY100T`, `XX100100`, `PROJECT_A`, `PROD_ERP`). Real names live only in the local `~/.claude/ace/profile/` (profile.md, profile.json, designer.json, projects/). Before every commit `python -B scripts/check_public.py` must pass. [erp profile](../../erp/references/profile.md)
+
+### Hooks read facts, never the user's words (2026-12-07, ACE hooks)
+- Mistake: hooks classified the user's request and replies with word lists (approval phrases, "정리해줘" = rewrite, protest words, "work request" regexes), so ordinary wording was misread and blocked. User: "이런 키워드를 하드코딩해가지고 반영하는쪽에 구분을 하면 장난치냐??".
+- Rule: what the user meant is your judgment; state it in the contract (`작업 유형:`, `DB:`) and the report. Hooks check only what they can see: files, SQL, tool results, your contract lines, whether you asked and the user answered.

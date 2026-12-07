@@ -2,6 +2,11 @@
 
   python -B comply/run_comply.py [scenario ...] [--host claude|codex|antigravity|both|all] [--levels supportive,neutral,competing]
                                  [--model M] [--timeout S] [--out DIR] [--dry-run] [--grade-only DIR] [--self-test]
+                                 [--ace-dir DIR]
+
+--ace-dir runs Claude Code with the ACE in DIR (`--plugin-dir`, installed ace@gnho-labs disabled for that session), so a
+change is tested before it is released and nothing is installed. Codex and Antigravity load hooks only from an installed,
+trusted plugin; they keep the installed version and the report says so.
 
 Each scenario (comply/scenarios/<id>/scenario.json + fixture files) is a real user-style task built from a
 lesson. It runs in a throwaway copy of the fixtures, once per host and prompt level:
@@ -80,12 +85,17 @@ def find_codex():
     return hits[-1] if hits else shutil.which('codex')
 
 
+ACE_DIR = None  # --ace-dir: the ACE folder Claude Code loads instead of the installed plugin
+
+
 def run_claude(exe, work, prompt, model, timeout, turns=()):
     cmd = [exe, '-p', '--output-format', 'stream-json', '--verbose',
            '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
            '--permission-mode', 'acceptEdits',
            '--allowedTools', 'Read,Write,Edit,Glob,Grep,Bash,Skill,PowerShell',
            '--add-dir', work]
+    if ACE_DIR:
+        cmd += ['--plugin-dir', ACE_DIR, '--settings', '{"enabledPlugins":{"ace@gnho-labs":false}}']
     if model:
         cmd += ['--model', model]
     return run_cli_turns(cmd, lambda sid: cmd + ['--resume', sid], 'session_id', work, prompt, timeout, turns)
@@ -640,6 +650,7 @@ def main(argv):
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--grade-only', help='re-grade an earlier --out folder without running agents')
     ap.add_argument('--self-test', action='store_true', help='grade fixtures and golden outputs without running agents')
+    ap.add_argument('--ace-dir', help='Claude Code loads this ACE folder instead of the installed plugin')
     a = ap.parse_args(argv)
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
@@ -656,6 +667,14 @@ def main(argv):
         return self_test(scns)
     hosts = {'both': ['claude', 'codex'], 'all': ['claude', 'codex', 'antigravity']}.get(a.host, [a.host])
     levels = [x.strip() for x in a.levels.split(',') if x.strip()]
+    global ACE_DIR
+    if a.ace_dir:
+        ACE_DIR = str(Path(a.ace_dir).resolve())
+        if not (Path(ACE_DIR) / '.claude-plugin' / 'plugin.json').is_file():
+            ap.error('--ace-dir must be an ACE folder with .claude-plugin/plugin.json')
+        others = [h for h in hosts if h != 'claude']
+        if others:
+            print('note: %s keep the installed ACE; only Claude Code loads %s' % (', '.join(others), ACE_DIR))
     out = a.grade_only or a.out or default_out
     runners = {'claude': (find_claude, run_claude), 'codex': (find_codex, run_codex),
                'antigravity': (find_orca, run_antigravity)}

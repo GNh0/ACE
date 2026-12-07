@@ -339,7 +339,9 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
             notes = report_notes(turn)
             if reasons:
                 state['blocked'] = True
-                out = {'decision': 'continue', 'reason': '[ACE] ' + '\n\n'.join(reasons + notes)}
+                import ace_stop_check
+                out = {'decision': 'continue',
+                       'reason': '[ACE] ' + '\n\n'.join(reasons + notes) + ace_stop_check.AFTER_BLOCK}
             elif notes:
                 # Stop only supports instructions that continue the turn, not informational notes.
                 state['stop_notes'] = notes
