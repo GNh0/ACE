@@ -1,4 +1,4 @@
-"""ACE work-state save/restore for Claude Code and Codex (ideas from ECC pre:compact / session:start, MIT).
+"""ACE work-state save/restore and the session-start context for Claude Code and Codex (ideas from ECC pre:compact / session:start, MIT).
 
   python -B ace_state.py PreCompact|SessionStart [--host claude|codex]
 
@@ -27,7 +27,6 @@ import ace_hints  # noqa: E402
 STATE_DIR = os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'state')
 MAX_AGE = datetime.timedelta(days=3)
 HASH = re.compile(r'\\*"H\\*"\s*:\s*\\*"([0-9A-F]{16})')
-PROC = re.compile(r'\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?PROC(?:EDURE)?\s+(?!#)([\w\[\]\.]+)', re.I)
 
 
 def key_of(cwd):
@@ -120,7 +119,10 @@ def main(argv):
                 with open(path, 'w', encoding='utf-8') as f:
                     f.write(build(ace_hosts.read_jsonl(tp), cwd))
         elif event == 'SessionStart':
-            out = {'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': bootstrap(cwd)}}
+            host = argv[argv.index('--host') + 1] if '--host' in argv[:-1] else 'claude'
+            credit = ace_hints.credit_hint() if host == 'claude' else None  # once per session, never per prompt
+            context = bootstrap(cwd) + ('\n' + credit if credit else '')
+            out = {'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}}
             sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode('utf-8'))
     except Exception:
         return 0

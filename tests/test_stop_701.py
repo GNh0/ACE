@@ -46,29 +46,15 @@ class TaskTypeTests(Base):
             path.write_text(OLD_SP, encoding='utf-8')
         return {'path': str(path), 'body': '', 'added': added, 'original': OLD_SP}
 
-    def test_request_fallback_honors_negation_narrow_cleanup_and_requested_changes(self):
+    def test_the_request_never_decides_the_type(self):
         w = self.write()
-        cases = {
-            '주석 정리해줘': 'targeted',
-            '재작성하지 말고 한 줄만 고쳐': 'targeted',
-            '새로 만들지 말고 기존 SP 고쳐': 'targeted',
-            '들여쓰기가 이상한데 조건 하나만 추가해': 'targeted',
-            '이 조건만 고쳐, 기존 결과가 바뀌면 안 돼': 'targeted',
-            '안 쓰는 변수만 정리해': 'targeted',
-            '분기 하나 새로 만들어': 'targeted',
-            '정리는 하지 마. 조건만 바꿔': 'targeted',
-            '서식만 정리해줘': 'format-only',
-            '결과가 바뀌면 안 돼': 'format-only',
-            '들여쓰기만 고쳐줘': 'format-only',
-            '정리해줘': 'rewrite',
-            '우리 스타일로': 'rewrite',
-            '다시 짜줘': 'rewrite',
-        }
-        for request, expected in cases.items():
+        turn = hosts.Turn()
+        for request in ('주석 정리해줘', '서식만 정리해줘', '결과가 바뀌면 안 돼', '우리 스타일로', '다시 짜줘'):
             with self.subTest(request=request):
-                self.assertEqual(stop.request_type(request, w), expected)
+                turn.request = request
+                self.assertEqual(stop.task_type(turn, w), 'targeted')
 
-    def test_agent_type_line_settles_the_object_else_the_request_decides(self):
+    def test_agent_type_line_settles_the_object_else_targeted(self):
         w = self.write()
         turn = hosts.Turn()
         turn.request = '조건 하나 고쳐'
@@ -78,7 +64,7 @@ class TaskTypeTests(Base):
                 ('작업 유형: SP_FIXTURE_SELECT = 재작성', 'rewrite'),
                 ('작업 유형:\n- SP = 동작 보존 정리\n- 화면 = 지정 수정', 'format-only'),
                 ('**작업 유형**: targeted', 'targeted'),
-                # the template copied as is decides nothing: the request decides
+                # the template copied as is decides nothing: targeted
                 ('작업 유형: 지정 수정 | 동작 보존 정리 | 규칙에 맞춘 재작성', 'targeted')):
             with self.subTest(answer=answer):
                 turn.answers = [answer]
@@ -88,7 +74,7 @@ class TaskTypeTests(Base):
         turn.answers = ['작업 유형: 지정 수정']
         self.assertEqual(stop.task_type(turn, w), 'targeted')
         turn.answers = []
-        self.assertEqual(stop.task_type(turn, w), 'rewrite')
+        self.assertEqual(stop.task_type(turn, w), 'targeted')
 
     def test_rewrite_of_one_named_file_leaves_the_rest_targeted(self):
         a, b = self.dir / 'A.sql', self.dir / 'B.sql'
@@ -113,9 +99,7 @@ class TaskTypeTests(Base):
         self.assertFalse(stop.new_object(turn, w))
         self.assertEqual(stop.task_type(turn, w), 'targeted')
         turn.db = []
-        turn.request = '새로 만들지 말고 기존 SP 고쳐'
-        self.assertFalse(stop.new_object(turn, w))
-        turn.request = '기존 SP 참고해서 새 SP 만들어'
+        turn.request = '기존 SP 참고해서 새 SP 만들어'  # "기존" in the request no longer hides a new object
         self.assertTrue(stop.new_object(turn, w))
         sql.write_text(OLD_SP.replace('CREATE', 'ALTER'), encoding='utf-8')
         turn.request = '고쳐'
@@ -368,10 +352,11 @@ class SmallChangeAndSkillTests(Base):
 
     def test_format_only_framework_sql_does_not_need_erp(self):
         with patch.object(stop, 'FRAMEWORK', re.compile('fixture', re.I)):
-            for request, needs_erp in (('서식만 맞춰줘', False), ('조건 하나 고쳐', True)):
-                with self.subTest(request=request):
-                    turn = self.turn('fixture.sql', OLD_SP.replace('SELECT X', 'SELECT  X'), request, original=OLD_SP,
-                                     skills=('work', 'sql'))
+            for answer, needs_erp in (('작업 유형: 동작 보존 정리', False), ('작업 유형: 지정 수정', True)):
+                with self.subTest(answer=answer):
+                    turn = self.turn('fixture.sql', OLD_SP.replace('SELECT X', 'SELECT  X'), '서식만 맞춰줘',
+                                     original=OLD_SP, skills=('work', 'sql'))
+                    turn.answers = [answer]
                     self.assertEqual(any('erp' in r for r in stop.doc_reasons(turn)), needs_erp)
 
     def test_relative_skill_path_read_in_the_ace_folder_loads_work(self):

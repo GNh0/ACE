@@ -7,7 +7,7 @@ current DB definition was checked first: an earlier query in this turn read its 
 (HASHBYTES / OBJECT_DEFINITION / sp_helptext / sql_modules naming the SP), or the apply batch itself is
 guarded (HASHBYTES compared in an IF that RETURNs, RAISERRORs or THROWs). The user edits the same SPs from
 other tools, so an unchecked ALTER can overwrite their work. A second attempt for the same SP in the same
-turn passes, so the gate never deadlocks. Blocks with exit code 2 + stderr (understood by both hosts).
+turn passes, so the gate never deadlocks. Blocks with exit code 2 + stderr (understood by Claude Code and Codex; Antigravity uses its adapter).
 ACE_HOOK=off turns it off; never blocks on its own errors.
 """
 import hashlib

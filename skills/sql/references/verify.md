@@ -8,12 +8,12 @@ The [DB modes](../../work/references/db-modes.md) decide; read the user's words 
 
 | Mode | Verification here |
 | --- | --- |
-| text only | No run on any DB. Static review only, evidence `정적 대조` with the reason |
+| text only | No run on any DB. Static review only; scenario cells `정적 대조`, and the report line `실행 검증: 하지 않음 - 텍스트만 요청` |
 | test with rollback (default) | Read queries, or one batch inside a transaction that is fully rolled back, on a non-protected DB. Leave no data |
 | keep test data | As above, but commit; report the DB and the keys left |
 | apply | Only the named objects/rows on the named DB; then the [applied check](verify-report.md#applied-check-hash) |
 
-A protected DB (`protected_db`) is never used for test runs; with no apply instruction on it, write `미확인` and the command the user can run.
+A protected DB (`protected_db`) is never used for test runs, only for an apply after its one question ([protected DB](../../dbhub/references/details.md#protected-db)). With no other DB to test on, write `실행 검증: 하지 않음 - 보호 DB` and the command the user can run.
 - During a rollback test the transaction locks target and numbering tables. Others use the same DB: keep it to one short batch and never leave a transaction open into the next call.
 - To run an SP not yet applied:
   - In apply mode on that DB, ALTER it and then test.

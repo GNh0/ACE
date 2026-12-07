@@ -9,7 +9,7 @@ metadata:
 
 Reply to the user in Korean: conclusion first (됐다 / 일부 / 안 됐다, 예 / 아니오), in the user's own screen and column names, no invented terms.
 Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits (SQL exception: user's SQL layout rules win; target sibling wins for structure/approach; details: [SQL precedence](../sql/references/style.md#sql-precedence)).
-Do the work and self-checks yourself. Open only the references a step names, one at a time.
+Do the work and self-checks yourself, unless the user asked for credit or dispatch to run it. Open only the references a step names, one at a time.
 
 <a id="start"></a>
 ## Start

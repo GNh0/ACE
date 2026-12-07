@@ -20,8 +20,8 @@ Matching entries override rules, except what to change per task type: that is al
 
 ### Dispatch only on explicit words (2026-11-25)
 - Mistake: the dispatch skill triggered only on phrases like "나눠서 시켜줘"; work never pointed to it, so multi-object and batch tasks ran on one host.
-- Rule (revised the same day): work Start step 5 — each task goes to the platform/model that fits it best, no count or usage thresholds; only context-bound pieces and same-file pieces stay here. [SKILL.md](../SKILL.md#start)
+- Rule (revised the same day): work Start step 4 — independent pieces better suited to another host or model go through dispatch; context-bound and same-file edits stay here. Size limits are in [dispatch](../../dispatch/SKILL.md). [SKILL.md](../SKILL.md#start)
 
 ### No real data in the public repository (2026-11-25)
 - Mistake: README listed the real project files, framework names and a live DB connection name although the user had said not to; the rest of the repository also carried real project, DB, table, screen, framework and person names as examples. User: "README에 저렇게 넣지말라고했는데 실제 프로젝트명을 왜넣었지", "GITHUB 예시같은곳에 실제 사용하는 데이터들의 예시를 왜 넣어두냐고".
-- Rule: everything in the repository (README, SKILL.md, references, lessons, scripts, comply fixtures) uses the made-up example profile (`ExampleLib`, `FrmBase`, `ux` controls, `SY100T`, `XX100100`, `PROJECT_A`, `PROD_ERP`). Real names live only in the local `~/.claude/ace/profile/` (profile.md, profile.json, designer.json, projects/). Before every commit `python -B scripts/check_public.py` must pass (installed as the clone's pre-commit hook). [erp profile](../../erp/references/profile.md)
+- Rule: everything in the repository (README, SKILL.md, references, lessons, scripts, comply fixtures) uses the made-up example profile (`ExampleLib`, `FrmBase`, `ux` controls, `SY100T`, `XX100100`, `PROJECT_A`, `PROD_ERP`). Real names live only in the local `~/.claude/ace/profile/` (profile.md, profile.json, designer.json, projects/). Before every commit `python -B scripts/check_public.py` must pass. [erp profile](../../erp/references/profile.md)

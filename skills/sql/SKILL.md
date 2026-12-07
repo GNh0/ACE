@@ -8,7 +8,7 @@ metadata:
 # SQL
 
 Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits (SQL exception: user's SQL layout rules win; target sibling wins for structure/approach).
-Follow [work](../work/SKILL.md) (contract, [task types](../work/SKILL.md#scope), [DB modes](../work/references/db-modes.md), finish, lessons). Framework projects (`ExampleLib` / `FrmBase` / `PROJECT_*`): also [erp](../erp/SKILL.md), except format-only objects. Open only the table's references, one at a time.
+Follow [work](../work/SKILL.md) (contract, [task types](../work/SKILL.md#scope), [DB modes](../work/references/db-modes.md), finish, lessons). Framework projects (the base library, base forms and projects named in the local [profile](../erp/references/profile.md)): also [erp](../erp/SKILL.md), except format-only objects. Open only the table's references, one at a time.
 - On a protected DB only reads run directly ([protected DB](../dbhub/references/details.md#protected-db)). Before any write or `EXEC` (other than `sp_help*`), show the DB, the exact statement and the affected keys, ask "<DB>에 적용할까요?" once, and run it when the answer agrees, in whatever words. Never ask twice: one agreement covers every statement you showed for that DB until the user says stop.
 
 ## Start

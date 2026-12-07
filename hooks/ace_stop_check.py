@@ -33,7 +33,7 @@ import ace_hosts  # noqa: E402
 PROC = re.compile(r'\b(CREATE|ALTER)\s+(OR\s+ALTER\s+)?PROC(EDURE)?\b', re.I)
 REAL_PROC = re.compile(r'\b(CREATE|ALTER)\s+(OR\s+ALTER\s+)?PROC(EDURE)?\s+(?!#)[\w\[]', re.I)
 SKIP_REASON = re.compile(r'실행\s*검증\s*:\s*하지\s*않음\s*[-–—:]\s*\S')
-COPY_NAME = re.compile(r'orig|backup|bak|before|원본', re.I)  # comparison copies are not deliverables
+COPY_NAME = re.compile(r'_bak(?:_\w+)?(?:\.designer)?\.\w+$', re.I)  # `_BAK` backups (work files.md)
 FIXTURE_DIR = re.compile(r'[\\/]comply(?:_\w+)?[\\/]', re.I)  # comply scenario fixtures and graded runs
 MAX_LINES = 15
 SMALL_LINES = 15  # changed lines per file
@@ -70,9 +70,14 @@ def fail_block(fails, script):
             'behavior:\n' + finding_list(fails))
 
 
+def work_copy(path):
+    """A `_BAK` backup (work files.md): not a deliverable."""
+    return bool(COPY_NAME.search(os.path.basename(path)))
+
+
 def deliverables(turn, ext):
     return [w for w in turn.writes if (w['path'] or '').lower().endswith(ext)
-            and not COPY_NAME.search(os.path.basename(w['path'])) and not FIXTURE_DIR.search(w['path'])]
+            and not work_copy(w['path']) and not FIXTURE_DIR.search(w['path'])]
 
 
 def failures(ck, path, results):
@@ -106,26 +111,6 @@ def sql_finding(ck, path, row):
     return '- %s: %s%s' % (location, ck.item_label(item), ' / ' + note if note else '')
 
 
-FORMAT_ONLY = re.compile(r'서식\s*만|줄\s*만\s*맞춰|들여쓰기|결과(?:가)?\s*바뀌면\s*안\s*(?:돼|되|됨)'
-                         r'|\b(?:format.only|formatting only|preserve (?:behavior|results))\b', re.I)
-REWRITE = re.compile(r'정리\s*해(?=$|[^가-힣]|줘|주세요)|우리\s*스타일로'
-                     r'|다시\s*짜(?=$|[^가-힣]|줘|주세요)|재작성|새로\s*(?:작성|만들)'
-                     r'|\b(?:rewrite|new (?:file|procedure|SP|screen)|copy.to.new)\b', re.I)
-# "재작성하지 말고", "새로 만들지 말고", "정리는 하지 마": the negated words never decide the type.
-NEGATED = re.compile(r'(?:재작성|새로\s*(?:작성|만들)|다시\s*짜|정리|우리\s*스타일로|rewrite)\s*(?:은|는|을|를|도)?\s*'
-                     r'(?:하지|하진|지|진)\s*(?:말|마|않)|\b(?:do not|don.t|no)\s+rewrite\b', re.I)
-# A narrow cleanup ("주석 정리", "안 쓰는 변수만 정리") or a new small element ("분기 하나 새로 만들어") is targeted.
-NARROW = re.compile(r'(?:주석|변수|공백|빈\s*줄|using|import|안\s*쓰는\s*\S+|사용\s*안\s*하는\s*\S+|불필요한\s*\S+)\s*'
-                    r'(?:만|을|를|도)?\s*정리|(?:분기|조건|컬럼|열|변수|함수|메서드|버튼|필드|파라미터|인자|항목|컨트롤|이벤트|칸)\s*'
-                    r'(?:하나|한\s*개|\d+\s*개)?\s*(?:를|을|만)?\s*새로\s*(?:작성|만들|추가)', re.I)
-# A requested change next to "결과 바뀌면 안 돼" or "들여쓰기가 이상한데" is a condition, not format-only.
-CHANGE = re.compile(r'고쳐|고치|추가|바꿔|바꾸|수정|변경|넣어|넣고|빼|붙여|붙이|삭제|지워|반영|\b(?:fix|add|change|modify)\b',
-                    re.I)
-FORMAT_VERB = re.compile(r'(?:서식|들여쓰기|줄|정렬|공백)\s*(?:만)?\s*(?:을|를|이|가)?\s*(?:고쳐|바꿔|수정)', re.I)
-NOT_NEW = re.compile(r'새로\s*(?:작성|만들)\S*?\s*(?:지|진)?\s*(?:말|마|않)|기존\s*(?:SP|프로시저|화면|폼|파일|객체)'
-                     r'|\b(?:existing|already exists)\b', re.I)
-NEW_WORDS = re.compile(r'(?:새|신규)\s*(?:조회\s*|저장\s*)?(?:SP|프로시저|화면|폼|파일)|새로\s*(?:작성|만들)'
-                       r'|\bnew (?:file|procedure|SP|screen)\b', re.I)
 SQL_KIND = re.compile(r'\bSP(?![A-Za-z0-9])|프로시저|쿼리|\.sql\b|\bprocedure\b', re.I)
 CS_KIND = re.compile(r'화면|폼|디자이너|그리드|코드\s*비하인드|\.cs\b|\b(?:screen|form|designer|grid)\b', re.I)
 TYPE_LABELS = (('format-only', re.compile(r'동작\s*보존\s*정리|서식\s*(?:만|정리)|format.only', re.I)),
@@ -194,25 +179,10 @@ def contract_type(contract, write):
     return contract.get(None)
 
 
-def request_type(request, write):
-    """The user's words about this object (the clauses naming it, else the whole request)."""
-    names = '|'.join(re.escape(n) for n in sorted(object_names(write), key=len, reverse=True))
-    rx = re.compile(r'(?<!\w)(?:' + names + r')(?![A-Za-z0-9_])', re.I) if names else None
-    clauses = re.split(r'[;\n,]|(?<=[.!?])\s+|(?<=하고)\s+', request or '')
-    named = [c for c in clauses if rx and rx.search(c)]
-    scope = NEGATED.sub(' ', ace_hosts.unquoted(' '.join(named) if named else request or ''))
-    if FORMAT_ONLY.search(scope) and not CHANGE.search(FORMAT_VERB.sub(' ', scope)):
-        return 'format-only'
-    return 'rewrite' if REWRITE.search(NARROW.sub(' ', scope)) else 'targeted'
-
-
 def new_object(turn, write):
-    """A file created this turn holds a new object unless it alters one, the user called it existing, or the agent
-    read that object's definition from the DB this turn (an existing SP saved to a new .sql to change one line)."""
+    """A file created this turn holds a new object unless it alters one or the agent read that object's definition
+    from the DB this turn (an existing SP saved to a new .sql to change one line). Facts only, never the user's words."""
     if not write.get('added'):
-        return False
-    request = turn.request or ''
-    if NOT_NEW.search(request) and not NEW_WORDS.search(NEGATED.sub(' ', request)):
         return False
     text = ace_hosts.read_file(write.get('path') or '') or write.get('body') or ''
     if re.search(r'^\s*ALTER\s+PROC', text, re.I | re.M):
@@ -227,12 +197,22 @@ def new_object(turn, write):
 
 
 def task_type(turn, write):
-    """targeted / format-only / rewrite for one written object: the agent's `작업 유형:` line, else the user's words
-    (a created file holding a new object is a rewrite), else targeted."""
+    """targeted / format-only / rewrite for one written object: the agent's `작업 유형:` line, else a created file
+    holding a new object is a rewrite, else targeted. The user's words are never classified here."""
     agent = contract_type(contract_types(list(getattr(turn, 'answers', [])) + list(turn.finals)), write)
     if agent:
         return agent
-    return 'rewrite' if new_object(turn, write) else request_type(turn.request, write)
+    return 'rewrite' if new_object(turn, write) else 'targeted'
+
+
+def type_notes(turn, files):
+    """A notice, never a block: a real change whose contract has no `작업 유형:` line was checked as targeted."""
+    texts = list(getattr(turn, 'answers', [])) + list(turn.finals)
+    if getattr(turn, 'subagent', False) or any(TYPE_LINE.search(t or '') for t in texts):
+        return []
+    assumed = [os.path.basename(w['path']) for w in files if not new_object(turn, w)]
+    return ['No `작업 유형:` line in the work contract; %s was checked as a targeted change (지정 수정). State the '
+            'type when it is format-only or a rewrite.' % ', '.join(assumed[:4])] if assumed else []
 
 
 def layout_lines(ck, raw, rule, lines):
@@ -308,7 +288,7 @@ def sql_reasons(turn):
     if not (sp_files or applied or unnamed_sp or fix_files):
         return []
     reasons = []
-    if ((sp_files or applied or unnamed_sp) and not execution_evidence(turn)
+    if ((sp_files or applied or unnamed_sp) and db_mode(turn) != 'text' and not execution_evidence(turn)
             and not any(SKIP_REASON.search(t or '') for t in turn.finals)):
         reasons.append('No SP execution verification was reported: no SQL tool result without an error ran the change '
                        '(a query text alone or a failed run is not a run; DB mode %s, from the contract `DB:` line). Run it per the '
@@ -421,7 +401,7 @@ def designer_siblings(path, limit=6):
     me = os.path.normcase(os.path.abspath(path))
     try:
         found = [os.path.join(folder, n) for n in os.listdir(folder)
-                 if n.lower().endswith('.designer.cs') and not COPY_NAME.search(n)]
+                 if n.lower().endswith('.designer.cs') and not work_copy(n)]
         found = [p for p in found if os.path.normcase(p) != me and os.path.isfile(p)]
         found.sort(key=os.path.getmtime, reverse=True)
     except OSError:
@@ -443,10 +423,7 @@ def csharp_reasons(turn, force=False):
         try:
             original = w['original']
             orig = None if task_type(turn, w) == 'rewrite' else original
-            try:
-                rows = ck.run(w['path'], siblings=designer_siblings(w['path']), orig_text=orig)[0]
-            except TypeError:  # an older checker without --sibling support
-                rows = ck.run(w['path'], orig_text=orig)[0]
+            rows = ck.run(w['path'], siblings=designer_siblings(w['path']), orig_text=orig)[0]
             if original is None and not w.get('added'):
                 changed = ace_hosts.hunk_lines(ace_hosts.read_file(w['path']) or '', w)
                 rows = [(st, item, touched, note) for st, item, lines, note in rows
@@ -505,8 +482,7 @@ def doc_reasons(turn, small=False):
     if not files or small:
         return []
     # erp is for business logic: .sql the user asked to keep format-only (layout, no result change) skips it
-    fw = is_framework([w for w in files if not (kind_of(w) == 'sql'
-                                                and request_type(turn.request, w) == 'format-only')])
+    fw = is_framework([w for w in files if not (kind_of(w) == 'sql' and task_type(turn, w) == 'format-only')])
     langs = {LANG[os.path.splitext(w['path'])[1].lower()] for w in files}
     missing = (langs | ({'erp'} if fw else set())) - turn.skills  # erp never stands in for sql or csharp
     reasons = []
@@ -527,7 +503,10 @@ def analyze(turn):
     """File checks; empty when fine."""
     files = doc_files(turn)
     small = small_change(files, turn)
-    return doc_reasons(turn, small) + sql_reasons(turn) + csharp_reasons(turn, force=small)
+    reasons = doc_reasons(turn, small) + sql_reasons(turn) + csharp_reasons(turn, force=small)
+    if files and not small:
+        turn.notes += type_notes(turn, files)
+    return reasons
 
 
 REPORT_TABLE = re.compile(r'^[ \t>]*\|\s*#\s*\|\s*(?:\*\*)?지시', re.M)

@@ -2271,7 +2271,7 @@ def main(argv):
     s = sub.add_parser('run')
     s.add_argument('plan')
     s.add_argument('--out')
-    s.add_argument('--parallel', type=int, default=4)
+    s.add_argument('--parallel', type=int, default=2)  # user rule: two pieces at a time
     s.add_argument('--dry-run', action='store_true')
     s = sub.add_parser('orca-launch')
     s.add_argument('out', help='dispatch run output folder')

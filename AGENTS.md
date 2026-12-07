@@ -2,7 +2,7 @@
 
 Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits (SQL exception: user's SQL layout rules win; target sibling wins for structure/approach).
 
-ACE helps agents follow a target project's own SQL Server, WinForms/DevExpress, PowerBuilder, and ERP conventions. Claude Code, Codex, and Antigravity are equal hosts. Antigravity model turns use a Google-signed-in Orca chat; never use headless Antigravity.
+ACE helps agents follow a target project's own SQL Server, WinForms/DevExpress, PowerBuilder, and ERP conventions. Claude Code, Codex, and Antigravity are equal hosts. Antigravity model turns use a Google-signed-in Orca chat; never start a model turn with headless Antigravity (`agy -p`). Local commands that start no model turn (`agy -p "/usage"`, `agy plugin install`) are fine.
 
 | Area | Responsibility |
 | --- | --- |

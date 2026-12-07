@@ -10,6 +10,7 @@ For a development task the user started in the ACE or LORE repository, commit, p
 
 - [ ] Set the same version in `.claude-plugin/plugin.json`, the ACE entry in `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`, and `.antigravity-plugin/plugin.json`.
 - [ ] Run `python -B -m unittest discover tests`, `python -B -m unittest discover -s skills/dispatch/scripts/tests`, `python -B comply/run_comply.py --self-test`, and `python -B scripts/check_public.py`.
+- [ ] When a skill rule or hook behavior changed, run the matching scenario with real agents (`python -B comply/run_comply.py <scenario>`) on the hosts the user works in, and grade it before publishing.
 - [ ] Push the release commit on `main`. Fast-forward `release` to that exact commit and push `release`. Stop if it would not fast-forward.
 - [ ] Update Claude Code: `claude plugin update ace@gnho-labs`.
 - [ ] Update Codex: `codex plugin marketplace upgrade gnho-labs`. Check hook trust in Codex for changed hooks.

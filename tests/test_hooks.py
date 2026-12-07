@@ -275,34 +275,19 @@ class HintTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def test_quotes_credit_and_questions(self):
-        for t in ['장난감 재고 테이블 분석해줘', '인용된 “라니까”가 무슨 뜻이야?', "'뭐하냐' 문구를 확인해",
-                  '> 왜 다시 했냐고\n이 문장을 분석해줘', '이 SP는 왜 수정했어?', 'SELECT 쿼리 만들어 줄래?',
-                  '여러 파일 검토해줘']:
+    def test_quotes_and_prior_edit_decide_the_correction_hint(self):
+        for t in ['장난감 재고 테이블 분석해줘', '인용된 “라니까”가 무슨 뜻이야?', 'fixture.sql 고쳐줘', '여러 파일 검토해줘']:
             with self.subTest(prompt=t), patch.object(hints, 'credit_hint', return_value=hints.CREDIT):
-                self.assertIsNone(hints.prompt_hint({'prompt': t}))
-        for t in ['두 파일 수정하고 UPDATE문 줘', 'fixture.sql 고쳐줘',
-                  'fixture.cs 수정해줄래?', 'fixture.cs 수정해줄래요?', 'fixture.cs 고쳐 주실래요',
-                  '두 파일 수정하고 UPDATE문 줄래?', 'XX200150 조회조건에 품목 추가해줘']:
-            with self.subTest(prompt=t), patch.object(hints, 'credit_hint', return_value=hints.CREDIT):
-                self.assertEqual(hints.prompt_hint({'prompt': t}), hints.CREDIT)
-                for host in ('codex', 'antigravity'):
-                    self.assertIsNone(hints.prompt_hint({'prompt': t}, host=host))
-        self.assertEqual(hints.prompt_hint({'prompt': '왜 이렇게 했어?', '_previous_edit': True}), hints.LESSON)
-        self.assertIsNone(hints.prompt_hint({'prompt': '왜 이렇게 했어?', '_previous_edit': False}))
+                self.assertIsNone(hints.prompt_hint({'prompt': t, '_previous_edit': False}))
+                self.assertEqual(hints.prompt_hint({'prompt': t, '_previous_edit': True}), hints.LESSON)
+        quoted = '> ' + '인용한 이전 답변 문장입니다. ' * 20 + '\n뭐하냐'  # quoted text does not count toward length
+        self.assertEqual(hints.prompt_hint({'prompt': quoted, '_previous_edit': True}), hints.LESSON)
 
     def test_strong_correction_still_requires_prior_edit(self):
         for t in ('입고 수량이 잘못된 행 조회해줘', '금액 계산이 틀렸는데 원인 분석해줘',
                   '마감 처리가 왜 자꾸 풀리는지 확인해줘'):
             self.assertFalse(hints.correction({}, t))
             self.assertTrue(hints.correction({'_previous_edit': True}, t))
-
-    def test_credit_uses_screen_pattern_from_profile(self):
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'ACE_PROFILE_DIR': folder}):
-            (Path(folder) / 'profile.json').write_text(json.dumps({'screen_id_regex': r'FIX-\d{4}'}), encoding='utf-8')
-            self.assertTrue(hints.looks_like_work('FIX-1234 조회조건에 품목 추가해줘'))
-            self.assertFalse(hints.looks_like_work('XX200150 조회조건에 품목 추가해줘'))
-            self.assertFalse(hints.looks_like_work('FIX-1234 조회조건을 왜 바꿨어?'))
 
     def test_previous_edit_needs_correlated_success_on_claude_and_codex(self):
         for host in ('claude', 'codex'):
@@ -389,12 +374,14 @@ class StopTests(unittest.TestCase):
         self.path = Path(directory.name) / 'fixture.sql'
         self.orig = "CREATE PROCEDURE SP_FIXTURE_SELECT\nAS\nSELECT N'OLD';\n"
 
-    def turn(self, updated, request='이 조건만 바꿔', before=None):
+    def turn(self, updated, kind='지정 수정', before=None):
+        """kind: the agent's `작업 유형:` line (지정 수정 / 동작 보존 정리 / 재작성); '' writes none."""
         self.path.write_text(updated, encoding='utf-8')
         turn = hosts.Turn()
         turn.skills = {'sql'}
         turn.docs = {'sql'}
-        turn.request = request
+        turn.request = '고쳐'
+        turn.answers = ['작업 유형: ' + kind] if kind else []
         turn.finals = ['실행 검증: 하지 않음 - 가짜 이벤트']
         turn.add_write(str(self.path), updated, original=before if before is not None else self.orig)
         return turn
@@ -412,40 +399,39 @@ class StopTests(unittest.TestCase):
         targeted = self.turn(new)
         self.assertIn('fixture.sql:4', stop.sql_reasons(targeted)[0])
         self.assertIn('fixture.sql:3', targeted.notes[0])
-        unknown = self.turn(new, '수정해')
+        unknown = self.turn(new)
         self.assertIn('fixture.sql:4', stop.sql_reasons(unknown)[0])
-        style = self.turn(self.orig + 'select 2;\n', '수정해')
+        style = self.turn(self.orig + 'select 2;\n')
         self.assertIn('Use uppercase', stop.sql_reasons(style)[0])
 
     def test_task_types_distinguish_old_dbo_lock_hint_and_logic_per_object(self):
         old = ('CREATE PROCEDURE SP_FIXTURE_SELECT\nAS\nSELECT X\nFROM DBO.FIXTURE_T (NOLOCK)\n'
                'WHERE X IS NULL;\n')
         raw = old + 'SELECT 2;\n'
-        for prompt in ('서식만 정리해줘', '서식만 맞춰', '줄만 맞춰', '들여쓰기', '결과가 바뀌면 안 돼',
-                       '다른.sql은 재작성; fixture.sql은 서식만'):
-            with self.subTest(prompt=prompt):
-                turn = self.turn(raw, prompt, old)
+        for kind in ('동작 보존 정리', '다른.sql = 재작성, fixture.sql = 동작 보존 정리'):
+            with self.subTest(kind=kind):
+                turn = self.turn(raw, kind, old)
                 result = stop.sql_reasons(turn)[0]
                 self.assertIn('No DBO.', result)
                 self.assertNotIn('lock hints', result)
                 self.assertIn('lock hints', turn.notes[0])
                 self.assertIn('IS [NOT] NULL', turn.notes[0])
-        for prompt in ('정리해줘', '정리해', '우리 스타일로', '다시 짜줘', '다시 짜', '재작성',
-                       '다른.sql은 지정 수정; fixture.sql은 우리 스타일로'):
-            with self.subTest(prompt=prompt):
-                result = stop.sql_reasons(self.turn(raw, prompt, old))[0]
+        for kind in ('재작성', '다른.sql = 지정 수정, fixture.sql = 규칙에 맞춘 재작성'):
+            with self.subTest(kind=kind):
+                result = stop.sql_reasons(self.turn(raw, kind, old))[0]
                 self.assertIn('No DBO.', result)
                 self.assertIn('lock hints', result)
                 self.assertIn('IS [NOT] NULL', result)
-        self.assertFalse(stop.sql_reasons(self.turn(raw, '품목명 붙이고 정렬해', old)))
-        new = self.turn(raw, '이 부분만 고쳐', old)
+        self.assertFalse(stop.sql_reasons(self.turn(raw, '지정 수정', old)))
+        self.assertFalse(stop.sql_reasons(self.turn(raw, '', old)))  # no line: targeted, the request is never read
+        new = self.turn(raw, '', old)
         new.writes[0]['original'] = None
         new.writes[0]['added'] = True
         self.assertIn('lock hints', stop.sql_reasons(new)[0])
 
     def test_unknown_original_blocks_only_proven_hunk(self):
         raw = self.orig + "SELECT N'NEW';\n"
-        turn = self.turn(raw, '우리 스타일로')
+        turn = self.turn(raw, '재작성')
         turn.writes[0].update(original=None, hunks=[(['SELECT 1;'], ["SELECT N'NEW';"]),
                                                     (['UNRECOVERABLE'], ['NOT IN FILE'])])
         reason = stop.sql_reasons(turn)[0]
@@ -456,7 +442,7 @@ class StopTests(unittest.TestCase):
     def test_format_preserves_existing_string_semantics_but_enforces_safe_layout(self):
         old = ("CREATE PROC SP_FIXTURE_SELECT\nAS\nSELECT CONCAT('A', 'B');\n"
                "SELECT CONCAT(A.X, A.Y)\nFROM FIXTURE_T A;\nSELECT N'ASCII';\nSELECT N'한글';\n")
-        turn = self.turn(old + 'SELECT 2;\n', '서식만', old)
+        turn = self.turn(old + 'SELECT 2;\n', '동작 보존 정리', old)
         reasons = stop.sql_reasons(turn)[0]
         for line in (3, 6):
             self.assertIn('fixture.sql:%s' % line, reasons)
@@ -471,11 +457,11 @@ class StopTests(unittest.TestCase):
         new = ('CREATE PROC SP_FIXTURE_SELECT\nAS\nSELECT A.X\n'
                '     , CASE WHEN A.X = 1 THEN 2 END\nFROM FIXTURE_T A (NOLOCK)\n'
                'LEFT OUTER JOIN OTHER_T B\nON A.X = B.X\nWHERE B.X IS NULL;\n')
-        turn = self.turn(new, '서식만 맞춰', old)
+        turn = self.turn(new, '동작 보존 정리', old)
         self.assertEqual(stop.sql_reasons(turn), [])
         for rule in ('Include ELSE', 'No lock hints', 'IS [NOT] NULL'):
             self.assertIn(rule, turn.notes[0])
-        edited = self.turn(new.replace('WHERE B.X IS NULL', 'WHERE B.Y IS NULL'), '서식만 맞춰', old)
+        edited = self.turn(new.replace('WHERE B.X IS NULL', 'WHERE B.Y IS NULL'), '동작 보존 정리', old)
         self.assertIn('IS [NOT] NULL', stop.sql_reasons(edited)[0])
 
     def test_csharp_unknown_original_checks_hunks_without_blocking_old_lines(self):
@@ -608,8 +594,9 @@ class AntigravityPayloadTests(unittest.TestCase):
         self.assertTrue(ag.load(edit)['shell_edit'])
         result = ag.antigravity('Stop', {**self.base, 'fullyIdle': True}, lambda _: [], lambda _: ['fixture.sql:4'])
         self.assertEqual(result, {})
+        # the note comes back; after an edit turn a short reply also gets the conditional correction hint
         self.assertEqual(ag_context.pre_invocation({**self.base, 'lastUserInput': '다음 요청'}),
-                         ['[ACE] fixture.sql:4'])
+                         [hints.LESSON, '[ACE] fixture.sql:4'])
 
     def test_truncated_final_matches_full_transcript_step(self):
         final = {'type': 'PLANNER_RESPONSE', 'source': 'MODEL', 'status': 'DONE', 'step_index': 42}

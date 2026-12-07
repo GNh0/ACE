@@ -8,7 +8,7 @@ metadata:
 # C# screens
 
 Reply to the user in Korean. Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits (SQL exception: user's SQL layout rules win; target sibling wins for structure/approach).
-Follow [work](../work/SKILL.md). Framework projects (`ExampleLib` / `FrmBase` / `PROJECT_*`): also follow [erp](../erp/SKILL.md). Read only the reference row below that matches the task, one file per read.
+Follow [work](../work/SKILL.md). Framework projects (the base library, base forms and projects named in the local [profile](../erp/references/profile.md)): also follow [erp](../erp/SKILL.md). Read only the reference row below that matches the task, one file per read.
 
 ## Start
 

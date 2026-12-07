@@ -12,41 +12,17 @@ BOOTSTRAP = (
     'Reply to the user in Korean.\n'
     'Start with work for edits; use sql for queries/SPs, csharp for WinForms/DevExpress, pb for PowerBuilder, '
     'and erp for business screens/SPs. Read the selected skill’s lessons and task reference before editing.\n'
-    'Map every requested item to evidence; follow a same-role target sibling; make only the smallest requested change.'
+    'Map every requested item to evidence; follow a same-role target sibling; change only what the task type covers.'
 )
-# A protest that is a correction on its own: fires even when the previous answer only reported or ran SQL.
-STRONG = re.compile(
-    r'씨발|시발|ㅅㅂ|ㅆㅂ|병신|ㅂㅅ|좆|존나|뒤질|돌대가리|빡대가리|개같|개새|미친|썅|ㅡㅡ|'
-    r'뭐\s*하냐|뭐\s*하는\s*(?:거|건|겁니까)|뭐\s*하니|뭐\s*하(?:세요|시는|십니까)|장난\s*(치|하냐|해)|너무하네|'
-    r'말\s*(을\s*)?(안|못)\s*(듣|알아)|생각이란|라니깐|라니까|했잖|랬잖|드렸잖|묻잖|다\s*보라고')
-# Words that are also ordinary task wording ("잘못된 행 조회해줘"): a correction only right after an edit or a DB run.
-CONDITIONAL = re.compile(
-    r'생각\s*좀|라고\s*했는데|하랬|하라고\s*했|말했는데|말했지|말씀\s*드렸는데|냐고|'
-    r'하지\s*않았(나|어|냐)|아니라고|아니잖|틀렸|잘못\s*(했|됐|된|짰)|이상하게\s*(짜|했|되)|안\s*그렇냐|팔아먹|가져다\s*팔|'
-    r'왜\s*(자꾸|또|계속)|왜\s*안\s*(하|해|함|했)|선호하는?\s*편이\s*아니|별로\s*안\s*좋아|싫어하')
-WEAK = re.compile(r'그게\s*아니|하지\s*말라|하지\s*마|넣지\s*마|넣지마|쓰지\s*마|빼라고|빼야지|몇\s*번|확인하라고|'
-                  r'왜\s*(이렇게|저렇게|그렇게)\s*(했|짰|만들|넣|썼|해\s*놨)|왜\s*[^?\n]*\?\?|라고\s*;;')
-ONLY_MARKS = re.compile(r'^[\s?？;!.ㅡ~]*$')
 WRITE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit'}
 DB_TOOL = re.compile(r'^mcp__.*(?:mssql|sql)', re.I)
 DB_SHELL = re.compile(r'\b(?:sqlcmd|Invoke-Sqlcmd|osql)\b', re.I)
 TAIL_BYTES = 3 * 1024 * 1024
-LESSON = ('[ACE] Correction: name what was wrong in one line, fix it now, check and fix the same issue across '
-          'the task files, then record the lesson as directed by work.')
+LESSON = ('[ACE] Your previous turn changed files or data. If this message objects to that result, name what was '
+          'wrong in one line, fix it, check the same issue across the task files, then record the lesson as directed '
+          'by work.')
+SHORT_REPLY = 200  # characters: a reaction to the last result, not a new task description
 CREDIT = '[ACE credit] API credit is available for file work; read credit for one task or dispatch for separate pieces.'
-FILES = re.compile(r'파일|소스|저장소|코드베이스|화면|디자이너|프로시저|\bSP(?![A-Za-z0-9])'
-                   r'|\b\w+\.(?:cs|sql|py|md|json|toml|xml|ts|js)\b|\b(?:files?|repo|codebase)\b', re.I)
-EDITS = re.compile(r'(?:수정|변경|작성|추가|삭제|정리|구현|이관|전환|변환|리팩터링)\s*(?:해|하고|하자|하세요|부탁)'
-                   r'|고쳐|바꿔|만들어|넣어|빼\s*줘|옮겨|지워')
-EDITS_EN = re.compile(r'\b(?:edit|modify|fix|update|write|create|remove)\b', re.I)
-ANALYSIS = re.compile(r'분석|검토|리뷰|조사|확인|\b(?:analyze|review|inspect)\b', re.I)
-TEXT_ONLY = re.compile(r'(?:(?:UPDATE|DELETE|INSERT|SELECT|ALTER)\s*문|쿼리|구문|스크립트|SQL)\s*(?:을|를|만)?'
-                       r'\s*(?:줘|주세요|줄래|달라|짜\s*줘|보여|만들어\s*(?:줘|줄래))', re.I)
-QUESTION = re.compile(r'[?？]|왜\s|어떻게|뭐[야지]|인가요|했어\s*$|했나요|줄래|'
-                      r'^\s*(?:why|how|what|can|could|would|did|does|is|should)\b', re.I)
-POLITE = re.compile(r'(?:해|고쳐|바꿔|만들어|넣어|빼)\s*(?:(?:줄래|주실래)요?|주실\s*수\s*있(?:나요|을까요)|주시겠어요'
-                    r'|줄\s*수\s*있(?:어|나)요?|주세요)\s*[?？]?\s*$')
-SCREEN_ID = r'(?<![A-Z0-9_])[A-Z]{2}\d{6}(?![A-Z0-9_])'
 SHELL_EDIT = re.compile(r'\bapply_patch\b|(?:Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|New-Item|'
                         r'\bsed\s+-i|\btee\b|WriteAll(?:Text|Lines|Bytes))\s+[^;\n]+', re.I)
 FAILED = re.compile(r'"?(?:exit_code|exitCode)"?\s*[:=]\s*[1-9]|verification failed|failed to apply|^error:', re.I | re.M)
@@ -64,38 +40,6 @@ def text_of(data):
 def user_words(t):
     t = H.unquoted(t)
     return t if len(t) <= 800 else t[:300] + '\n' + t[-200:]
-
-
-def screen_id():
-    directory = os.environ.get('ACE_PROFILE_DIR') or os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'profile')
-    try:
-        with open(os.path.join(directory, 'profile.json'), encoding='utf-8-sig') as f:
-            profile = json.load(f)
-        return re.compile(profile.get('screen_id_regex') or SCREEN_ID, re.I)
-    except (OSError, ValueError, AttributeError, TypeError, re.error):
-        return re.compile(SCREEN_ID, re.I)
-
-
-def looks_like_work(t):
-    # An affirmative file-edit clause can be followed by a request for SQL text.
-    t = re.sub(r'\x60([^\x60\n]+\.(?:cs|sql|py|md|json|toml|xml|ts|js))\x60', r'\1', t, flags=re.I)
-    t = user_words(t)
-    screen, previous = None, ''
-    for clause in re.split(r'[\n,;!]|(?<=하고)\s+|\s+and\s+', t):
-        intent = POLITE.sub('해', clause)
-        before, previous = previous, clause
-        if (QUESTION.search(intent) or TEXT_ONLY.search(clause)
-                or re.search(r'하지\s*(?:마|말|않)|\b(?:do not|don.t)\b', clause, re.I)
-                # a review or analysis changes no file ("review the update" names no edit)
-                or not (EDITS.search(clause) or (EDITS_EN.search(clause) and not ANALYSIS.search(clause)))):
-            continue
-        target = clause + ' ' + before  # "여러 파일 검토하고 수정해줘": the files are named in the joined clause
-        if FILES.search(target):
-            return True
-        screen = screen or screen_id()
-        if screen.search(target):
-            return True
-    return False
 
 
 def credit_hint():
@@ -214,12 +158,11 @@ def agent_wrote_before(data):
 
 
 def correction(data, t):
+    """A short reply right after a turn that changed files or data. Whether it objects is the model's judgment: the
+    words are never classified, and the hint is phrased as a condition."""
     if any(os.environ.get(k) for k in ('CREDIT_FIRST_CHILD', 'ACE_DISPATCH_CHILD')):
         return False
-    t = user_words(t)
-    if (ONLY_MARKS.fullmatch(t) and re.search(r'\?\?|？？|;;', t)) or STRONG.search(t):
-        return True  # a strong protest after any answer, even a report or a DB run with no file edit
-    if not (CONDITIONAL.search(t) or WEAK.search(t)):
+    if len(H.unquoted(t).strip()) > SHORT_REPLY:
         return False
     try:
         return bool(agent_wrote_before(data))
@@ -231,10 +174,7 @@ def prompt_hint(data, host='claude'):
     t = text_of(data)
     if not t.strip() or H.NOT_USER.match(t):
         return None
-    if correction(data, t):
-        return LESSON
-    # The credit skill routes Claude Code tasks only; other hosts never get the hint.
-    return credit_hint() if host == 'claude' and looks_like_work(t) else None
+    return LESSON if correction(data, t) else None
 
 
 def tool_hint(data):
