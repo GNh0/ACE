@@ -1,6 +1,6 @@
 ---
 name: dispatch
-description: Split development work into disjoint pieces across Claude Code, Codex, and Antigravity (via Orca), route by task kind and headroom, and verify every returned diff. Use when the user asks to split or delegate ("나눠서 시켜줘", "코덱스한테 맡겨", "안티그래비티한테 맡겨") or when another host or model fits a piece better than the current host. Not for quick context-bound answers or single-file edits kept here.
+description: Split development work into disjoint pieces across Claude Code, Codex, and Antigravity (via Orca), route by task kind and headroom, and verify every returned diff. Use when the user asks to split or delegate ("나눠서 시켜줘", "코덱스한테 맡겨", "안티그래비티한테 맡겨") or when work's routing step (usage and credit read without being asked) finds another host or model fits a piece better than the current host. Not for quick context-bound answers or single-file edits kept here.
 ---
 
 # ACE dispatch

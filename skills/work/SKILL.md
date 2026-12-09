@@ -7,13 +7,14 @@ description: Use before the first edit of any SQL, C# or PowerBuilder developmen
 
 Reply to the user in Korean: conclusion first (됐다 / 일부 / 안 됐다, 예 / 아니오), in the user's own screen and column names, no invented terms.
 Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits (SQL exception: user's SQL layout rules win; target sibling wins for structure/approach; details: [SQL precedence](../sql/references/style.md#sql-precedence)).
-Do the work and self-checks yourself, unless the user asked for credit or dispatch to run it. Open only the references a step names, one at a time.
+Do the work and self-checks yourself, unless [step 3](#routing) sends a piece to another host or to API credit. Open only the references a step names, one at a time.
 
 <a id="start"></a>
 ## Start
 1. Lessons: read `references/lessons.md` of each ACE skill you use and `~/.claude/ace/lessons/<skill>.md` (newer wins). Matching entries come before rules, except the task-type table below.
 2. Intent: question/review/"전달해줘"/"직접 생성하지 말고" → answer only, no edits or DB calls. Short protest ("뭐하냐", "??", ";;", "~라니깐", "~했잖아") → [When corrected](#when-corrected), no progress report. Image → first line `이미지에서 읽은 대상: …`. "왜 안 돼"/"원인" → cause and fix first. <a id="db-modes"></a>SQL text or DB work → read [DB modes](references/db-modes.md) and write the mode in the contract.
-3. Before the first edit, write the **work contract** at the top (copy names, formulas, conditions verbatim; a small change (≤ 15 changed lines per file in at most 3 files, no new file) needs lines 1–2; `데이터`/`DB` only for data/DB tasks):
+3. <a id="routing"></a>Host and model, without being asked: for work beyond a small change (any new file, more than 3 files, or more than 15 changed lines in a file), read `dispatch.py usage` (Claude, Codex, Antigravity headroom) and, on Claude Code, `credit_run.py status` (API credit). Pick the host and model that fit each piece best ([dispatch](../dispatch/SKILL.md) step 3; it also picks the billing: Claude API credit, OpenAI API credit, or subscription). When that is not this host, or credit is available, send it through dispatch (a single Claude Code task: [credit](../credit/SKILL.md)). Write the choice in the contract's `배정:` line and say it in one line before sending (`Codex(gpt-6.2-sol)에 맡깁니다: …`) and review what comes back. Keep here only small changes, decisions a brief cannot carry, and pieces that edit the same file as another.
+4. Before the first edit, write the **work contract** at the top (copy names, formulas, conditions verbatim; a small change (≤ 15 changed lines per file in at most 3 files, no new file) needs lines 1–2; `데이터`/`DB` only for data/DB tasks):
    ```
    지시: ① <user's words as written> ② …
    작업 유형: 지정 수정 | 동작 보존 정리 | 규칙에 맞춘 재작성  (several objects: <object> = <type>, …)
@@ -21,8 +22,9 @@ Do the work and self-checks yourself, unless the user asked for credit or dispat
    데이터: 한 행 = <unit> / 키 = <columns> / 값 출처 = <column ← table> / 식 = <user's formula as written>
    DB: 텍스트만 | 롤백 테스트 | 테스트 데이터 유지 | 반영 — <DB name>
    형제 파일: <same-role file in the target project> → 따른 점: <2–3 items>
+   배정: 여기 | <host>(<model>) — 사용량 claude <n>% · codex <n>% · agy <n>%, 크레딧 <상태>, <이유>  (per piece when split)
    ```
-4. Multi-object request (new screen + SP + related objects): read [feature](references/feature.md). Independent pieces better suited to another host/model: send via [dispatch](../dispatch/SKILL.md) (state where in one line first); keep context-bound and same-file edits here.
+5. Multi-object request (new screen + SP + related objects): read [feature](references/feature.md).
 
 <a id="scope"></a>
 ## Task types and scope

@@ -20,7 +20,9 @@ Matching entries override rules, except what to change per task type: that is al
 
 ### Dispatch only on explicit words (2026-11-25)
 - Mistake: the dispatch skill triggered only on phrases like "나눠서 시켜줘"; work never pointed to it, so multi-object and batch tasks ran on one host.
-- Rule (revised the same day): work Start step 4 — independent pieces better suited to another host or model go through dispatch; context-bound and same-file edits stay here. Size limits are in [dispatch](../../dispatch/SKILL.md). [SKILL.md](../SKILL.md#start)
+- Mistake (2026-12-09): the 7.0 rebuild kept only a multi-object pointer to dispatch and dropped "without being asked" and the headroom read, so new chats never checked usage or credit and never routed. User: "Open AI 크레딧이나 아니면 다른 모델들 사용량같은거 원래 계속 체크했었잖아 그거 아예 체크를 안한다?? 분배도 아예 없고?" (decision 2026-11-25: "그냥 어떤 작업에 더 좋은 모델이면 그냥 알아서 그 플랫폼 그 모델로 쓰는거아냐?").
+- Rule: work Start [step 3](../SKILL.md#routing) — beyond a small change, read `dispatch.py usage` and the credit status without being asked, pick the best host and model per piece, write it in the contract's `배정:` line, and send what does not belong here through dispatch or credit; context-bound and same-file edits stay here.
+- Check: Stop hook `work_notes` — a change beyond a small change with no `배정:` line gets a notice (never a block); dispatch and credit workers are exempt. Size limits are in [dispatch](../../dispatch/SKILL.md).
 
 ### No real data in the public repository (2026-11-25)
 - Mistake: README listed the real project files, framework names and a live DB connection name although the user had said not to; the rest of the repository also carried real project, DB, table, screen, framework and person names as examples. User: "README에 저렇게 넣지말라고했는데 실제 프로젝트명을 왜넣었지", "GITHUB 예시같은곳에 실제 사용하는 데이터들의 예시를 왜 넣어두냐고".

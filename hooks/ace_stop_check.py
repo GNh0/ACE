@@ -208,6 +208,8 @@ def task_type(turn, write):
 
 
 SIBLING_LINE = re.compile(r'^[ \t>*-]*(?:\*\*)?형제\s*파일(?:\*\*)?\s*[:：]\s*\S', re.M)
+ASSIGN_LINE = re.compile(r'^[ \t>*-]*(?:\*\*)?배정(?:\*\*)?\s*[:：][^\n]*\d\s*%', re.M)  # with usage read
+WORKER_ENV = ('ACE_DISPATCH_CHILD', 'CREDIT_FIRST_CHILD')  # a dispatch or credit worker was already routed
 
 
 def reviewable_size(files):
@@ -222,8 +224,9 @@ def reviewable_size(files):
 
 
 def work_notes(turn, files):
-    """Notices, never blocks: a non-layout change with no fresh-eyes review this turn (work Finish), and a new object
-    without the contract's `형제 파일:` line (sql/csharp Start)."""
+    """Notices, never blocks: a non-layout change with no fresh-eyes review this turn (work Finish), a new object
+    without the contract's `형제 파일:` line (sql/csharp Start), and no `배정:` line (work Start routing: usage and
+    credit read, host and model chosen) on a change this size."""
     if getattr(turn, 'subagent', False):
         return []
     texts = list(getattr(turn, 'answers', [])) + list(turn.finals)
@@ -237,6 +240,10 @@ def work_notes(turn, files):
     if new and not any(SIBLING_LINE.search(t or '') for t in texts):
         notes.append('New object %s without a `형제 파일:` line: name the same-role target file you followed.'
                      % ', '.join(new[:4]))
+    routed = getattr(turn, 'delegated', False) or any(os.environ.get(k) for k in WORKER_ENV)
+    if not routed and not reviewable_size(files) and not any(ASSIGN_LINE.search(t or '') for t in texts):
+        notes.append('No `배정:` line with usage numbers for a change beyond a small change: read `dispatch.py usage` '
+                     'and the credit status, and name where each piece runs (work Start, routing).')
     return notes
 
 

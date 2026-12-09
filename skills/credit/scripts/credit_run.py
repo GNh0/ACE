@@ -112,9 +112,13 @@ def status():
     models = config().get('models')
     if isinstance(models, dict):
         s['models'] = models  # the user's model choice per kind of work (local config)
-    if st.get('exhausted_at'):
-        s['credit'] = 'exhausted since ' + time.strftime('%Y-%m-%d %H:%M', time.localtime(st['exhausted_at']))
+    since = time.strftime('%Y-%m-%d %H:%M', time.localtime(st.get('exhausted_at') or 0))
+    if st.get('exhausted_at') and time.time() - st['exhausted_at'] < RETRY_AFTER:
+        s['credit'] = 'exhausted since ' + since
         s['retry_credit_after'] = time.strftime('%Y-%m-%d %H:%M', time.localtime(st['exhausted_at'] + RETRY_AFTER))
+    elif st.get('exhausted_at'):
+        # past the retry window the next run tries credit again: "exhausted" here would keep work off credit for good
+        s['credit'] = 'retry due (last exhausted %s); assumed available until a run says otherwise' % since
     else:
         s['credit'] = 'unknown until a run (no balance API); assumed available'
     s['route'] = route(key, st, s['key'])
