@@ -1,5 +1,5 @@
 {
-  "description": "ACE for Claude Code: session bootstrap, conditional hints, protected DB and SP gates, and Stop checks.",
+  "description": "ACE for Claude Code: session bootstrap, conditional hints, skill, protected DB and SP gates, and Stop checks.",
   "hooks": {
     "PreToolUse": [
       {
@@ -22,6 +22,22 @@
             "args": [
               "-B",
               "${CLAUDE_PLUGIN_ROOT}/hooks/ace_apply_gate.py",
+              "--host",
+              "claude"
+            ],
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|mcp__.*mssql.*|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": [
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/ace_skill_gate.py",
               "--host",
               "claude"
             ],

@@ -1,5 +1,5 @@
 {
-  "description": "ACE for Codex: session bootstrap, conditional hints, protected DB and SP gates, and Stop checks.",
+  "description": "ACE for Codex: session bootstrap, conditional hints, skill, protected DB and SP gates, and Stop checks.",
   "hooks": {
     "PreToolUse": [
       {
@@ -14,6 +14,12 @@
             "type": "command",
             "command": "python3 -B \"${PLUGIN_ROOT}/hooks/ace_apply_gate.py\"  --host codex",
             "commandWindows": "python -B \"$env:PLUGIN_ROOT/hooks/ace_apply_gate.py\"  --host codex",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 -B \"${PLUGIN_ROOT}/hooks/ace_skill_gate.py\"  --host codex",
+            "commandWindows": "python -B \"$env:PLUGIN_ROOT/hooks/ace_skill_gate.py\"  --host codex",
             "timeout": 10
           }
         ]

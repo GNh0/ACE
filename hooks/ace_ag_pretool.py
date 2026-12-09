@@ -1,4 +1,4 @@
-"""Antigravity PreToolUse entry: runs the live-DB guard and the SP apply gate and returns ONE decision.
+"""Antigravity PreToolUse entry: runs the live-DB guard, the SP apply gate and the skill gate and returns ONE decision.
 
   python -B hooks/ace_ag_pretool.py
 
@@ -30,6 +30,9 @@ def main():
             import ace_apply_gate
             try:
                 reason = ace_apply_gate.decide_antigravity(event)
+                if not reason:
+                    import ace_skill_gate
+                    reason = ace_skill_gate.decide_antigravity(event)
                 if not reason:
                     ace_antigravity.remember_whole_write(event)
             except (OSError, ValueError):

@@ -64,11 +64,13 @@ RESULT_ERROR = re.compile(r'"?(?:isError|is_error)"?\s*:\s*true|"error"\s*:\s*(?
                           r'|\bSqlException\b|Invalid object name|Could not find stored procedure|"success"\s*:\s*false'
                           r'|Sqlcmd:\s*Error|"?(?:exit_code|exitCode)"?\s*[:=]\s*[1-9]|Process exited with code [1-9]'
                           r'|No active database connection', re.I)
-# A file edit or patch that did not apply (Claude Edit errors, Codex apply_patch failures, shell exit codes).
+# A file edit or patch that did not apply (Claude Edit errors, Codex apply_patch failures, shell exit codes, a
+# PreToolUse hook that stopped the call).
 WRITE_FAILED = re.compile(r'verification failed|failed to apply|^error:|"?(?:exit_code|exitCode)"?\s*[:=]\s*[1-9]'
                           r'|Process exited with code [1-9]|String to replace not found|has not been read yet'
                           r'|Failed to find (?:expected lines|context)|Invalid (?:patch|hunk)|apply_patch\W+(?:failed|error)'
-                          r'|"?(?:isError|is_error)"?\s*:\s*true|"success"\s*:\s*false', re.I | re.M)
+                          r'|"?(?:isError|is_error)"?\s*:\s*true|"success"\s*:\s*false'
+                          r'|^PreToolUse:\S+ hook error|\bblocked by (?:a |the )?(?:PreToolUse )?hook', re.I | re.M)
 
 
 def result_ok(text, is_error=False):
