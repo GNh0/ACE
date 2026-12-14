@@ -114,7 +114,7 @@ DEFAULT_TIER_MODELS = {
         '4': 'claude-haiku-5-5',
     },
     'codex': {
-        '1': 'gpt-6.2-astra:high',  # Codex marks it "most capable"
+        '1': 'gpt-6.3-astra:high',  # Codex marks it "most capable"
         '2': 'gpt-6.2-sol:high',
         '3': 'gpt-6.2-sol:medium',
         '4': 'gpt-6-luna:low',

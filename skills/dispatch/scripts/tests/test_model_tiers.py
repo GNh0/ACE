@@ -262,7 +262,7 @@ class TestBillingAndCommands(unittest.TestCase):
             env_drop = {k: '' for k in ('ACE_DISPATCH_CHILD', 'CREDIT_FIRST_CHILD')}
             buf = io.StringIO()
             with mock.patch.dict(os.environ, dict(env, **env_drop)), \
-                    mock.patch.object(D, 'host_models', return_value={'gpt-6.2-sol', 'gpt-6.2-astra'}), \
+                    mock.patch.object(D, 'host_models', return_value={'gpt-6.2-sol', 'gpt-6.3-astra'}), \
                     mock.patch.object(D, 'billing_of', return_value='credit'), \
                     mock.patch.object(D, 'whoami', return_value='claude'), \
                     mock.patch.object(D, 'LEDGER', os.path.join(tmp, 'ledger.jsonl')), \

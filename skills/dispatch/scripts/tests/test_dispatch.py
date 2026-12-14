@@ -24,7 +24,7 @@ FAKE_AGY_MODELS = {
     'gemini-4-hydrogen-medium',
     'gemini-4-hydrogen-low',
 }
-FAKE_CODEX_MODELS = {'gpt-6.2-sol', 'gpt-6.2-astra'}
+FAKE_CODEX_MODELS = {'gpt-6.2-sol', 'gpt-6.3-astra'}
 FAKE_CLAUDE_MODELS = {'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'opus', 'sonnet', 'haiku'}
 
 

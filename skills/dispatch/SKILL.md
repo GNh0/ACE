@@ -23,7 +23,7 @@ Pick **tier** by work, host by kind (host-only skills → owning host) and headr
 
 | Tier | Work | Claude | Codex | Antigravity (`via: orca`) |
 | --- | --- | --- | --- | --- |
-| 1 | Very complex work, analysis, review, planning | `claude-fable-5-2` high | `gpt-6.2-astra` high | `gemini-4-carbon-high` |
+| 1 | Very complex work, analysis, review, planning | `claude-fable-5-2` high | `gpt-6.3-astra` high | `gemini-4-carbon-high` |
 | 2 | Coding with volume that must be precise | `claude-opus-5-5` | `gpt-6.2-sol` high | `gemini-4-neon-high` |
 | 3 | Easy edits, everyday debugging | `claude-sonnet-5-5` | `gpt-6.2-sol` medium | `gemini-4-hydrogen-medium` |
 | 4 | Simple lookups, questions, read-only batches | `claude-haiku-5-5` | `gpt-6-luna` low | `gemini-4-hydrogen-low` |
