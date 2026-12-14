@@ -229,7 +229,7 @@ class TestOutcomes(unittest.TestCase):
     def test_review_appends_ledger_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             res = [{'id': 'a', 'task': 't', 'host': 'codex', 'model': 'm', 'out': os.path.join(tmp, 'a'),
-                    'review': 'pending', 'tier': 2, 'via': 'cli', 'effort': None, 'billing': 'sub', 'status': 'done',
+                    'review': 'pending', 'tier': 2, 'via': 'cli', 'effort': None, 'status': 'done',
                     'changed': [], 'outside_scope': [], 'tokens': {}, 'duration_s': 1, 'error': '', 'dir': tmp,
                     'files': []}]
             os.makedirs(os.path.join(tmp, 'a'))
@@ -244,34 +244,25 @@ class TestOutcomes(unittest.TestCase):
             self.assertEqual((row['type'], row['review'], row['out']), ('review', '통과', res[0]['out']))
 
 
-class TestBillingAndCommands(unittest.TestCase):
-    def test_planned_billing_route(self):
-        self.assertEqual(D.planned_billing({'_billing': 'credit', 'host': 'claude'}), '크레딧')
-        self.assertEqual(D.planned_billing({'_billing': 'credit', 'host': 'codex'}), 'OpenAI API')
-        self.assertEqual(D.planned_billing({'_billing': 'sub', 'host': 'agy'}), '구독')
-        self.assertEqual(D.planned_billing({'_billing': 'sub', 'host': 'claude', '_fallback': '크레딧 소진'}),
-                         '구독(크레딧 소진)')
-
-    def test_dry_run_prints_route_and_upkeep_not_unknown(self):
+class TestCommands(unittest.TestCase):
+    def test_dry_run_prints_route_and_upkeep(self):
         with tempfile.TemporaryDirectory() as tmp:
             plan = os.path.join(tmp, 'plan.json')
             with open(plan, 'w', encoding='utf-8') as f:
                 json.dump({'task': 't', 'pieces': [{'id': 'p', 'host': 'codex', 'tier': 2, 'dir': tmp,
                                                     'files': ['a.py'], 'prompt': 'x'}]}, f)
             env = {'ACE_MODEL_TIERS': os.path.join(tmp, 'none.json'), 'ACE_MODELS_JSON': os.path.join(tmp, 'm.json')}
-            env_drop = {k: '' for k in ('ACE_DISPATCH_CHILD', 'CREDIT_FIRST_CHILD')}
+            env_drop = {'ACE_DISPATCH_CHILD': ''}
             buf = io.StringIO()
             with mock.patch.dict(os.environ, dict(env, **env_drop)), \
                     mock.patch.object(D, 'host_models', return_value={'gpt-6.2-sol', 'gpt-6.3-astra'}), \
-                    mock.patch.object(D, 'billing_of', return_value='credit'), \
                     mock.patch.object(D, 'whoami', return_value='claude'), \
                     mock.patch.object(D, 'LEDGER', os.path.join(tmp, 'ledger.jsonl')), \
                     mock.patch.object(D.U, 'find_codex', return_value='codex'), redirect_stdout(buf):
                 rc = D.cmd_run(argparse.Namespace(plan=plan, out=None, parallel=1, dry_run=True))
             out = buf.getvalue()
             self.assertEqual(rc, 0, out)
-            self.assertIn('p [T2, OpenAI API, cli]', out)
-            self.assertNotIn('과금 미확인', out)
+            self.assertIn('p [T2, cli]', out)
             self.assertEqual(sum(1 for x in out.splitlines() if x.startswith('MODELS:')), 1)
 
     def test_models_refresh_and_map_commands_offline(self):

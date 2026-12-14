@@ -23,27 +23,16 @@ plan.json:
                "dir": "C:/work/folder", "files": ["src/A.cs", "sql/*.sql"], "read_only": false,
                "needs_db": false, "timeout": 1800, "prompt": "..." | "prompt_file": "piece-a.md",
                "resume": "<worker session id of an earlier run of this piece: follow-up in that session>",
-               "billing": "auto|credit|sub", "via": "cli|orca", "skills": ["imagegen"]}]}
+               "via": "cli|orca", "skills": ["imagegen"]}]}
 
 Skills: a piece that needs a skill only one host has (dispatch.py skills) goes to that host and lists it in "skills";
 the plan is refused when the host does not have it. The brief tells the worker to use it and to copy what it creates
-outside its folder (a generated image) into the folder. A Codex piece with "skills" and "billing": "auto" runs on
-the subscription: host-only skills lean on the subscription's built-in tools (imagegen's image_gen).
+outside its folder (a generated image) into the folder.
 
-Billing (Claude pieces): "auto" (default) runs on the organization's API credit when the ACE credit key is registered
-and the credit is not marked exhausted, else on the subscription; "credit" refuses the plan when the credit is not
-usable; "sub" always uses the subscription. Key, exhaustion state and the clean environment come from the ACE credit
-skill (ACE skills/credit/scripts/credit_run.py, or ACE_CREDIT_RUN). A Claude piece on the credit is a
-different account, so a Claude orchestrator may dispatch it without "allow_self". "credit balance is too low" marks
-the credit exhausted and an "auto" piece re-runs on the subscription.
-Billing (Codex pieces): "credit" = the OpenAI API key of the Codex APIs launcher, decrypted per run (Windows DPAPI, the
-launcher's own scheme) and passed only as CODEX_API_KEY to that `codex exec`; never printed or written. The vault path
-is "openai_vault" in ~/.claude/ace/credit.json (or ACE_OPENAI_VAULT); without it Codex stays on its subscription. "auto" =
-API first, except when the subscription's weekly window resets within BALANCE_HOURS with more than BALANCE_LEFT % left
-(that headroom would be lost): then the subscription. insufficient_quota marks the API exhausted for 24 h
-(openai-state.json) and an "auto" piece that changed nothing re-runs on the subscription.
+Accounts: every piece runs on the host CLI's signed-in subscription. Worker environments drop API keys
+(CODEX_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY), so no piece is billed to an API key.
 Via (where a piece runs): "cli" (default for claude/codex) runs headless here. "orca" (default and only allowed
-via for agy; also available for Codex or subscription Claude editing pieces inside Orca) is not run directly: `run`
+via for agy; also available for Codex or Claude editing pieces inside Orca) is not run directly: `run`
 writes its brief and a before-snapshot and prints the `orca` launch command (`orca agent launch --agent antigravity
 --surface chat` for agy, `orca orchestration worker-start` for claude/codex); the orchestrator starts it and runs
 `collect` for the diff and the result.
@@ -328,164 +317,15 @@ def resolve_tier(piece, table=None):
     return None, warn
 
 
-CREDIT_DIR = os.environ.get('ACE_CREDIT_RUN') or os.path.join(os.path.dirname(os.path.dirname(HERE)), 'credit',
-                                                                'scripts')  # ACE's own skills/credit
-_CREDIT = []
-
-
-def credit():
-    """The ACE credit module (key lookup, exhaustion state, clean env), or None when it is not installed."""
-    if not _CREDIT:
-        mod = None
-        if os.path.isfile(os.path.join(CREDIT_DIR, 'credit_run.py')):
-            if CREDIT_DIR not in sys.path:
-                sys.path.insert(0, CREDIT_DIR)
-            try:
-                import credit_run as mod  # noqa: E402
-            except Exception:  # a broken credit module must not break dispatch
-                mod = None
-        _CREDIT.append(mod)
-    return _CREDIT[0]
-
-
-OPENAI_STATE = os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'dispatch', 'openai-state.json')
-OPENAI_LOW = re.compile(r'insufficient_quota|exceeded your current quota|billing_hard_limit|quota exceeded', re.I)
-OPENAI_BAD = re.compile(r'invalid_api_key|incorrect api key', re.I)
-BALANCE_HOURS, BALANCE_LEFT = 48, 40
-# The Codex APIs launcher's DPAPI call (same entropy): base64 in on stdin, base64 out.
-_DPAPI = ("Add-Type -AssemblyName System.Security; $b=[Convert]::FromBase64String([Console]::In.ReadToEnd()); "
-          "$e=[Text.Encoding]::UTF8.GetBytes('Codex-Agents-API-v1'); "
-          "$r=[Security.Cryptography.ProtectedData]::Unprotect($b,$e,"
-          "[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Convert]::ToBase64String($r))")
-_OPENAI = []
-
-
-CREDIT_CFG = os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'credit.json')
-
-
-def openai_vault():
-    """Local setting only: ACE_OPENAI_VAULT or "openai_vault" in ~/.claude/ace/credit.json. None (Codex stays on
-    its subscription) when neither is set."""
-    path = os.environ.get('ACE_OPENAI_VAULT')
-    for cfg_path, field in ((CREDIT_CFG, 'openai_vault'),):
-        if path:
-            break
-        try:
-            with open(cfg_path, encoding='utf-8') as f:
-                cfg = json.load(f)
-            path = cfg.get(field) if isinstance(cfg, dict) else None
-        except (OSError, ValueError):
-            path = None
-    return path if isinstance(path, str) and os.path.isfile(path) else None
-
-
-def openai_key():
-    """The launcher's OpenAI API key, decrypted once per dispatch process; None when unavailable. Never printed."""
-    if not _OPENAI:
-        key = None
-        vault = openai_vault() if os.environ.get('ACE_CREDIT', '').strip().lower() != 'off' else None
-        if vault and os.name == 'nt':
-            try:
-                import base64
-                with open(vault, 'rb') as f:
-                    blob = base64.b64encode(f.read()).decode('ascii')
-                ps = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'WindowsPowerShell',
-                                  'v1.0', 'powershell.exe')
-                r = subprocess.run([ps, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', _DPAPI], input=blob,
-                                   capture_output=True, text=True, timeout=30)
-                if r.returncode == 0 and r.stdout.strip():
-                    key = (json.loads(base64.b64decode(r.stdout.strip())).get('apiKey') or '').strip() or None
-            except Exception:
-                key = None
-        _OPENAI.append(key)
-    return _OPENAI[0]
-
-
-def openai_state():
-    try:
-        with open(OPENAI_STATE, encoding='utf-8') as f:
-            st = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(st, dict) or not isinstance(st.get('exhausted_at', 0), (int, float)):
-        return {}
-    return st
-
-
-def openai_save(st):
-    try:
-        os.makedirs(os.path.dirname(OPENAI_STATE), exist_ok=True)
-        with open(OPENAI_STATE, 'w', encoding='utf-8') as f:
-            json.dump(st, f)
-    except OSError:
-        pass
-
-
-def codex_balance_prefers_sub():
-    """True when the Codex subscription's weekly headroom would expire unused soon."""
-    try:
-        u = U.codex_usage()
-        if u.get('status') != 'ok' or u.get('reached'):
-            return False
-        as_of = time.mktime(time.strptime(u['as_of'], '%Y-%m-%d %H:%M')) if u.get('as_of') else 0
-        if time.time() - as_of > 6 * 3600:  # stale sample: the current headroom is unknown
-            return False
-        if any(w.get('window') != 'weekly' and w.get('used_percent', 0) >= 90 for w in u.get('windows') or []):
-            return False  # the short window is nearly used up: the subscription cannot take the piece now
-        for w in u.get('windows') or []:
-            if w.get('window') != 'weekly' or not w.get('resets'):
-                continue
-            left_h = (time.mktime(time.strptime(w['resets'], '%Y-%m-%d %H:%M')) - time.time()) / 3600
-            if 0 < left_h <= BALANCE_HOURS and 100 - w['used_percent'] > BALANCE_LEFT and not u.get('reached'):
-                return True
-    except Exception:
-        pass
-    return False
-
-
-def billing_of(piece):
-    """'credit', 'sub' or 'credit-unavailable' for a piece. Only Claude pieces can use the API credit."""
-    want = str(piece.get('billing') or 'auto').lower()
-    if want == 'sub' or piece.get('host') == 'agy':
-        return 'credit-unavailable' if want == 'credit' else 'sub'
-    if want == 'auto' and str(piece.get('via') or 'cli').lower() == 'orca':
-        return 'sub'  # Orca workers run on the signed-in account
-    if piece.get('host') == 'codex' and piece.get('skills') and want == 'auto':
-        return 'sub'  # host-only skills use the subscription's built-in tools (imagegen's image_gen)
-    if piece.get('host') == 'codex':
-        st = openai_state()
-        ok = bool(openai_key()) and not (st.get('exhausted_at') and time.time() - st['exhausted_at'] < 24 * 3600)
-        if want == 'credit':
-            return 'credit' if ok else 'credit-unavailable'
-        return 'credit' if ok and not codex_balance_prefers_sub() else 'sub'
-    if piece.get('host') != 'claude':
-        return 'sub'
-    c = credit()
-    key = c.get_key() if c else None
-    ok = bool(key) and c.route(key, c.load_state(), 'unchecked') == 'credit'
-    if ok:
-        return 'credit'
-    return 'credit-unavailable' if want == 'credit' else 'sub'
-
-
 SECRET_RE = re.compile(r'sk-(?:proj-|ant-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}')
-CHILD_DROP = ('CODEX_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',  # API routing of a credit run is set per piece
+CHILD_DROP = ('CODEX_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',  # workers use the CLI's signed-in account
               'ANTHROPIC_CREDIT_KEY')
 
 
 def redact(text):
-    """Remove the known keys and anything shaped like an API key before it is written anywhere."""
+    """Remove anything shaped like an API key before it is written anywhere."""
     if not text:
         return text
-    known = [k for k in (_OPENAI[0] if _OPENAI else None,) if k]
-    c = _CREDIT[0] if _CREDIT else None
-    try:
-        if c and c.get_key():
-            known.append(c.get_key())
-    except Exception:
-        pass
-    for k in known:
-        text = text.replace(k, '[REDACTED]')
     return SECRET_RE.sub('[REDACTED]', text)
 
 
@@ -493,112 +333,11 @@ def child_env(host, base=None):
     """A worker's environment: no inherited keys or API routing, marked with its host (whoami) and as a dispatch
     child, so a worker never re-dispatches or mistakes itself for the orchestrator."""
     env = dict(base if base is not None else os.environ)
-    c = _CREDIT[0] if _CREDIT else credit()
-    for k in set(CHILD_DROP) | set(getattr(c, 'KEY_VARS', ())):
+    for k in CHILD_DROP:
         env.pop(k, None)
     env['ACE_DISPATCH_SELF'] = host
     env['ACE_DISPATCH_CHILD'] = '1'
     return env
-
-
-def claude_credit_exhausted():
-    """True when the Claude API credit key exists and is already marked exhausted before calling the API."""
-    c = credit()
-    if not c:
-        return False
-    key = c.get_key()
-    return bool(key) and c.route(key, c.load_state(), 'unchecked') == 'subscription (credit exhausted)'
-
-
-def _is_pre_exhausted(r):
-    """True when a piece ran on subscription because credit/API was already marked exhausted before any call."""
-    if r.get('billing') == 'credit':
-        return False
-    if r.get('credit_attempted') is True:
-        return False
-    spent = r.get('credit_attempt_usd')
-    if isinstance(spent, (int, float)) and spent > 0:
-        return False
-    fb = str(r.get('fallback') or '')
-    if r.get('credit_attempted') is False and fb:
-        return True
-    return fb in ('credit marked exhausted', 'API marked exhausted')
-
-
-def _has_api_tokens(r):
-    t = r.get('tokens') or {}
-    return bool(t.get('total') or t.get('input') or t.get('output'))
-
-
-def billing_text(r):
-    if r.get('billing') == 'credit' and r.get('host') == 'codex':
-        return 'OpenAI API' if _has_api_tokens(r) else '과금 미확인'
-    if r.get('billing') == 'credit':
-        cost = r.get('cost_usd')
-        if isinstance(cost, (int, float)):
-            return '크레딧 $%.2f' % cost
-        return '크레딧 (금액 미상)' if _has_api_tokens(r) else '과금 미확인'
-    if _is_pre_exhausted(r):
-        return '구독(API 소진)' if r.get('host') == 'codex' else '구독(크레딧 소진)'
-    spent = r.get('credit_attempt_usd')
-    note = r.get('fallback') or ''
-    if r.get('host') == 'codex' and r.get('fallback'):
-        note += ', API 시도(과금 미확인)'
-    elif isinstance(spent, (int, float)) and spent:
-        note += '%s크레딧 시도 $%.2f' % (', ' if note else '', spent)
-    elif r.get('fallback'):
-        note += ', 과금 미확인'
-    return '구독' + (' (%s)' % note if note else '')
-
-
-def billing_footer(results):
-    """Trailing `처리:` line grounded on billing evidence (cost_usd or recorded API usage), never route alone.
-    Returns '' when all pieces ran purely on subscriptions with no API/credit attempt or exhaustion fallback."""
-    credit_sum = 0.0
-    has_credit_cost = False
-    has_openai_usage = False
-    has_sub_exhausted = False
-    has_codex_sub_exhausted = False
-    has_unknown = False
-    for r in results:
-        if r.get('billing') == 'credit':
-            if r.get('host') == 'codex':
-                if _has_api_tokens(r):
-                    has_openai_usage = True
-                else:
-                    has_unknown = True
-            else:
-                cost = r.get('cost_usd')
-                if isinstance(cost, (int, float)):
-                    credit_sum += float(cost)
-                    has_credit_cost = True
-                else:
-                    has_unknown = True
-        else:
-            if _is_pre_exhausted(r):
-                if r.get('host') == 'codex':
-                    has_codex_sub_exhausted = True
-                else:
-                    has_sub_exhausted = True
-                continue
-            spent = r.get('credit_attempt_usd')
-            if isinstance(spent, (int, float)) and spent > 0:
-                credit_sum += float(spent)
-                has_credit_cost = True
-            elif r.get('fallback'):
-                has_unknown = True
-    parts = []
-    if has_credit_cost:
-        parts.append('크레딧 $%.2f' % credit_sum)
-    if has_openai_usage:
-        parts.append('OpenAI API')
-    if has_sub_exhausted:
-        parts.append('구독(크레딧 소진)')
-    if has_codex_sub_exhausted:
-        parts.append('구독(API 소진)')
-    if has_unknown:
-        parts.append('과금 미확인')
-    return ('처리: ' + ', '.join(parts)) if parts else ''
 
 
 # ---------------------------------------------------------------- orchestrator
@@ -732,10 +471,7 @@ def build(piece, prompt):
             cmd += ['-c', 'model_reasoning_effort="%s"' % effort]
         if not db:
             cmd += ['-c', 'mcp_servers={}']
-        env = child_env('codex')
-        if piece.get('_billing') == 'credit':
-            env['CODEX_API_KEY'] = openai_key()  # this run only; the ChatGPT login stays untouched
-        return cmd + ([again] if again else []) + ['-'], prompt, env
+        return cmd + ([again] if again else []) + ['-'], prompt, child_env('codex')
     if host == 'claude':
         # Claude keeps its default system prompt; only the rules a worker would otherwise miss are appended.
         with open(BASE_CLAUDE_APPEND, encoding='utf-8') as f:
@@ -759,11 +495,6 @@ def build(piece, prompt):
             cmd += ['--effort', effort]
         if not db:
             cmd += ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
-        if piece.get('_billing') == 'credit':
-            c = credit()
-            env = child_env('claude', c.clean_env(None))
-            env['ANTHROPIC_API_KEY'] = c.get_key()  # billed to the key; CREDIT_FIRST_CHILD keeps it local
-            return cmd, prompt, env
         return cmd, prompt, child_env('claude', U.claude_env())  # the signed-in subscription, no inherited key
     if host == 'agy':
         raise ValueError('Antigravity runs only via Orca ("via": "orca"), never headless agy -p')
@@ -861,14 +592,6 @@ def run_piece(piece, out_dir):
         return prepare_orca(piece, pdir, prompt)
     with open(os.path.join(pdir, 'prompt.md'), 'w', encoding='utf-8') as f:
         f.write(prompt)
-    if piece.get('_billing') == 'credit' and str(piece.get('billing') or 'auto').lower() == 'auto' \
-            and billing_of(piece) != 'credit':
-        reason = 'API 소진' if piece['host'] == 'codex' else '크레딧 소진'
-        if piece.get('_self') and not piece.get('_allow_self'):
-            return finish(piece, pdir, prompt, [], '', '', '', {}, None,
-                          '%s: skipped subscription run on orchestrator host — handle here or set "allow_self": true' % reason,
-                          1, False, 0, None)
-        piece['_billing'], piece['_fallback'], piece['_credit_attempted'] = 'sub', reason, False
     cmd, stdin_text, env = build(piece, prompt)
     before = snapshot(piece['dir'])
     timeout = int(piece.get('timeout') or 1800)
@@ -882,67 +605,8 @@ def run_piece(piece, out_dir):
     after = snapshot(piece['dir'])
     final, tokens, model_used, err = parse(piece['host'], stdout)
     sid = session_id(piece['host'], stdout)
-    if piece.get('_billing') == 'credit':
-        piece['_credit_attempted'] = True
-        fallback = credit_outcome(piece, err or ('exit %s' % rc if rc else ''), stderr, '', tokens, sid, dur, t0)
-        others = piece.get('_others') or []
-        own = lambda snap: {k: v for k, v in snap.items() if not in_scope(k, others)}  # noqa: E731
-        if fallback and own(before) == own(after):  # this worker changed nothing: re-run on the subscription
-            piece['_credit_spent'] = (piece.get('_credit_spent') or 0) + (tokens.get('api_equiv_usd') or 0)
-            if piece.get('_self') and not piece.get('_allow_self'):
-                err = '%s: skipped subscription retry on orchestrator host — handle here or set "allow_self": true' % fallback
-                piece['_fallback'] = fallback
-            else:
-                piece['_billing'], piece['_fallback'] = 'sub', fallback
-                return run_piece(piece, out_dir)
     return finish(piece, pdir, prompt, compare(before, after), stdout, stderr, final, tokens, model_used, err, rc,
                   timed_out, dur, sid)
-
-
-def credit_outcome(piece, err, stderr, final, tokens, sid, dur, t0):
-    """Book a credit run in the credit ledger and state. Returns the fallback reason for an "auto" piece
-    whose credit run failed on the credit itself (exhausted, key rejected), else None."""
-    blob = ' '.join((err or '', stderr or '', final or ''))
-    auto = str(piece.get('billing') or 'auto').lower() == 'auto'
-    if piece['host'] == 'codex':
-        st = openai_state()
-        if not err:
-            if st.get('exhausted_at') and st['exhausted_at'] < t0:
-                st.pop('exhausted_at')
-                openai_save(st)
-            return None
-        if OPENAI_LOW.search(blob):
-            st['exhausted_at'] = time.time()
-            openai_save(st)
-            return 'API 잔액 부족' if auto else None
-        return 'API 키 거부' if OPENAI_BAD.search(blob) and auto else None
-    c = credit()
-    try:
-        c.ledger_add({'mode': 'credit', 'is_error': bool(err), 'cost_usd': tokens.get('api_equiv_usd'),
-                      'usage': {'input_tokens': tokens.get('input'), 'output_tokens': tokens.get('output'),
-                                'cache_read_input_tokens': tokens.get('cache_read')},
-                      'session_id': sid, 'seconds': dur}, piece['dir'])
-    except Exception:
-        pass
-    try:
-        st = c.load_state()
-        if not err:
-            # a run that started before another piece marked the credit exhausted does not clear that mark
-            if st.get('exhausted_at') and st['exhausted_at'] < t0:
-                st.pop('exhausted_at')
-                c.save_state(st)
-            return None
-        if c.CREDIT_LOW.search(blob):
-            st['exhausted_at'] = time.time()
-            c.save_state(st)
-    except Exception:
-        pass
-    reason = None
-    if c.CREDIT_LOW.search(blob):
-        reason = '크레딧 소진'
-    elif c.AUTH_BAD.search(blob):
-        reason = '키 거부'
-    return reason if reason and (piece.get('billing') or 'auto').lower() == 'auto' else None
 
 
 def finish(piece, pdir, prompt, changed, stdout, stderr, final, tokens, model_used, err, rc, timed_out, dur, sid,
@@ -962,16 +626,12 @@ def finish(piece, pdir, prompt, changed, stdout, stderr, final, tokens, model_us
         with open(os.path.join(pdir, name), 'w', encoding='utf-8') as f:
             f.write(text or '')
     status = 'timeout' if timed_out else 'error' if (err or rc) else 'scope-violation' if outside else 'done'
-    billing = piece.get('_billing') or 'sub'
     res = {'id': piece['id'], 'task': piece.get('_task'), 'host': piece['host'], 'tier': piece.get('tier'),
            'model': model_used or piece.get('model') or default_model(piece['host']),
            'effort': piece.get('effort') or default_effort(piece['host'], piece.get('model')), 'dir': piece['dir'], 'files': scope,
            'read_only': bool(piece.get('read_only')), 'status': status, 'returncode': rc, 'timed_out': timed_out,
            'error': err or (stderr.strip()[-300:] if rc else ''), 'duration_s': dur, 'tokens': tokens,
-           'billing': billing, 'cost_usd': (tokens or {}).get('api_equiv_usd') if billing == 'credit' else None,
-           'fallback': piece.get('_fallback'), 'via': piece.get('via') or 'cli',
-           'credit_attempted': piece.get('_credit_attempted'),
-           'credit_attempt_usd': piece.get('_credit_spent') if billing != 'credit' else None,
+           'via': piece.get('via') or 'cli',
            'changed': changed, 'outside_scope': outside, 'out': pdir, 'review': 'pending',
            'session_id': sid, 'resume': piece.get('_resume') or resume_cmd(piece['host'], sid, piece['dir']),
            'prompt': prompt, 'final': final, 'at': time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -1273,7 +933,7 @@ def prepare_orca(piece, pdir, prompt):
            'model': piece.get('model'),
            'effort': piece.get('effort'), 'dir': piece['dir'], 'files': piece.get('files') or [],
            'read_only': bool(piece.get('read_only')), 'status': 'orca-pending', 'returncode': None, 'timed_out': False, 'error': '',
-           'duration_s': 0, 'tokens': {}, 'billing': 'sub', 'cost_usd': None, 'fallback': None, 'via': 'orca',
+           'duration_s': 0, 'tokens': {}, 'via': 'orca',
            'changed': [], 'outside_scope': [], 'out': pdir, 'review': 'pending', 'session_id': None,
            'resume': '', 'prompt': prompt, 'final': '', 'orca': command, 'at': time.strftime('%Y-%m-%d %H:%M:%S')}
     with open(os.path.join(pdir, 'result.json'), 'w', encoding='utf-8') as f:
@@ -1548,8 +1208,7 @@ def ledger(res):
         row = {k: res[k] for k in ('at', 'task', 'id', 'host', 'model', 'effort', 'status', 'duration_s', 'tokens',
                                    'session_id', 'resume',
                                    'dir', 'files', 'out')}
-        row.update({k: res.get(k) for k in ('tier', 'billing', 'cost_usd', 'fallback', 'via', 'kind', 'read_only',
-                                            'followup')})
+        row.update({k: res.get(k) for k in ('tier', 'via', 'kind', 'read_only', 'followup')})
         row['changed'] = len(res['changed'])
         with open(LEDGER, 'a', encoding='utf-8') as f:
             f.write(json.dumps(row, ensure_ascii=False) + '\n')
@@ -1576,16 +1235,14 @@ FULL_PERCENT = 85  # a window used at or above this is treated as no headroom
 
 
 def auto_reroute(plan, me, usage_rows=None):
-    """Move `billing: auto` pieces off a host that cannot take them now, instead of failing at run time.
+    """Move pieces off a host that cannot take them now, instead of failing at run time.
 
     A piece moves when its host has a window at or above FULL_PERCENT (any tier when a window is full,
-    tiers 1-2 also when the host's usage is unknown), or when it is a Claude piece on a Claude
-    orchestrator without `allow_self` while the API credit is exhausted. The target is the other host
+    tiers 1-2 also when the host's usage is unknown). The target is the other host
     with the most headroom that is not full; the model is re-resolved from the tier. `"host_fixed": true`
     keeps a piece where it is. Returns ROUTING lines.
     """
-    pieces = [p for p in plan.get('pieces') or [] if p.get('host') in HOSTS
-              and str(p.get('billing') or 'auto').lower() == 'auto' and not p.get('host_fixed')]
+    pieces = [p for p in plan.get('pieces') or [] if p.get('host') in HOSTS and not p.get('host_fixed')]
     if not pieces or (usage_rows is None and os.environ.get('ACE_TEST_NO_USAGE')):
         return []
     rows = usage_rows if usage_rows is not None else U.read_all()
@@ -1599,8 +1256,6 @@ def auto_reroute(plan, me, usage_rows=None):
             reason = '%s 사용량 %s%% 이상' % (h, FULL_PERCENT)
         elif room.get(h) is None and tier <= 2:
             reason = '%s 사용량 확인 불가' % h
-        elif h == 'claude' and me == 'claude' and not plan.get('allow_self') and claude_credit_exhausted():
-            reason = 'Claude 크레딧 소진, 오케스트레이터와 같은 구독'
         if not reason:
             continue
         options = [x for x in HOSTS if x != h and x not in full and room.get(x) is not None
@@ -1683,15 +1338,8 @@ def validate(plan, me, warnings=None):
                 if p['model'] not in listed:
                     problems.append('%s: model "%s" is not listed by %s (check ~/.claude/ace/models.json or host models)'
                                     % (p['id'], p['model'], h))
-        bill = p.get('_billing') or billing_of(p)
-        if str(p.get('billing') or 'auto').lower() not in ('auto', 'credit', 'sub'):
-            problems.append('%s: billing must be auto, credit or sub' % p['id'])
-        if bill == 'credit-unavailable':
-            problems.append('%s: billing "credit" is not possible here (only Claude pieces, with a registered key '
-                            'and credit not marked exhausted: credit_run.py status); use "auto" or "sub"' % p['id'])
-        if h == me and not plan.get('allow_self') and bill != 'credit':
-            problems.append('%s: %s is the orchestrator itself; do it here, set "allow_self": true, or bill it '
-                            'to the API credit' % (p['id'], h))
+        if h == me and not plan.get('allow_self'):
+            problems.append('%s: %s is the orchestrator itself; do it here or set "allow_self": true' % (p['id'], h))
         if p.get('skills'):
             if sk_cache is None:
                 sk_cache = host_skills()
@@ -1710,9 +1358,6 @@ def validate(plan, me, warnings=None):
                 problems.append('%s: via orca takes codex, claude, or agy pieces' % p['id'])
             if p.get('read_only') and h != 'agy':
                 problems.append('%s: Orca cannot enforce read-only for %s; run read-only pieces via cli' % (p['id'], h))
-            if bill == 'credit':
-                problems.append('%s: Orca workers sign in with an account, not the API key; bill it "sub" or run '
-                                'it via cli' % p['id'])
             if p.get('resume'):
                 problems.append('%s: follow up an Orca worker with `orca orchestration send`, not resume' % p['id'])
             if not (os.environ.get('ORCA_CLI_COMMAND') or os.environ.get('ORCA_TERMINAL_HANDLE')):
@@ -1775,13 +1420,13 @@ def tok(t):
 
 def summary(task, results, me):
     head = ['# dispatch: %s' % (task or ''), '', '오케스트레이터: %s' % me, '',
-            '| 조각 | 호스트 | 티어 | 모델 | 추론 | 결제 | 결과 | 변경 파일 | 범위 밖 | 토큰 | 시간(s) | 검사 | 세션 |',
-            '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+            '| 조각 | 호스트 | 티어 | 모델 | 추론 | 결과 | 변경 파일 | 범위 밖 | 토큰 | 시간(s) | 검사 | 세션 |',
+            '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     for r in results:
-        head.append('| %s | %s%s | %s | %s | %s | %s | %s | %d | %s | %s | %s | %s | %s |' % (
+        head.append('| %s | %s%s | %s | %s | %s | %s | %d | %s | %s | %s | %s | %s |' % (
             r['id'], r['host'], ' (orca)' if r.get('via') == 'orca' else '', _tier_label(r.get('tier')),
             r['model'] or '(기본)',
-            r['effort'] or '(기본)', billing_text(r), r['status'], len(r['changed']),
+            r['effort'] or '(기본)', r['status'], len(r['changed']),
             ', '.join(r['outside_scope']) or '-', tok(r['tokens']), r['duration_s'], r['review'],
             r.get('session_id') or '-'))
     for r in results:
@@ -1797,9 +1442,6 @@ def summary(task, results, me):
         if chats:
             head.append('\nPieces to start as Orca chats (run orca-launch -> verify outcome.kind=structured and prompt delivered -> wait until agent list/read shows state=done with non-empty reply -> check git status if read_only -> run collect):\n')
             head += ['- %s: `%s`' % (r['id'], r.get('orca')) for r in chats]
-    foot = billing_footer(results)
-    if foot:
-        head.append('\n' + foot)
     return '\n'.join(head) + '\n'
 
 
@@ -1818,7 +1460,6 @@ def log_text(out, task, results, me):
                   '- 다시 열기: `%s`' % (r.get('resume') or '-'),
                   '- 변경 파일: %s' % (', '.join('%s (%s)' % (c['file'], c['change']) for c in r['changed']) or '없음'),
                   '- 범위 밖: %s' % (', '.join(r['outside_scope']) or '없음'),
-                  '- 결제: %s' % billing_text(r),
                   '- 토큰: %s, 시간 %ss' % (tok(r['tokens']), r['duration_s']),
                   '- 검사: %s' % r['review'], '']
         if r.get('error'):
@@ -1880,13 +1521,6 @@ def cmd_review(a):
         f.write(summary(task, results, whoami()))
     print('%s: %s → %s' % (a.id, a.status, write_log(a.out, task, results, whoami())))
     return 0
-
-
-def planned_billing(p):
-    """The billing route a dry-run plans for a piece (no evidence yet, so never '과금 미확인')."""
-    if p.get('_billing') == 'credit':
-        return '크레딧' if p.get('host') == 'claude' else 'OpenAI API'
-    return '구독(크레딧 소진)' if p.get('_fallback') else '구독'
 
 
 def models_notes(plan):
@@ -1985,11 +1619,6 @@ def cmd_run(a):
         p['dir'] = os.path.abspath(p.get('dir') or base)
         default_via = 'orca' if p.get('host') == 'agy' else 'cli'
         p['via'] = str(p.get('via') or default_via).lower()
-        p['_billing'] = billing_of(p)
-        if p.get('host') == 'claude' and p['_billing'] == 'sub' and p['via'] != 'orca' \
-                and str(p.get('billing') or 'auto').lower() == 'auto' and claude_credit_exhausted():
-            p['_fallback'] = '크레딧 소진'
-            p['_credit_attempted'] = False
         p['_self'] = p.get('host') == whoami()
         p['_allow_self'] = bool(plan.get('allow_self'))
     for p in plan.get('pieces') or []:
@@ -2000,8 +1629,8 @@ def cmd_run(a):
                 and os.path.normcase(q['dir']) == os.path.normcase(p['dir'])]
         p['_others'] = [g for q in same for g in (q.get('files') or [])]
     me = whoami()
-    if os.environ.get('CREDIT_FIRST_CHILD') or os.environ.get('ACE_DISPATCH_CHILD'):
-        print('PLAN REFUSED:\n- this is a dispatch/credit-first worker: do the work directly, never re-dispatch')
+    if os.environ.get('ACE_DISPATCH_CHILD'):
+        print('PLAN REFUSED:\n- this is a dispatch worker: do the work directly, never re-dispatch')
         return 2
     warns = []
     for line in auto_reroute(plan, me):
@@ -2017,14 +1646,13 @@ def cmd_run(a):
     if a.dry_run:
         for p in plan['pieces']:
             if p.get('via') == 'orca':
-                print('%s [%s, %s, orca, model=%s]: %s' % (
-                    p['id'], _tier_label(p.get('tier')), planned_billing(p), p.get('model') or '-',
+                print('%s [%s, orca, model=%s]: %s' % (
+                    p['id'], _tier_label(p.get('tier')), p.get('model') or '-',
                     orca_command(p, os.path.join('<out>', p['id'], 'prompt.md'), '<out>')))
                 continue
             cmd, stdin_text, _ = build(p, framing(p) + (p.get('prompt') or '<prompt_file>'))
             shown = [c if len(c) < 120 else c[:60] + '…' for c in cmd]
-            print('%s [%s, %s, %s]: %s%s' % (p['id'], _tier_label(p.get('tier')), planned_billing(p),
-                                             p.get('via') or 'cli',
+            print('%s [%s, %s]: %s%s' % (p['id'], _tier_label(p.get('tier')), p.get('via') or 'cli',
                                              ' '.join(shown), '  < stdin' if stdin_text else ''))
         print('\n--- context block (new briefs) ---\n' + context_block(ctx))
         return 0
@@ -2252,13 +1880,13 @@ def cmd_ledger(a):
         print('no ledger yet: ' + LEDGER)
         return 0
     rows = rows[-a.last:]
-    print('| 시각 | 작업 | 조각 | 호스트 | 티어 | 모델 | 추론 | 결제 | 결과 | 변경 | 토큰 | 시간(s) |')
-    print('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
+    print('| 시각 | 작업 | 조각 | 호스트 | 티어 | 모델 | 추론 | 결과 | 변경 | 토큰 | 시간(s) |')
+    print('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
     for r in rows:
-        print('| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (
+        print('| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (
             r.get('at'), r.get('task') or '', r.get('id'), r.get('host'), _tier_label(r.get('tier')),
             r.get('model') or '(기본)',
-            r.get('effort') or '(기본)', billing_text(r), r.get('status'), r.get('changed'), tok(r.get('tokens')), r.get('duration_s')))
+            r.get('effort') or '(기본)', r.get('status'), r.get('changed'), tok(r.get('tokens')), r.get('duration_s')))
     return 0
 
 

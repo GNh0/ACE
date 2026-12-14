@@ -27,7 +27,7 @@ class GuardTests(unittest.TestCase):
         self.config.write_text('{"protected_db":["PROD_ERP"]}', encoding='utf-8')
         for setting in (patch.object(guard, 'CONFIG', str(self.config)),
                         patch.object(guard, 'HUB_DIR', str(self.config.parent)),
-                        patch.dict(os.environ, {'ACE_DISPATCH_CHILD': '', 'CREDIT_FIRST_CHILD': ''})):
+                        patch.dict(os.environ, {'ACE_DISPATCH_CHILD': ''})):
             setting.start()
             self.addCleanup(setting.stop)
 
@@ -272,13 +272,13 @@ class HintTests(unittest.TestCase):
     WEAK = '왜 이렇게 했어?'
 
     def setUp(self):
-        env = patch.dict(os.environ, {'ACE_DISPATCH_CHILD': '', 'CREDIT_FIRST_CHILD': ''})
+        env = patch.dict(os.environ, {'ACE_DISPATCH_CHILD': ''})
         env.start()
         self.addCleanup(env.stop)
 
     def test_quotes_and_prior_edit_decide_the_correction_hint(self):
         for t in ['장난감 재고 테이블 분석해줘', '인용된 “라니까”가 무슨 뜻이야?', 'fixture.sql 고쳐줘', '여러 파일 검토해줘']:
-            with self.subTest(prompt=t), patch.object(hints, 'credit_hint', return_value=hints.CREDIT):
+            with self.subTest(prompt=t):
                 self.assertIsNone(hints.prompt_hint({'prompt': t, '_previous_edit': False}))
                 self.assertEqual(hints.prompt_hint({'prompt': t, '_previous_edit': True}), hints.LESSON)
         quoted = '> ' + '인용한 이전 답변 문장입니다. ' * 20 + '\n뭐하냐'  # quoted text does not count toward length
@@ -325,7 +325,7 @@ class HintTests(unittest.TestCase):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as folder:
                 store = str(Path(folder) / 'state.json')
                 with patch.object(ag, '_ag_state_path', return_value=store), patch.object(
-                        ag, 'save_work_state'), patch.object(hints, 'credit_hint', return_value=None):
+                        ag, 'save_work_state'):
                     old = {'conversationId': 'fixture', 'lastUserInput': '파일을 고쳐'}
                     self.assertEqual(ag_context.pre_invocation(old), [])
                     result = {**old, 'toolCall': {'name': 'edit_file', 'args': {'Path': 'fixture.sql',

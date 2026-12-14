@@ -22,7 +22,6 @@ LESSON = ('[ACE] Your previous turn changed files or data. If this message objec
           'wrong in one line, fix it, check the same issue across the task files, then record the lesson as directed '
           'by work.')
 SHORT_REPLY = 200  # characters: a reaction to the last result, not a new task description
-CREDIT = '[ACE credit] API credit is available for file work; read credit for one task or dispatch for separate pieces.'
 SHELL_EDIT = H.SHELL_EDIT
 FAILED = re.compile(r'"?(?:exit_code|exitCode)"?\s*[:=]\s*[1-9]|verification failed|failed to apply|^error:', re.I | re.M)
 PATCH_OK = re.compile(r'\bSuccess\. (?:Updated|Added|Deleted)|\bApplied patch\b', re.I)
@@ -39,21 +38,6 @@ def text_of(data):
 def user_words(t):
     t = H.unquoted(t)
     return t if len(t) <= 800 else t[:300] + '\n' + t[-200:]
-
-
-def credit_hint():
-    if any(os.environ.get(k) for k in ('CREDIT_FIRST_CHILD', 'ACE_DISPATCH_CHILD')):
-        return None
-    scripts = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'skills', 'credit', 'scripts')
-    try:
-        if scripts not in sys.path:
-            sys.path.insert(0, scripts)
-        import credit_run as c
-        key = c.get_key()
-        if key and c.route(key, c.load_state(), 'unchecked') == 'credit':
-            return CREDIT
-    except Exception:
-        return None
 
 
 def tail_records(path, strict=False):
@@ -159,7 +143,7 @@ def agent_wrote_before(data):
 def correction(data, t):
     """A short reply right after a turn that changed files or data. Whether it objects is the model's judgment: the
     words are never classified, and the hint is phrased as a condition."""
-    if any(os.environ.get(k) for k in ('CREDIT_FIRST_CHILD', 'ACE_DISPATCH_CHILD')):
+    if os.environ.get('ACE_DISPATCH_CHILD'):
         return False
     if len(H.unquoted(t).strip()) > SHORT_REPLY:
         return False

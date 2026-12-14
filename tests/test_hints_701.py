@@ -1,5 +1,4 @@
-"""Hints: a short reply after a change gets the conditional correction hint, DB runs count as prior work,
-credit once per Claude Code session. The user's words are never classified."""
+"""Hints: a short reply after a change gets the conditional correction hint, DB runs count as prior work. The user's words are never classified."""
 import io
 import json
 import os
@@ -21,7 +20,7 @@ WEAK = '왜 이렇게 했어?'
 
 class Base(unittest.TestCase):
     def setUp(self):
-        env = patch.dict(os.environ, {'ACE_DISPATCH_CHILD': '', 'CREDIT_FIRST_CHILD': ''})
+        env = patch.dict(os.environ, {'ACE_DISPATCH_CHILD': ''})
         env.start()
         self.addCleanup(env.stop)
 
@@ -69,7 +68,7 @@ class CorrectionTests(Base):
     def test_antigravity_previous_sql_run_counts_as_prior_work(self):
         with tempfile.TemporaryDirectory() as folder:
             with patch.object(ag, '_ag_state_path', return_value=str(Path(folder) / 'state.json')), patch.object(
-                    ag, 'save_work_state'), patch.object(hints, 'credit_hint', return_value=None):
+                    ag, 'save_work_state'):
                 old = {'conversationId': 'fixture', 'lastUserInput': 'SP 돌려봐'}
                 self.assertEqual(ag_context.pre_invocation(old), [])
                 run = {**old, 'toolCall': {'name': 'call_mcp_tool', 'args': {
@@ -80,31 +79,19 @@ class CorrectionTests(Base):
                 self.assertEqual(ag_context.pre_invocation({**old, 'lastUserInput': WEAK}), [hints.LESSON])
 
 
-class CreditTests(Base):
-    def test_prompts_never_get_the_credit_hint(self):
-        with patch.object(hints, 'credit_hint', return_value=hints.CREDIT):
-            for host in ('claude', 'codex', 'antigravity'):
-                self.assertIsNone(hints.prompt_hint({'prompt': 'fixture.sql 고쳐줘'}, host))
-
-    def test_antigravity_context_never_injects_credit(self):
-        with tempfile.TemporaryDirectory() as folder:
-            with patch.object(ag, '_ag_state_path', return_value=str(Path(folder) / 'state.json')), patch.object(
-                    hints, 'credit_hint', return_value=hints.CREDIT):
-                event = {'conversationId': 'fixture', 'lastUserInput': 'fixture.cs 수정해줘'}
-                self.assertEqual(ag_context.pre_invocation(event), [])
-
-    def test_credit_comes_once_at_session_start_on_claude_code_only(self):
+class SessionStartTests(Base):
+    def test_session_start_adds_no_credit_line(self):
         payload = json.dumps({'cwd': str(ROOT)}).encode('utf-8')
-        for host, expected in (('claude', True), ('codex', False)):
-            with self.subTest(host=host), patch.object(hints, 'credit_hint', return_value=hints.CREDIT):
+        for host in ('claude', 'codex'):
+            with self.subTest(host=host):
                 out = io.BytesIO()
                 stdin = io.TextIOWrapper(io.BytesIO(payload))
                 stdout = io.TextIOWrapper(out)
                 with patch.object(sys, 'stdin', stdin), patch.object(sys, 'stdout', stdout):
                     ace_state.main(['SessionStart', '--host', host])
                     stdout.flush()
-                self.assertEqual(hints.CREDIT.encode('utf-8') in out.getvalue(), expected)
                 self.assertIn(b'Precedence', out.getvalue())
+                self.assertNotIn(b'credit', out.getvalue())
 
 
 if __name__ == '__main__':

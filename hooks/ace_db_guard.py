@@ -503,7 +503,7 @@ LOOKBACK_USER_TURNS = 12
 
 def conversation(data):
     """Root-session turns, oldest first, as (role, text); None when the host gives no transcript."""
-    if child_context(data) or any(os.environ.get(k) for k in ('ACE_DISPATCH_CHILD', 'CREDIT_FIRST_CHILD')):
+    if child_context(data) or os.environ.get('ACE_DISPATCH_CHILD'):
         return []
     if '_ag_turns' in data:  # Antigravity: read by its adapter
         return data['_ag_turns']

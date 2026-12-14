@@ -26,7 +26,7 @@ class Base(unittest.TestCase):
         self.transcript = self.dir / 'transcript.jsonl'
         for setting in (patch.object(guard, 'CONFIG', str(self.config)),
                         patch.object(guard, 'HUB_DIR', str(self.dir)),
-                        patch.dict(os.environ, {'ACE_DISPATCH_CHILD': '', 'CREDIT_FIRST_CHILD': ''})):
+                        patch.dict(os.environ, {'ACE_DISPATCH_CHILD': ''})):
             setting.start()
             self.addCleanup(setting.stop)
 

@@ -31,7 +31,7 @@ PB_SOURCE = re.compile(r'\.sr[wudfmasjqp]$', re.I)  # PowerBuilder exported obje
 SHELL_PATH = re.compile(r'[^\s\'"`<>|;]+\.(?:cs|sql)\b', re.I)
 WRITE_TOOL = re.compile(r'^(?:Write|Edit|MultiEdit|NotebookEdit)$|write_to_file|replace_file_content|write_file|edit_file', re.I)
 MARKER_DIR = os.path.join(tempfile.gettempdir(), 'ace-skill-gate')
-WORKER_ENV = ('ACE_DISPATCH_CHILD', 'CREDIT_FIRST_CHILD')
+WORKER_ENV = ('ACE_DISPATCH_CHILD',)
 
 
 def lang_of(path):
@@ -175,7 +175,7 @@ def message(missing):
 
 def decide(data, host):
     if any(os.environ.get(k) for k in WORKER_ENV):
-        return None  # a dispatch or credit worker reads the ACE folder its brief names
+        return None  # a dispatch worker reads the ACE folder its brief names
     need = needed(data)
     if not need:
         return None

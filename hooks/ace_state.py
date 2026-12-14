@@ -152,9 +152,7 @@ def main(argv):
                 with open(path, 'w', encoding='utf-8') as f:
                     f.write(build(ace_hosts.read_jsonl(tp), cwd))
         elif event == 'SessionStart':
-            host = argv[argv.index('--host') + 1] if '--host' in argv[:-1] else 'claude'
-            credit = ace_hints.credit_hint() if host == 'claude' else None  # once per session, never per prompt
-            context = bootstrap(cwd) + lessons_notice() + ('\n' + credit if credit else '')
+            context = bootstrap(cwd) + lessons_notice()
             out = {'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}}
             sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode('utf-8'))
     except Exception:

@@ -1,6 +1,6 @@
-# Dispatch runner, billing, and Orca transport
+# Dispatch runner and Orca transport
 
-Read this only when setting `plan.json` fields (`billing`, `via`, `resume`), configuring credentials/vaults, or launching `via: orca` pieces.
+Read this only when setting `plan.json` fields (`via`, `resume`) or launching `via: orca` pieces.
 
 ## `plan.json` schema
 
@@ -26,7 +26,6 @@ Read this only when setting `plan.json` fields (`billing`, `via`, `resume`), con
       "prompt": "..." ,
       "prompt_file": "piece-a.md",
       "resume": "<session-id>",
-      "billing": "auto|credit|sub",
       "via": "cli|orca",
       "skills": ["imagegen"]
     }
@@ -44,18 +43,9 @@ Read this only when setting `plan.json` fields (`billing`, `via`, `resume`), con
 - **Claude (`cli`)**: keeps default prompt plus `--append-system-prompt base/claude-append.md` (never `--system-prompt`).
 - **Follow-ups (`cli`)**: set `"resume": "<session_id>"` from `result.json` (`codex exec resume`, `claude --resume`); the context block is omitted.
 
-## Billing
+## Accounts
 
-- **Claude (`cli`)**: `"auto"` (default) bills the organization's API credit ([credit](../../credit/SKILL.md)) while usable, keeping the orchestrator's subscription free; `"credit"` fails validation if unavailable; `"sub"` forces subscription. Low credit marks exhaustion (24 h) and re-runs an unchanged `auto` piece on subscription.
-- **Codex (`cli`)**: `"credit"` decrypts `openai_vault` from `~/.claude/ace/credit.json` (DPAPI) into `CODEX_API_KEY` for that process only (ChatGPT login untouched). `"auto"` (default) uses API first unless the weekly subscription window resets within 48 h with > 40% remaining. `insufficient_quota` marks exhaustion (24 h) and re-runs an unchanged `auto` piece on subscription. Report shows `OpenAI API` only when API token usage is recorded (`과금 미확인` otherwise).
-- **Antigravity (`orca`)** and any `via: orca` worker: runs on the signed-in Orca account (`sub`).
-- **Dry-run** shows the planned route (`크레딧`, `OpenAI API`, `구독`, `구독(크레딧 소진)`); the report's billing column needs recorded evidence.
-
-Trailing `처리:` line of the report, grounded on **actual billing evidence** (`cost_usd` or recorded API token usage), never the route string alone:
-- Recorded Claude credit `cost_usd` (including `credit_attempt_usd`) → `처리: 크레딧 $<sum>`; recorded Codex OpenAI API token usage → `처리: OpenAI API` (or both).
-- Claude piece routed to the subscription because credit was already marked exhausted (no credit call) → `처리: 구독(크레딧 소진)`.
-- A credit/API call actually attempted with no recorded `cost_usd` or API token usage → `처리: 과금 미확인`.
-- Pure subscription runs (no credit/API attempt, no exhaustion fallback) → no `처리:` line.
+Every piece runs on its host's signed-in CLI account: `claude -p` and `codex exec` on the subscription the CLI is logged in with, Antigravity and any `via: orca` worker on the signed-in Orca account. Worker environments drop `CODEX_API_KEY`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`, so no piece is billed to an API key. A `billing` field in an older plan is ignored.
 
 ## Via Orca (`"via": "orca"`)
 

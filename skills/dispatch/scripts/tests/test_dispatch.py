@@ -377,30 +377,17 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
         self.assertIn('do not call any database/MSSQL MCP tools', D.framing(p_no_db))
         self.assertNotIn('do not call any database/MSSQL MCP tools', D.framing(p_with_db))
 
-    def test_billing_evidence_and_footer(self):
-        # Confirmed Claude credit
-        r_cc = {'host': 'claude', 'billing': 'credit', 'cost_usd': 0.41, 'tokens': {'total': 1000}}
-        self.assertEqual(D.billing_text(r_cc), '크레딧 $0.41')
-        self.assertEqual(D.billing_footer([r_cc]), '처리: 크레딧 $0.41')
-        # Rejected/failed credit call with cost_usd=None and no tokens -> unknown
-        r_unk = {'host': 'claude', 'billing': 'credit', 'cost_usd': None, 'tokens': {}}
-        self.assertEqual(D.billing_text(r_unk), '과금 미확인')
-        self.assertEqual(D.billing_footer([r_unk]), '처리: 과금 미확인')
-        # Codex OpenAI API: recorded usage vs no usage
-        r_oa_ok = {'host': 'codex', 'billing': 'credit', 'tokens': {'total': 500, 'input': 400, 'output': 100}}
-        r_oa_unk = {'host': 'codex', 'billing': 'credit', 'tokens': {}}
-        self.assertEqual(D.billing_text(r_oa_ok), 'OpenAI API')
-        self.assertEqual(D.billing_footer([r_oa_ok]), '처리: OpenAI API')
-        self.assertEqual(D.billing_text(r_oa_unk), '과금 미확인')
-        self.assertEqual(D.billing_footer([r_oa_unk]), '처리: 과금 미확인')
-        # Pure subscription -> omit trailing line
-        r_sub = {'host': 'agy', 'billing': 'sub', 'tokens': {}}
-        self.assertEqual(D.billing_footer([r_sub]), '')
-        # Fallback with credit attempt cost recorded vs unknown
-        r_fb_cost = {'host': 'claude', 'billing': 'sub', 'fallback': '크레딧 소진', 'credit_attempt_usd': 0.05}
-        r_fb_unk = {'host': 'claude', 'billing': 'sub', 'fallback': '키 거부', 'credit_attempt_usd': None}
-        self.assertEqual(D.billing_footer([r_fb_cost]), '처리: 크레딧 $0.05')
-        self.assertEqual(D.billing_footer([r_fb_unk]), '처리: 과금 미확인')
+    def test_workers_use_the_cli_account_and_reports_have_no_billing(self):
+        base = {'CODEX_API_KEY': 'x', 'OPENAI_API_KEY': 'x', 'ANTHROPIC_API_KEY': 'x', 'ANTHROPIC_CREDIT_KEY': 'x',
+                'PATH': 'p'}
+        env = D.child_env('codex', base)
+        self.assertEqual({k for k in base if k in env}, {'PATH'})
+        self.assertEqual(env['ACE_DISPATCH_CHILD'], '1')
+        r = {'id': 'a', 'host': 'codex', 'tier': 2, 'model': 'm', 'effort': 'high', 'status': 'done', 'changed': [],
+             'outside_scope': [], 'tokens': {}, 'duration_s': 1, 'review': 'pending', 'error': ''}
+        text = D.summary('t', [r], 'claude')
+        self.assertNotIn('결제', text)
+        self.assertNotIn('처리:', text)
 
     def test_tier_required_models_json_warning_unlisted_refusal_and_reports(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -464,7 +451,7 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
                         'id': 'p-ag', 'task': 'demo', 'host': 'agy', 'via': 'orca', 'tier': 1,
                         'model': 'gemini-4-carbon-high', 'effort': 'high', 'dir': tmp, 'files': [],
                         'read_only': True, 'status': 'orca-pending', 'error': '', 'duration_s': 0,
-                        'tokens': {}, 'billing': 'sub', 'cost_usd': None, 'fallback': None,
+                        'tokens': {},
                         'changed': [], 'outside_scope': [], 'review': 'pending', 'session_id': None,
                         'resume': '', 'prompt': 'hi', 'final': '', 'orca': 'python -B dispatch.py orca-launch out p-ag',
                     }]
@@ -751,36 +738,6 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
                     self.assertEqual(D.validate(plan_sib, 'claude'), [])
             finally:
                 os.chdir(old_cwd)
-
-    def test_billing_pre_exhausted_claude_reports_sub_exhausted_not_unknown(self):
-        r_pre = {'host': 'claude', 'billing': 'sub', 'fallback': '크레딧 소진',
-                 'credit_attempted': False, 'credit_attempt_usd': None}
-        self.assertEqual(D.billing_text(r_pre), '구독(크레딧 소진)')
-        self.assertEqual(D.billing_footer([r_pre]), '처리: 구독(크레딧 소진)')
-        self.assertNotIn('과금 미확인', D.billing_text(r_pre))
-        self.assertNotIn('과금 미확인', D.billing_footer([r_pre]))
-
-        # Legacy pre-exhausted marker string also maps cleanly
-        r_legacy = {'host': 'claude', 'billing': 'sub', 'fallback': 'credit marked exhausted', 'credit_attempt_usd': None}
-        self.assertEqual(D.billing_text(r_legacy), '구독(크레딧 소진)')
-        self.assertEqual(D.billing_footer([r_legacy]), '처리: 구독(크레딧 소진)')
-
-        # End-to-end run_piece when credit becomes marked exhausted before calling Claude
-        with tempfile.TemporaryDirectory() as tmp:
-            out_dir = os.path.join(tmp, '.dispatch', 'run-exh')
-            os.makedirs(out_dir, exist_ok=True)
-            piece = {'id': 'c1', 'host': 'claude', 'via': 'cli', 'tier': 3, 'model': 'claude-sonnet-5-5',
-                     'dir': tmp, 'read_only': True, 'billing': 'auto', '_billing': 'credit', 'prompt': 'hi'}
-            fake_out = json.dumps({'type': 'result', 'result': '완료', 'usage': {'input_tokens': 10, 'output_tokens': 5}})
-            with mock.patch.object(D, 'billing_of', return_value='sub'), \
-                    mock.patch.object(D, 'build', return_value=(['claude'], 'hi', {})), \
-                    mock.patch.object(D.U, 'run_tree', return_value=(fake_out, '', 0, False)), \
-                    mock.patch.object(D, 'ledger'):
-                res = D.run_piece(piece, out_dir)
-            self.assertEqual(res['billing'], 'sub')
-            self.assertIs(res['credit_attempted'], False)
-            self.assertEqual(D.billing_text(res), '구독(크레딧 소진)')
-            self.assertEqual(D.billing_footer([res]), '처리: 구독(크레딧 소진)')
 
 
 if __name__ == '__main__':

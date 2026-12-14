@@ -82,7 +82,7 @@ class NoticeTests(unittest.TestCase):
         self.assertTrue(any('형제 파일' in n for n in notes))
         self.assertTrue(any('배정:' in n for n in notes))
         done = self.turn(['작업 유형: 재작성\n형제 파일: SP_FIXTURE_LIST.sql → 따른 점: 머리말\n'
-                          '배정: 여기 — 사용량 claude 11% · codex 7% · agy 2%, 크레딧 소진, 맥락 필요'], added=True,
+                          '배정: 여기 — 사용량 claude 11% · codex 7% · agy 2%, 맥락 필요'], added=True,
                          skills=('work', 'sql', 'review'))
         self.assertEqual(stop.work_notes(done, stop.doc_files(done)), [])
 
