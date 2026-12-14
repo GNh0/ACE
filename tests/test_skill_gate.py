@@ -71,6 +71,18 @@ class SkillGateTests(unittest.TestCase):
                  codex_read('C:/Users/u/.codex/plugins/cache/gnho-labs/ace/7.0.6/skills/sql/SKILL.md')]
         self.assertIsNone(self.run_gate(codex, 'Edit', {'file_path': 'C:/p/sp_A.sql'}, 'codex'))
 
+    def test_a_compaction_asks_for_the_skills_again(self):
+        loaded = assistant(('Skill', {'skill': 'ace:work'}), ('Skill', {'skill': 'ace:csharp'}))
+        boundary = {'type': 'system', 'subtype': 'compact_boundary', 'content': 'Conversation compacted'}
+        edit = {'file_path': 'C:/p/FrmA.cs'}
+        self.assertIsNone(self.run_gate([loaded], 'Edit', edit, 'long'))
+        gate.reset('long')  # PreCompact
+        reason = self.run_gate([loaded, boundary], 'Edit', edit, 'long')
+        self.assertIn('csharp', reason)
+        self.assertIn('work', reason)
+        self.assertIsNone(self.run_gate([loaded, boundary, loaded], 'Edit', edit, 'long2'))
+        self.assertEqual(gate.session_skills([loaded, {'type': 'compacted'}], None), set())  # Codex record
+
     def test_ace_development_and_workers_pass(self):
         self.assertEqual(gate.needed({'tool_name': 'Write', 'tool_input': {
             'file_path': str(ROOT / 'comply' / 'scenarios' / 'x' / 'sp_A.sql')}}), set())

@@ -144,6 +144,8 @@ def main(argv):
         cwd = data.get('cwd') or os.getcwd()
         path = os.path.join(STATE_DIR, key_of(cwd) + '.md')
         if event == 'PreCompact':
+            import ace_skill_gate
+            ace_skill_gate.reset(data.get('session_id') or os.path.expanduser(str(data.get('transcript_path') or '')))
             tp = os.path.expanduser(str(data.get('transcript_path') or ''))
             if tp and os.path.isfile(tp):
                 os.makedirs(STATE_DIR, exist_ok=True)

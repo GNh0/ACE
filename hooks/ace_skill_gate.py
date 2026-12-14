@@ -3,6 +3,7 @@
   python -B ace_skill_gate.py [--host claude|codex|antigravity|auto]
 
 A SQL or C# change needs the ACE skills loaded in this session first: work plus the language skill (sql, csharp, pb).
+A compaction drops the skill text, so skills read before the last compaction do not count.
 A change is a fact of the tool call, never the user's words: a written .sql/.cs/PowerBuilder source file (edit tool,
 patch or shell write) or a SQL batch that writes (the DB guard's classifier). The 2026-12-04 CPsys chat changed SPs
 on the DB and two screens over days without one ACE skill: it began as a question, the edits came as short replies,
@@ -86,8 +87,18 @@ def needed(data):
     return ({'work'} | langs) if langs else set()
 
 
+SKILLS = ('work', 'sql', 'csharp', 'pb', 'erp')
+
+
+def compacted(d):
+    """A compaction record: the skill text read before it is no longer in the conversation."""
+    return (d.get('type') == 'system' and d.get('subtype') == 'compact_boundary') or d.get('type') == 'compacted'
+
+
 def session_skills(records, cwd):
-    """ACE skills loaded anywhere in this session (Skill tool, or a SKILL.md / reference read on any host)."""
+    """ACE skills loaded in this session since its last compaction (Skill tool, or a SKILL.md / reference read)."""
+    last = max((i for i, d in enumerate(records) if compacted(d)), default=-1)
+    records = records[last + 1:]
     found = set()
     entries = [d for d in records if d.get('type') == 'assistant' and isinstance(d.get('message'), dict)]
     for name, inp in ace_hosts._claude_uses(entries):
@@ -119,6 +130,16 @@ def prune(now=None):
                 os.remove(path)
     except OSError:
         pass
+
+
+def reset(session):
+    """Forget what this session loaded and was asked: called when its conversation is compacted."""
+    for skill in SKILLS:
+        for kind in ('loaded', 'asked'):
+            try:
+                os.remove(marker(session, skill, kind))
+            except OSError:
+                pass
 
 
 def touch(path):

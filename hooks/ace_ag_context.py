@@ -24,6 +24,9 @@ def pre_invocation(event):
     compacted = isinstance(steps, int) and isinstance(previous, int) and steps < previous
     if compacted or (not state.get('hinted') and re.match(r'^\s*/compact(?:\s|$)', state['request'])):
         msgs.extend(session_start(event))
+        import ace_skill_gate
+        ace_skill_gate.reset(conversation)  # the skill text is gone with the compacted steps
+        state['skills'], changed = [], True
     if isinstance(steps, int) and (compacted or not state.get('hinted')):
         state['initial_steps'], changed = steps, True
     if not state.get('hinted'):
