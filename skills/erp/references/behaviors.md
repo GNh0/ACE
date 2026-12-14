@@ -4,6 +4,8 @@
 
 ## Toolbar commands
 
+For a new screen, compare the sibling's Load calls one by one, including caption-panel setup, binding and protection. After a container move, trace every reference to the old parent in initialization, protection and both directions of panel binding. Check Load, search, row change, new, edit and copy.
+
 | Behaviour | Event | Inside the handler |
 | --- | --- | --- |
 | Init | `Load` | `code.Bind` (66%), `ymd.SetToDay(n)` (67%), lock with `ui.ProtectControls(…, true)` (67%); search on open only when asked: PROJECT_B keeps `//RunCommand(Cmd.Search);` commented out at the end of Load in 26 of 30 screens |
@@ -68,9 +70,17 @@ Most used first; check here before writing anything new. Real signatures: the ta
 
 Inside `QuerySP`: `GetDataSetFromSP` (79%), `userInfo.Orgdiv` (84%), `YYYYMMDD()` (67%). Inside `CallSaveProcedure`: `TableToXml` (95%), `SaveTrn` (78%; `SaveNoTrn` 21%, see [save-flow.md](save-flow.md#saving-rules)), `UserId` (100%).
 
+For one query, call the SP once with the project's date accessor and the focused row's key. Let the procedure mode decide which arguments to use. If a grid has no data source, use the sibling's table getter to clone the empty query result schema and return the bound table.
+
 ## Locking
 
 Whole-area locking is `ProtectControls`. A single button or input toggled by state may set `.Enabled` (23 screens) or `.ReadOnly` (16) directly.
+
+For a partly editable grid, use the project's grid and [column settings](../../csharp/references/grid.md#column-block). In edit mode, apply the sibling's unlock and colour routine after binding. Check that no parent or grid lock overrides the editable columns.
+
+## Shared popups
+
+Reuse the requested popup without adding lists or buttons. Exchange only keys and results; keep display fields and business terms in the caller. Match returned rows by key, not position. For state that lasts until a screen closes, use the same owning form identity on read, write and close. From a popup resolve the owning screen or active MDI child, not a caller-supplied label or the popup name.
 
 ## Use these APIs
 

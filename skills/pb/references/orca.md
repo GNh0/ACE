@@ -19,6 +19,10 @@ powershell -ExecutionPolicy Bypass -File "<skill>\scripts\Export-PBL.ps1" -Versi
 - Export does not change the PBL, but if a copy of the PBL exists use the copy. The output folder must be outside the source folder.
 - A PBL header of 0600 does not prove PB 6; you found a runtime that reads it, not the authoring version.
 
+## Usage searches
+
+For "where used", export the objects in scope with `Export-PBL.ps1` and search the exported source. Report the library, window or DataWindow object and line for each use. A binary hit identifies a candidate library only.
+
 ## Success
 
 - Exit code 0 with `Session open failed`, `Bad library`, SySAM/license errors or empty output is **failure**.

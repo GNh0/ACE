@@ -6,6 +6,20 @@ Read this before the final answer of a development task and before any "done", "
 
 Verify through source → DB query → screen (screen only when the user asks). Do not use GUI tools (computer use, browsers) for what source or DB can show; never close a window the user opened. DB runs follow the [DB modes](db-modes.md).
 
+### Reproducing a failure
+
+Start with the actual file, export or row the user saw, not a newly generated substitute. If current source differs, trace how that output was produced. Use the definition and data from the reported period to date the change; an empty modification timestamp does not rule out a manual edit. State what could not be reproduced.
+
+### Full recheck
+
+Read every listed file in full, including code, Designer and called SPs. Reopen the applicable lessons and project notes. Compare each relevant rule table line by line with the files and the [user's examples](feature.md#choosing-examples), including rules the checker misses. Search all targets for the reported pattern before editing; check structure (e.g. parenthesis depth), not just text matches. Give a verdict per target.
+
+For a correction, fix all in-scope occurrences in that turn, respecting exclusions and [task types](../SKILL.md#scope). A review alone makes no edits. On every correction repeat the applicable checks, contract and scenario tables and [review decision](../SKILL.md#finish); read the final output before claiming completion. For procedures use the [same-DB comparison](../../sql/references/verify.md#2-select-sp-comparison) when permitted.
+
+### Requirements review
+
+Before alternatives, rate each requirement against the current system in a table with file:line or table evidence. Use `가능` only for all conditions, `부분` only for a working part of the core function (name the gaps), and `불가` when the core cannot work even if a side effect matches. Mark missing evidence `미확인`.
+
 ## Evidence per claim
 
 | Claim | Evidence needed | Not enough |

@@ -70,6 +70,8 @@ this.col<X>_<FIELD>.VisibleIndex = <N>;
 
 ## Repository editors
 
+For a shared editor change, find every `ColumnEdit` using it on the requested screen. Trace each `FieldName` through every supplying SP mode to its stored value. Account for all occurrences, not just the first grid. Change only the requested lookup source.
+
 Default on every new grid:
 
 - (c) Numeric columns (`…QTY`, `…AMT`, `…UNP`, `…WGT`: 879 of 885) get `ColumnEdit = this.rpsSpin<FIELD>`; one `rpsSpinQTY` may serve several columns. A `HH:mm` time string stays text: decide by returned type.
@@ -85,6 +87,16 @@ this.rpsSpinQTY.Name = "rpsSpinQTY";
 
 - `rpscbo…` adds `NullText = ""`. `rpschk…`: `AutoHeight`, `Name`, `NullStyle = Unchecked`, `ValueChecked = "Y"`, `ValueUnchecked = "N"`, no buttons. `rpsbtn…`: its button; handler `ButtonClick`. Cell combos: `RepositoryItemLookUpEdit` (693) over `uxrpsLookUpEdit` (44), as the screen has.
 - **No `DisplayFormat`, `FormatType`/`FormatString`, `Mask.EditMask` (`N0`/`N2`) by default** (11 of 278 user spin repositories). A date column doesn't justify `yyyy-MM-dd`; don't strip a DateEdit's required mask. Formats only when the requested behaviour needs them, with the reason.
+
+## Column order and buttons
+
+Match the requested placement by `VisibleIndex`, shifting later columns to avoid ties. Report index, name and caption in order. Compare repositories, `ShowButtonMode` and edit options with the matching grid. Verify the actual result contains any field controlling button visibility; a missing field can hide every button.
+
+## Selection and shortcuts
+
+Verify which selectors are visible. For checked selection use `GetSelectedRows()`, not the focused row or a hidden field. Compare selected values with the first row in the existing loop. Keep a single-choice popup when that is the source of the value.
+
+Check sibling Designer options before adding handlers. For persistent checks look for `ResetSelectionClickOutsideCheckboxSelector = false` and `UseIndicatorForSelection = false` in the target version. If no option fits, say why before adding events. Trace `KeyDown`, `ProcessCmdKey`, grid and base-form mappings; share the existing cell or row method between shortcut and menu. Preserve raw versus formatted copy behavior.
 
 ## Footer
 

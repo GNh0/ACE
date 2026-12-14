@@ -2,6 +2,10 @@
 
 Read this when `run` prints a `MODELS:` or `ROUTING:` line, when a host adds, renames or drops a model, or before changing `models.json` by hand.
 
+## Named models
+
+Before using a model the user names, check the provider's current documentation for the exact ID, native output formats and request fields. Confirm the chosen host exposes those options. A missing tier entry is not proof the model does not exist. Check before proposing a substitute or emulating the output; dispatch still uses only the supported hosts.
+
 ## Commands
 
 | Command | What it does |

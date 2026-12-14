@@ -12,6 +12,10 @@ When the user asks: screen `<ID>_BAK` (.cs/.Designer.cs/.resx, csproj registrati
 - For a new `.sql` file without a named destination, walk upward from the target file's folder and use the nearest `.sln`; at the same level pick the first filename in alphabetical order (the destination is the same). Save to `SQL\<YYYYMMDD>\` under that solution folder's parent (`…\<customer>\SQL\20261120\`), never inside the solution folder. If no `.sln` is found, use the task folder in `%TEMP%`. Do not ask; report the chosen solution or the fallback and the saved path.
 - Write only the final deliverables to the source folder, and only to the path you were given.
 
+## Product documentation
+
+Describe only the product's features and how they work in a new README or design document. Omit internal tools, competing products, personal names, conversation history, abandoned attempts and sales claims.
+
 ## Cleanup
 
 Stop your own processes, never others'. Remove your temp files (`git status`) except ones the next step needs (give their paths). Report files you do not recognise instead of deleting them.

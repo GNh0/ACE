@@ -32,3 +32,39 @@ Matching entries override rules, except what to change per task type: that is al
 ### Hooks read facts, never the user's words (2026-12-07, ACE hooks)
 - Mistake: hooks classified the user's request and replies with word lists (approval phrases, "정리해줘" = rewrite, protest words, "work request" regexes), so ordinary wording was misread and blocked. User: "이런 키워드를 하드코딩해가지고 반영하는쪽에 구분을 하면 장난치냐??".
 - Rule: what the user meant is your judgment; state it in the contract (`작업 유형:`, `DB:`) and the report. Hooks check only what they can see: files, SQL, tool results, your contract lines, whether you asked and the user answered.
+
+## Scope
+
+### Keep the requested change exact (2026-12-14)
+- Mistake: Requested text grew extra words, commented code became active and a rerun recreated existing objects.
+- Rule: Preserve the exact text and execution state and make additions safe to rerun. [feature.md](feature.md#scope-of-a-change)
+
+### Resolve short follow-ups narrowly (2026-12-14)
+- Mistake: A request about one cell was applied to every column.
+- Rule: Use the last named target when a follow-up omits it. [feature.md](feature.md#scope-of-a-change)
+
+### Preserve script discovery (2026-12-14)
+- Mistake: A supplied script lost automatic discovery when fixed targets replaced it.
+- Rule: Keep discovery and the target range in both the inspection and standalone change files. [feature.md](feature.md#scope-of-a-change)
+
+### State which rows remain (2026-12-14)
+- Mistake: A double negative reversed a filter and changed the result.
+- Rule: Write the retained values into the contract and check the counts against the supplied baseline. [feature.md](feature.md#interpreting-filters)
+
+### Keep product documentation focused (2026-12-14)
+- Mistake: A product introduction described other tools and previous attempts.
+- Rule: Document the product and its implementation without internal history or comparisons. [files.md](files.md#product-documentation)
+
+## Verification
+
+### Reproduce the reported output (2026-12-14)
+- Mistake: Current source was used to dismiss an earlier result and date the failure.
+- Rule: Trace the actual output and verify the historical definition and data before dating a fault. [report.md](report.md#reproducing-a-failure)
+
+### Rate each requirement first (2026-12-14)
+- Mistake: An incidental benefit was called partial support for an impossible core feature.
+- Rule: Rate each core requirement against current evidence before suggesting alternatives. [report.md](report.md#requirements-review)
+
+### Recheck every listed file (2026-12-14)
+- Mistake: Only the cited lines were fixed and later correction turns skipped verification.
+- Rule: Check the entire list against the rules and user examples, completing authorized fixes and verification in the same turn. [report.md](report.md#full-recheck)

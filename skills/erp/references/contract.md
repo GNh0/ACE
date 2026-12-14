@@ -15,6 +15,12 @@ framework strings for the generic contract table ([csharp verify.md](../../cshar
 | 10 | panel `BindingField` (`RowToPanel`) | result columns of the row shown | per control |
 | 12 | `parmOutput.Value` (`SaveTrn`) or `.parm.Value` (`SaveNoTrn`) → `GridRowIndex` | `SET @OUTPUT = …` per branch | the screen survives branches without a value (delete) |
 
+## XML schema
+
+Put a single value belonging to a saved row in that row's XML. Match its binding to the query column; do not add a parameter or one-column XML for it. A separate collection needs its own rows.
+
+When preparing a new table for XML, clone the actual sibling query result schema, not the underlying database table. Compare each serialized `DataColumn.ColumnName` including case with the `OPENXML WITH` name or explicit attribute mapping. A case-insensitive C# assignment is not evidence of the emitted spelling.
+
 ## framework judgement criteria
 
 - **`TableToXml`** defaults to Added/Modified/Deleted. If the SP expects `UNC`, the screen must add Unchanged. Deleted rows go out with Original values. A column present with a NULL value goes out as an empty string or `0`.
@@ -55,6 +61,8 @@ Rows 2, 5, 6, 8-11 matched and were left out here. Real answers never leave rows
 
 ## Impact before changing an SP
 
+If a return type changes, check the deployed caller as well as the edited source. Lead with the required rebuild and rollout order. Do not apply an incompatible live definition ahead of a compatible screen build and coordinated deployment.
+
 Before changing an existing SP, list what depends on it, with evidence. This applies to any change of its parameters, result columns, rows written (tables, keys, values), numbering keys or `RAISERROR` conditions, even when the signature stays the same:
 
 - Screens: search the solution for the SP name (`.cs`, also `.Designer.cs` and string constants); note each call (`SaveTrn`/`SaveNoTrn`, `DbParameter` list, columns the grid binds).
@@ -62,4 +70,10 @@ Before changing an existing SP, list what depends on it, with evidence. This app
 - Tables written: tables in INSERT/UPDATE/DELETE and the screens that read them (a changed key or sequence shows up there).
 
 Write the list before the change ("영향: 화면 A·B, SP C, 테이블 D") and mark what you could not verify as `미확인`. After the change, compare it with the real diff: every changed parameter, result column, written row, numbering key or `RAISERROR` condition must appear in the list; the scenario table covers each affected caller. (Idea from ECC change-impact, MIT.)
+
+## Screen migration
+
+Include called procedures in the migration plan. Mark unavailable source columns in comments rather than skipping a procedure. Pair each omitted INSERT column with its value in the comments; mark required target-only additions and verify their source. Keep active columns in the target layout. Test compilation and rollback with a temporary procedure when [DB mode](../../sql/references/verify.md#1-is-it-safe-to-run) permits.
+
+For new objects use the user's field terms and the target naming pattern (popup `sp_<popup>_SELECT` or `sp_<popup>_SAVE`); settle ambiguous names in the contract. Omit unused modes, arguments and unreachable checks, not required common arguments. Use the sibling's null convention for required slots without a value.
 

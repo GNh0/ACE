@@ -11,3 +11,18 @@ One instruction often covers several objects: a new screen, a new SP and changes
 5. **Per object, apply the language skills**: screens csharp, SPs sql, plus erp on framework-based projects. Write each object's style basis (target-project sibling, [reference vs target](../SKILL.md#reference-vs-target)) in the change list.
 6. **Verify the whole flow**: screen ↔ SP contract tables, and one rollback test across the flow (save on the earlier screen → appears in the later screen's query) per the sql skill's verification.
 7. **Report** the change list as a table with each object's state: done / DB applied / not built / UI unverified ([Finish](../SKILL.md#finish)).
+
+## Scope of a change
+
+- Copy requested wording and values verbatim from the contract, without extra labels or suffixes. Show requested and saved values side by side. Keep additions to commented-out code commented. Do not guess who changed an object.
+- A follow-up without a subject refers to the last named item, not every column, panel or sibling. Use the narrower reading and note it; ask before changing anything whose meaning is still unclear.
+- For an addition to a running system, deliver only the new steps. Check a rerun will not drop or recreate existing objects. Flag unavoidable changes to existing objects on the first line before proceeding.
+- Keep a supplied script's discovery logic and target range. When asked to split inspection from changes, deliver a read-only file and a standalone change file including the same inspection logic.
+
+## Interpreting filters
+
+For a double negative, write `보이는 행 = …` in the contract before editing. Translate it back to the user's words, then show the retained values beside the counts. When the original is already supplied, compare the named filter and its dependent totals with that original; preserve and note the user's later conditions. Explain why a required condition matters, what it changes today and what it could exclude later.
+
+## Choosing examples
+
+Search the target for the same function in the user's own recent work before writing it again. Read the matching implementation, not just its name. Carry over the structure and error path, not unrelated features. For SQL, see [block layout](../../sql/references/style.md#sql-precedence).

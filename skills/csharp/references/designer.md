@@ -16,6 +16,22 @@ Inputs by bound field (`txtITEMNM`), containers by screen role (`pnMaster`). (c)
 - A rename touches declaration, `Name`, references, events and resx keys. A deletion covers field, construction, registration, events and resources. Replace parts only where the target API differs.
 - Compare remaining controls' Font, Size, AutoHeight, alignment, buttons, masks, display properties and Visible with the original diff (`check_designer.py --original` lists them). Check indirect init and resources separately.
 
+Compare public members of each source and target control, including declarations outside the Designer. Filter unsupported properties in the generator. For moved framework controls, check [initialization and protection](../../erp/references/behaviors.md#toolbar-commands). Preserve existing line endings and trailing whitespace in both C# files; verify the diff after regeneration.
+
+## Captions and fields
+
+For wording only, edit just `Text` or `Caption` and retain the original subject. If two readings fit, show both before editing. For replacements, trace label and grid caption through binding to the actual SP field; report `양식 항목 ← 기존 명칭(필드)`. Identify ambiguous removals by label and control before deleting anything.
+
+Compare missing template fields against both inputs and columns. Explain keys kept for links. When asked to hide and tuck controls away, set `Visible = false` and keep their reduced bounds within the existing layout. Compare against the latest saved positions, sizes and visibility before regenerating.
+
+## Dock order
+
+Inspect the sibling's `Controls.Add` hierarchy. Place adjacent groups under the same parent; add the fill area, splitter, then docked area, with the splitter docked to the same side as the latter. Check actual indices: higher indices on one side dock farther out. Keep adjacent buttons consecutive with no spacer and match their size. Align fixed-row inputs and buttons by Y and height, not docking. Allow more room for the name than its code without moving unrelated controls.
+
+## Measuring layout
+
+Use screenshot pixels unless scaling is known. Measure the longest value with the effective font after Load and Shown overrides. Include indicators, selectors, columns and scrollbar in the initial width. Check bounds and overlaps with coordinates, `TextRenderer.MeasureText` or an isolated offscreen control. Do not instantiate or show a form that may open windows or dialogs without permission.
+
 ## Structural review
 
 - Follow target siblings for `GroupControl` containers, `SplitterControl`, and control/label alignment. Place controls where requested ("옆에 두라" = beside the group, never inside it), and keep every unspecified control size unchanged. After any layout edit, record the control coordinates (`control | parent | X, Y | W, H`) for the answer.

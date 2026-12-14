@@ -17,9 +17,9 @@ Follow [work](../work/SKILL.md). Framework projects (the base library, base form
 | New screen or adding controls | [designer](references/designer.md), [grid](references/grid.md); framework skeleton/`ux` controls: erp skill |
 | Adding or changing grid columns | [grid](references/grid.md) |
 | Connecting logic to an existing screen | [screen-change](references/screen-change.md); framework save/delete/events: erp skill |
-| Syntax, event wiring, formats, banned APIs | [coding-style](references/coding-style.md) |
+| Syntax, event wiring, formats, banned APIs, assembly references or DLL errors | [coding-style](references/coding-style.md) |
 | Screen ↔ SP contract check | [verify](references/verify.md), [verify-evidence](references/verify-evidence.md); framework rows: erp skill |
-| Migration, UserControls/timers, or XtraReports | [designer](references/designer.md); [screen-behavior](references/screen-behavior.md); [reports](references/reports.md) |
+| Migration, UserControls/timers, XtraReports or workbook exports | [designer](references/designer.md); [screen-behavior](references/screen-behavior.md); [reports](references/reports.md) |
 
 ## Always-keep rules
 

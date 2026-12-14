@@ -6,6 +6,12 @@ INSERT grid and condition comments: [style-insert.md](style-insert.md).
 
 After explicit user instructions, apply the user's SQL layout below to the lines in scope even when a sibling uses older formatting. Take the same-role target sibling's structure and approach (keys, calls, helpers, naming) over ACE examples; use the [task-type table](../../work/SKILL.md#scope) to decide which lines and logic may change.
 
+For a cleanup, inspect the same block in three to five recent SPs by the user when available. Match line breaks, indentation and closing parentheses where the layout rules leave a choice. Read generated SQL in full before applying it.
+
+## Supplied SQL
+
+In a targeted edit, keep the supplied query shape, joins and expressions. For an alias change, change only the alias. When asked to match a formula, copy it exactly; show data differences or risks instead of adding caps or NULL replacements. For a code-to-key conversion, map original codes directly to final keys in one update per table, without intermediate rewrites. For split scripts see [scope](../../work/references/feature.md#scope-of-a-change).
+
 ## SQL layout
 
 Lines marked (checked) are verified by `check_sql.py`.

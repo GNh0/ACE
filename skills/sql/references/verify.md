@@ -22,9 +22,13 @@ A protected DB (`protected_db`) is never used for test runs, only for an apply a
   - Inside a temp procedure `OBJECT_NAME(@@PROCID)` is NULL, so `SP_LOG_XML` logs an empty SP name. It is rolled back, so fine.
 - For a new SELECT branch, do not apply; run the branch's SELECT ad hoc with variable declarations.
 
+## Before replacing a procedure
+
+Save the current definition to a task file even on test. Immediately before applying, read it again and compare with the baseline; preserve intervening edits and recheck the merged result. Stop if changes conflict. For text replacements detect CR with `CHARINDEX(NCHAR(13), @SQL COLLATE Latin1_General_BIN)`, handle LF-only text too, and verify the old match and new text at the intended location. Keep the header comment in the same batch as `ALTER`.
+
 ## 2. SELECT SP comparison
 
-Run the original and the new query **with the same arguments** and compare count and content, for each `@WORKTYPE` branch.
+Run the original and the new query **with the same arguments on the same data in one test DB** and compare count and content for each `@WORKTYPE` branch. If already replaced, use the saved original as a session-local procedure there and dispose of it after comparison. Compare rows independently of order and check duplicate counts per row when duplicates are possible.
 
 - Choose arguments that return rows in real data. **Never call two 0-row results equal**; change arguments.
 - Compare content with `EXCEPT` in both directions; one direction misses extra new rows.

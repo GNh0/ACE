@@ -11,6 +11,22 @@ How framework screens save and delete. List-screen skeleton: [screen-skeleton.md
 - `@WORKTYPE` = `m_EditState.ToString().ToUpper()`; `@USERID` = `userInfo.UserId`; `@USERIP` = `ui.GetUserPCData()` (76%; keep `userInfo.UserIP` where a screen already uses it).
 - Sequence numbers (`SEQ`) are 0 in new rows; the SAVE SP numbers them. No MAX+1 in the screen.
 
+## Button actions
+
+Keep distinct handlers unless asked to combine them. Confirm once, pass the action as `@WORKTYPE` and let its SP branch set fixed codes, times and amounts. Do not route it through the new-row branch. Normal saves keep the project's edit mode.
+
+## Business checks
+
+Keep selection and edit-mode checks on the screen. Put required business rules (status, missing values, valid master codes and counts) once in the SAVE SP before writes, with `RAISERROR` and the affected codes. Do not invent checks. On recheck compare every screen warning with the SP; remove duplicates only within scope.
+
+## Upload templates
+
+- Use one plain sheet: screen captions in row 1, data from row 2. No guides, styling, examples, markers, dropdowns or extra key column. Explain required values, defaults and grouping outside the workbook.
+- One row per detail, repeating header inputs. Group only consecutive rows matching all required header and business grouping fields; equal nonadjacent rows start separate documents.
+- Ask only for values the program cannot derive, look up or default. Omit optional fields unless requested. Accept displayed names and resolve them to codes; report ambiguous matches. Use codes where names would be meaningless.
+- For an existing download, read the generator first. Import only human input cells, never totals or a calculated difference in place of an actual quantity. Compare at least one loaded row with the user's sheet.
+- Follow the target's existing upload and parsing code without extra conversions or rounding. Pass rows to the [business checks](#business-checks). If the serializer turns missing numbers into zero, carry a parse-error flag in the query schema and XML so the SP can distinguish invalid input from a real zero.
+
 ## Header panel + detail grid
 
 ```csharp

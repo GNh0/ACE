@@ -14,6 +14,8 @@ Give the reason for any cell that does not apply. Run only as the [DB mode](../.
 
 ## Applied check (hash)
 
+After permitted test and rollback checks, finish the [approved scope](../../dbhub/references/details.md#protected-db); do not stop at test if live application is approved and compatible. Keep application and slow comparisons separate. Once the apply step finishes, reread `sys.sql_modules` for each target, verify the changed block and report its location and `modify_date` from `sys.objects`. A queued batch is not an applied change. For dependent screens compare test and live definitions where allowed; lead with any unapplied or unverified dependencies.
+
 If you applied the SP, confirm the DB definition equals the `.sql` file by hash, not by eye.
 
 - SQL Server stores the definition as `CREATE PROCEDURE …` even when applied with ALTER. On the file side, replace the first `ALTER PROC` with `CREATE PROC`.

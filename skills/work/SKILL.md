@@ -40,6 +40,7 @@ One table for every ACE skill and hook. Classify per object in `작업 유형:` 
 
 <a id="reference-vs-target"></a>
 ## Reference vs target
+For a new feature, look for [the user's implementation](references/feature.md#choosing-examples) first. For short follow-ups or rerunnable scripts check [scope](references/feature.md#scope-of-a-change); for double negatives check [retained rows](references/feature.md#interpreting-filters).
 Another project's named screen/SP is a reference for layout and behavior only; code, Designer, and SQL style follow same-role siblings **in the target project** (drop reference-only members, args, checks, and overwrites). No reference named: pick the target sibling yourself (same module/role, newest by the user; else nearest same-role file in the target) and name it in `형제 파일`; do not ask, and never base work on an unnamed external file.
 
 ## Iron law
@@ -57,6 +58,7 @@ Do each instruction as the user said it, add nothing they did not ask for, and c
 
 <a id="when-corrected"></a>
 ## When corrected
+For a full recheck, [check every listed file](references/report.md#full-recheck) in the same turn.
 1. State in one line what was wrong (apology ≤ 1 line) and fix it now; ask only when a choice changes the result and sources cannot settle it.
 2. Re-read this task's changed files, fix every same-kind case (`같은 유형 N곳 수정: file:line, …`), keep user-excluded spots untouched (`제외 유지: file:line`), and widen "전부" to this session and same-day SPs.
 3. Record per [compound](references/compound.md) (`교정 기록에 추가: <title>`); if you misread a right rule, do not edit the skill.

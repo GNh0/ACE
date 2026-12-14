@@ -13,6 +13,22 @@ in-house framework, domain and project mistakes. Matching entries override rules
 
 ## Save call
 
+### Keep dedicated action branches (2026-12-14)
+- Mistake: Button actions were merged into a new-row save and took the wrong branch.
+- Rule: Pass the distinct action to its own save branch and confirm only once. [save-flow.md](save-flow.md#button-actions)
+
+### Give business checks one owner (2026-12-14)
+- Mistake: Screen warnings duplicated save checks and blocked uploaded rows too early.
+- Rule: Keep flow checks on screen and required business validations in the SAVE procedure. [save-flow.md](save-flow.md#business-checks)
+
+### Keep a row value in its XML (2026-11-26)
+- Mistake: A single row value got a separate XML table and then an extra parameter.
+- Rule: Bind it to the existing row schema and serialize it there. [contract.md](contract.md#xml-schema)
+
+### Check serialized column case (2026-12-10)
+- Mistake: An upload cloned the wrong schema and case-sensitive XML attributes arrived as NULL.
+- Rule: Clone the sibling query schema and compare actual serialized names with the XML mapping. [contract.md](contract.md#xml-schema)
+
 ### No transaction code in SAVE SPs (2026-11-20)
 - Mistake: put `BEGIN TRANSACTION`/`COMMIT`/`ROLLBACK`/`TRY/CATCH` or `@STARTTRANCOUNT` in a SAVE SP, or in the screen.
 - Rule: new saves use `SaveTrn` and the SP has no transaction code; check the next entry first. [save-call.md](save-call.md#transactions), [save-flow.md](save-flow.md#saving-rules)
@@ -26,6 +42,26 @@ in-house framework, domain and project mistakes. Matching entries override rules
 - Rule: give `= NULL` and omit the argument in the rollback test like the screen. [save-call.md](save-call.md#arguments-the-screen-may-pass-as-null), [verify-save.md](../../sql/references/verify-save.md#must-keep)
 
 ## Screens
+
+### Coordinate breaking result changes (2026-12-14)
+- Mistake: A return-type change broke the deployed screen before its replacement was built.
+- Rule: Check deployed callers and coordinate the rebuild before switching an incompatible live result. [contract.md](contract.md#impact-before-changing-an-sp)
+
+### Migrate called procedures too (2026-12-14)
+- Mistake: A missing target column caused an entire called procedure to be skipped.
+- Rule: Mark schema differences in pairs and verify the adapted procedure within the allowed DB mode. [contract.md](contract.md#screen-migration)
+
+### Check initialization after copying or moving controls (2026-12-14)
+- Mistake: A caption panel missed its Load setup and moved inputs lost initialization and locking.
+- Rule: Compare sibling Load calls and trace all helper calls that use the old parent. [behaviors.md](behaviors.md#toolbar-commands)
+
+### Keep editable columns usable (2026-12-14)
+- Mistake: A grid-wide lock disabled columns intended for editing.
+- Rule: Apply column rules and verify the protection state after binding. [behaviors.md](behaviors.md#locking)
+
+### Keep shared popups independent (2026-12-14)
+- Mistake: A common popup used caller-specific fields and stored state under a different key from cleanup.
+- Rule: Exchange keys and results only and use the owning screen identity throughout its lifetime. [behaviors.md](behaviors.md#shared-popups)
 
 - (c) [Default size and right-aligned labels (2026-11-20, XQ500100)](lessons-checked.md#default-size-and-right-aligned-labels-2026-11-20-xq500100)
 - (c) [Write the whole property block (2026-11-20, XQ500100)](lessons-checked.md#write-the-whole-property-block-2026-11-20-xq500100)
@@ -47,3 +83,19 @@ in-house framework, domain and project mistakes. Matching entries override rules
 ### User names by MS095T JOIN (2026-11-24, PROJECT_B analysis)
 - Mistake: ACE told agents to use `DBO.F_FIND_USERNM` for user names, while the newest PROJECT_B SPs JOIN MS095T and the JOIN measured ~14x faster on 580k rows.
 - Rule: user names JOIN `MS095T` once per name in new lines; existing function calls follow the [task-type table](../../work/SKILL.md#scope) (replaced in a rewrite, listed otherwise); user: "JOIN 기본으로". [common-sp.md](common-sp.md#name-lookup)
+
+## Uploads
+
+### Keep upload templates plain and minimal (2026-12-07)
+- Mistake: A decorated multi-sheet template required internal codes and calculated values.
+- Rule: Use one plain detail sheet with repeated header inputs, displayed names and consecutive grouping. [save-flow.md](save-flow.md#upload-templates)
+
+### Read the cells people fill in (2026-12-14)
+- Mistake: An upload reconstructed an actual count from a calculated difference instead of reading the entered count.
+- Rule: Use the download generator to identify input cells and compare a loaded row with the sheet. [save-flow.md](save-flow.md#upload-templates)
+
+## Stock
+
+### Recompute the opening balance (2026-12-14)
+- Mistake: A date change refreshed detail movements but left the old opening stock.
+- Rule: Recompute opening stock and reconcile detail with summary across items and months. [domain-erp.md](domain-erp.md#stock-periods)

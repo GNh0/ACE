@@ -6,6 +6,10 @@ Matching entries override rules, except what to change per task type: that is al
 
 ## Layout
 
+### Read matching blocks before formatting (2026-12-14)
+- Mistake: A cleanup invented new line breaks and generated a truncated branch.
+- Rule: Compare recent matching blocks by the user and read the entire generated result. [style.md](style.md#sql-precedence)
+
 - (c) [All identifiers uppercase (v3.6.3)](lessons-checked.md#all-identifiers-uppercase-v363)
 - (c) [Long INSERT values go at the line end (v3.6.8)](lessons-checked.md#long-insert-values-go-at-the-line-end-v368)
 - (c) [Clauses are left-aligned (2026-11-20)](lessons-checked.md#clauses-are-left-aligned-2026-11-20)
@@ -66,6 +70,18 @@ Matching entries override rules, except what to change per task type: that is al
 - Rule: make it work without new checks; propose needed ones in the answer. [save.md](save.md#unrequested-validation)
 
 ## Way of working
+
+### Keep the expression behind a renamed column (2026-12-14)
+- Mistake: An alias change also rewrote a formula and supplied an unrequested NULL default.
+- Rule: Preserve the supplied expression and query shape in a targeted rename. [style.md](style.md#supplied-sql)
+
+### Verify replacement boundaries (2026-12-14)
+- Mistake: A line-ending mismatch and a separate header batch changed the stored definition.
+- Rule: Save and recheck the baseline, replacement boundaries and header before applying. [verify.md](verify.md#before-replacing-a-procedure)
+
+### Verify each approved application (2026-12-14)
+- Mistake: A change stopped at test or was reported live while its batch was still running.
+- Rule: Complete the authorized rollout and verify each stored definition before reporting it applied. [verify-report.md](verify-report.md#applied-check-hash)
 
 ### Do not hide cases that change behavior (2026-11-20, three complex-SP test)
 - Mistake: a set-based rewrite changed results for "delete then re-add" and "same key twice"; noted low in the report, change made anyway.

@@ -12,6 +12,10 @@ Map the requested data/result sets, keys, ordering, grouping, totals, chart seri
 
 ## Place behavior at its verified owner
 
+Keep fixed text and column `ExpressionBindings` in the Designer. Preserve titles already passed at runtime. After layout changes render original and result the same way and compare side by side; disclose any missing visual check.
+
+For a workbook export, query the needed data from the download action. Place an action shared by tabs above them. Build the workbook in the screen code without embedding a sample file. Use the specified grouping column only. Write cells and formulas individually with short purpose comments; share only repeated row or sheet structures.
+
 Follow the target's division between serializable Designer layout, code-behind data/behavior and the screen's query/print actions. Preserve working report/helper initialization; add only the missing behavior or dependency established by the request and actual path. Do not use an ad hoc generator or compile wrapper as the final product.
 
 Resolve page size/orientation, margins, data width, chart/detail order and repetition from the latest request plus the approved report. Check whether a chart should flow after detail, appear on every page or occupy a fixed page area; these require different band/flow choices. Check page-by-page approval/signature/header repetition independently. Do not inherit an earlier placement after the user corrects it.

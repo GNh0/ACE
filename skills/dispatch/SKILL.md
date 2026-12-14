@@ -19,6 +19,7 @@ Follow [work](../work/SKILL.md). Each piece gets:
 - Keep a small change ([work](../work/SKILL.md#start): ≤ 15 changed lines per file in at most 3 files, no new file), context-bound, or same-file edits here unless the plan sets top-level `"allow_self": true`.
 
 ## 3. Choose tier, host, model
+For a user-named model, [verify its ID and native options](references/models.md#named-models) first.
 Pick **tier** by work, host by kind (host-only skills → owning host) and headroom, then the tier's model. Within a tier, prefer the host/model with the better record (`dispatch.py models --stats`; `run` prints `ROUTING:`). **Antigravity runs via Orca only** (`"via": "orca"`); headless `agy -p` is refused.
 
 | Tier | Work | Claude | Codex | Antigravity (`via: orca`) |

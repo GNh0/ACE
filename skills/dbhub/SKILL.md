@@ -8,9 +8,11 @@ description: Manage the shared local MSSQL MCP hub (mssql_* connections) across 
 One local hub (`127.0.0.1:<port>`, default 8765) serves `mssql_<NAME>` to Claude Code, Codex, and Antigravity, keeping ACE live-DB guard (`~/.claude/ace/config.json` `protected_db`) active across all three hosts.
 
 Script: `python -B <ACE>/skills/dbhub/scripts/dbhub.py <command>`.
-Runtime folder (never in the repo): `$ACE_DBHUB_DIR` or `~/.claude/ace/dbhub` (`connections.json`, `hub.log`, `backup/`).
+Runtime folder (never in the repo): `$ACE_DBHUB_DIR` or `~/.claude/ace/dbhub` (`connections.json`, `hub.log`, `backup` directory).
 
 ## Steps
+
+Read [lessons](references/lessons.md) and the local `dbhub.md` record; for registration, rename or a disputed role check [database identity](references/details.md#identifying-a-database).
 
 1. Run `status`.
 2. If not installed or legacy per-client entries remain: run `install` first (tell the user in one line: `"허브 구조가 아니라 먼저 구축한다"`). Needs Node.js 20+ and npm; migrates Claude/Codex/Antigravity configs into `connections.json`, rewrites clients to hub URLs, and registers Windows logon task `ace-dbhub` (skip with `--no-autostart`; import with `--from <connections.json>`).
@@ -37,4 +39,4 @@ Runtime folder (never in the repo): `$ACE_DBHUB_DIR` or `~/.claude/ace/dbhub` (`
 - `NAME`: letters, digits, `_`. Keep existing user names (without `mssql_` prefix).
 - On a protected DB only reads run directly; a write follows [protected DB](references/details.md#protected-db) (ask "<DB>에 적용할까요?" once, run when the answer agrees).
 - Adding a connection: ask how (from the program's own settings, or values the user gives you) and whether to protect it, in one question; protect only on a yes ([registering](references/details.md#registering-a-db)).
-- Never hand-edit `mssql_*` entries in client configs; use `sync`. Rollback: restore `backup/` files and run `stop`.
+- Never hand-edit `mssql_*` entries in client configs; use `sync`. Rollback: restore files from `backup` and run `stop`.

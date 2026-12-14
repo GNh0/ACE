@@ -22,6 +22,12 @@ DataTable dtList
 }
 ```
 
+## Dependencies
+
+Before importing a type, check the assembly and version used by a working sibling against the target `.csproj` references and paths. Include the required reference with the `using` when in scope; otherwise flag it. A static pass does not prove compilation.
+
+For a native DLL bitness error, compare the deployed file path, deployment manifest and machine type with the running process, not just the development output. If the package is wrong, limit the proposed fix to the mismatched binary in the permitted deployment location; do not embed it or change source.
+
 ## Structure and events
 
 - Static layout in the Designer; named handlers where the target subscribes after `InitializeComponent`. Check both files for double subscriptions, dynamic removal, and duplicate popups from Repository `ButtonClick` and grid `RowCellClick`.

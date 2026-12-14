@@ -2,6 +2,10 @@
 
 Business-flow rules from framework ERP SAVEs (receipt/issue tables, stock ledgers). Generic SAVE rules: sql skill [save.md](../../sql/references/save.md); set-based allocation: [save-stock.md](../../sql/references/save-stock.md#allocation-insert). Names are fictional.
 
+## Stock periods
+
+When the detail period changes, recompute the opening balance as of the new start. For several items and months, reconcile opening plus receipts minus issues with closing stock and compare the movements and closing balances with the summary grid.
+
 ## Stock move (issue + receipt in one save)
 
 One save writes **paired rows** into the issue and receipt tables. Stock ledgers read both, so a broken pair corrupts stock.
