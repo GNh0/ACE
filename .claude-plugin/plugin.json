@@ -9,5 +9,11 @@
   },
   "homepage": "https://gnholabs.com",
   "repository": "https://github.com/GNh0/ACE",
-  "keywords": ["sql", "csharp", "winforms", "devexpress", "powerbuilder", "erp"]
+  "keywords": ["sql", "csharp", "winforms", "devexpress", "powerbuilder", "erp"],
+  "mcpServers": {
+    "ace": {
+      "command": "python",
+      "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/skills/pb/scripts/pb_mcp.py"]
+    }
+  }
 }

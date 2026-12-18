@@ -25,7 +25,7 @@ A lower layer only adds; it links to the rule above instead of repeating it. Rul
 | `work` | Every development task: the work contract before the first edit (instructions in the user's words, task type, what must not change, sibling file), intent ("~문 줘" = text only, short protests = fix the last result), one iron law with its excuse table, evidence per claim, the per-instruction finish report, feature-level requests, reference vs target, `_BAK` backups, work files, Compound procedure |
 | `sql` | Writing, cleaning up and reviewing queries, SELECT SPs and SAVE SPs |
 | `csharp` | WinForms/DevExpress screens, Designer, grids, reports, the generic screen ↔ SP contract table |
-| `pb` | PBL export, DataWindow analysis, migration to C#/SQL |
+| `pb` | PBL source via the `ace` MCP server (`pb_*` tools), DataWindow analysis, migration to C#/SQL |
 | `erp` | Business-system screens and SPs (ERP, MES, smart factory): framework roles and the per-project profile, screen ↔ SP contract rows, rollback-test XML, domain flows, project facts |
 
 ## Which skills load
@@ -133,6 +133,7 @@ Tools and helper skills:
 - `style` skill: turns a reference codebase into rules (counts, subagent batches, ask the splits); `skills/sql/scripts/mine_style.py` counts SQL habits.
 - `comply` skill: runs `comply/run_comply.py` and acts on the report.
 - `dispatch` skill + `skills/dispatch/scripts/dispatch.py`, `usage.py`, `model_tiers.py`: split a task across Claude Code, Codex and Antigravity (via Orca) by tier, usage and task kind, review returned diffs, report host/tier/model/effort/tokens (see above).
+- `ace` MCP server (`skills/pb/scripts/pb_mcp.py`, standard library, read-only by design so it never bypasses the live-DB guard; registered in `.claude-plugin/plugin.json`, `.codex-mcp.json` and `mcp_config.json`): `pb_list`, `pb_export`, `pb_object` and `pb_search` read object source straight from `.pbl` files, with no PowerBuilder install, into a self-cleaning cache under `%TEMP%\ace-pb`. `pb_object` summarizes a DataWindow (retrieve SQL or PBSELECT, arguments, columns, update table and keys, computes) or a window (ancestor, controls with `dataobject`, events, functions) with line numbers. When a library cannot be read directly, the bundled x86 helper (`PblExporter.exe`, source `PblExporter.cs`) exports through an installed ORCA runtime (12.5, 10.5, 7.0). The same tools run from a shell: `python -B pb_mcp.py list|export|search|object`.
 - `skills/sql/scripts/make_compare_test.py`: old vs new SP comparison batch (temp proc, rollback, SAME/DIFF).
 - `skills/erp/scripts/map_project.py`: drafts the framework profile of an unfamiliar solution.
 

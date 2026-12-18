@@ -15,7 +15,7 @@ Follow [work](../work/SKILL.md). Open only the reference row below that matches 
 
 | Condition | Read |
 | --- | --- |
-| Exporting source from a PBL | [orca](references/orca.md) |
+| Reading, exporting or searching PBL source (`ace` MCP server, `pb_*` tools) | [orca](references/orca.md) |
 | DataWindow/screen mapping or building a C# grid from a DW | [datawindow](references/datawindow.md) |
 | SELECT/SAVE and C# call migration | [migration](references/migration.md) |
 | Source↔result mapping (analysis or migration) | [verify](references/verify.md) |
@@ -38,4 +38,4 @@ Follow [work](../work/SKILL.md). Open only the reference row below that matches 
 | Normal | Rows/states PB queried or saved behave the same in C#/SP | 실행 / 정적 대조 / 미확인 |
 | Exclusion/edge | Protected/excluded rows, NULL retrieve args, empty result, partial composite-key mismatch, deleted rows | 실행 / 정적 대조 / 미확인 |
 
-Separate statically checked scope, runtime results, and unverified screen/DB behavior. Delete temp export folders when done.
+Separate statically checked scope, runtime results, and unverified screen/DB behavior. The `pb_*` tool cache cleans itself; delete other temp export folders you made.

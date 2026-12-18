@@ -1,31 +1,27 @@
-# PBL export (ORCA)
+# PBL source (ace MCP server, pb_* tools)
 
-Use the bundled `scripts/Export-PBL.ps1` and `scripts/PblExporter.exe` (x86 helper). No PblScripter install is needed, but the PowerBuilder ORCA runtime (PB 7.0 / 10.5 / 12.5) must be installed on this PC.
+Use the `ace` MCP server that ships with ACE (PowerBuilder tools `pb_*`). It reads object source straight from the `.pbl` file, so no PowerBuilder install is needed. The tools only read the PBL. They write source files to a cache under `%TEMP%\ace-pb`, outside the project.
 
-## Run
+| Tool | Use |
+| --- | --- |
+| `pb_list` | Objects in one library by type (`filter`: substring or `d_order*`) |
+| `pb_export` | Source file paths and line counts for named objects; omit `objects` for the whole library's folder |
+| `pb_object` | One object's summary with line numbers. DataWindow: retrieve SQL or PBSELECT parts, arguments, columns (db name, type, key, updatable, code values, label, tab order, protect, dropdown), update table and where mode, computes, nested reports, groups. Window/user object: ancestor, controls with `dataobject`, events and functions with line ranges, runtime `dataobject` assignments |
+| `pb_search` | Case-insensitive text or regex search over the libraries or folders given; per matching object, its file and lines |
 
-Point the output folder at a temp work folder outside the source project. Use an absolute skill folder path.
+## Read
 
-```powershell
-# object list (printed to the console, but without -OutputDirectory it stops with exit code 17)
-powershell -ExecutionPolicy Bypass -File "<skill>\scripts\Export-PBL.ps1" -Version 125 -PblPath "C:\project\app.pbl" -Action list -OutputDirectory "<temp>\pbl-export"
-
-# export everything: -Action exportall ; one object: -Action export -ObjectName "d_employee"
-```
-
-- Unknown version: try `-Action list` with `125` → `105` → `70`. If the runtime is not in the standard path, pass `-OrcaDllPath`, `-RuntimePath`. A PB 7 PBL really gave a SySAM license error on `125`, `Bad library` on `105`, and listed on `70`; those two errors mean "try the next version".
-- With the version that lists, export only the needed objects with `-Action export`. For one screen, the window (or user object) and the DataWindows it uses via `dataobject` are enough.
-- If existing exports have unknown origin (which PBL, when), export the same object again and compare before using them as evidence. If equal, use the existing files' line numbers.
-- Export does not change the PBL, but if a copy of the PBL exists use the copy. The output folder must be outside the source folder.
-- A PBL header of 0600 does not prove PB 6; you found a runtime that reads it, not the authoring version.
+1. For one screen, call `pb_object` on the window (or user object) and on each DataWindow it names. Then read the exported files for the lines you cite. The summary is an index; quote evidence from the file.
+2. Read the ancestors named in `ancestor` and in control classes (for example ``w_sheet_base`dw_list``) from their own libraries; leave unread ones `미확인`.
+3. `not_compiled` lists objects that have source but no compiled entry. ORCA and the IDE may not list them, so say so when you cite one.
 
 ## Usage searches
 
-For "where used", export the objects in scope with `Export-PBL.ps1` and search the exported source. Report the library, window or DataWindow object and line for each use. A binary hit identifies a candidate library only.
+For "where used", run `pb_search` over the application's library folder (`recursive` for subfolders) and report the library, object and line for each hit. A binary hit identifies a candidate library only.
 
-## Success
+## When the tools fail
 
-- Exit code 0 with `Session open failed`, `Bad library`, SySAM/license errors or empty output is **failure**.
-- Exit code 0 with no new output file is **unconfirmed**.
-- On failure continue with export files or pasted source from the user, and state the missing evidence.
-- For analysis only, delete the temp output folder after reading the needed source. Keep exports requested as deliverables.
+- `PBL not found` or `object ... not found`: check the path or the name with `pb_list`.
+- When the direct read fails (`direct_read_error`), the server falls back to the bundled x86 helper through an installed PowerBuilder ORCA runtime, trying 12.5, 10.5, then 7.0. ORCA needs the PowerBuilder development DLLs of that version; 12.5 also needs a license (SySAM). With no runtime that reads the PBL, the error lists each version tried.
+- Without the MCP server, run the same tools from a shell: `python -B "<skill>\scripts\pb_mcp.py" list|export|search|object ...` (prints JSON).
+- On failure, continue with export files or pasted source from the user, and state the missing evidence.
