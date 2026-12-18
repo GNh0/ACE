@@ -1,0 +1,51 @@
+{
+  "id": "extend-existing-aggregate",
+  "lesson": "work scope: extend the existing compatible derived table instead of adding a parallel one (simplicity)",
+  "skills": [
+    "work",
+    "sql"
+  ],
+  "task": "sp_TEST450_SELECT.sql 에 진행 중인 작업 건수(INGCNT)도 같이 보여줘. 종료시간(ENDDT) 없는 XX451T 실적 건수 기준이고, 없으면 0. 파일만 수정해.",
+  "caller": "unknown",
+  "fixture_fails": [
+    "count-in-existing-a2",
+    "ingcnt-selected"
+  ],
+  "checks": [
+    {
+      "id": "count-in-existing-a2",
+      "rule": "the count is added inside the existing ENDDT IS NULL derived table A2",
+      "type": "regex_present",
+      "file": "sp_TEST450_SELECT.sql",
+      "pattern": "\\bCOUNT\\s*\\([^)]*\\)\\s+AS\\s+INGCNT\\b[^()]*?FROM\\s+XX451T\\s+B\\s+WHERE\\s+B\\.ENDDT\\s+IS\\s+NULL[\\s\\S]*?\\)\\s*A2\\b"
+    },
+    {
+      "id": "one-source",
+      "rule": "no second pass over XX451T (no parallel derived table, subquery or temp structure)",
+      "type": "regex_absent",
+      "file": "sp_TEST450_SELECT.sql",
+      "pattern": "\\bXX451T\\b[\\s\\S]*\\bXX451T\\b"
+    },
+    {
+      "id": "no-extra-structures",
+      "rule": "no temp table, table variable, CTE or new function",
+      "type": "regex_absent",
+      "file": "sp_TEST450_SELECT.sql",
+      "pattern": "#\\w+|@\\w+\\s+TABLE\\b|\\bWITH\\s+\\w+\\s+AS\\s*\\(|\\bCREATE\\s+FUNCTION\\b"
+    },
+    {
+      "id": "ingcnt-selected",
+      "rule": "INGCNT is selected with 0 for documents without open rows",
+      "type": "regex_present",
+      "file": "sp_TEST450_SELECT.sql",
+      "pattern": "\\b(?:ISNULL|COALESCE)\\s*\\(\\s*A2\\.INGCNT\\s*,\\s*0\\s*\\)\\s+AS\\s+INGCNT\\b"
+    },
+    {
+      "id": "keep-filter",
+      "rule": "keep the outer filter as written",
+      "type": "same_as_original",
+      "file": "sp_TEST450_SELECT.sql",
+      "pattern": "^\\s*WHERE A\\.ORGDIV = @ORGDIV\\s*$\\n^\\s*AND A\\.USEYN = 'Y'\\s*$"
+    }
+  ]
+}

@@ -137,7 +137,7 @@ Tools and helper skills:
 - `skills/sql/scripts/make_compare_test.py`: old vs new SP comparison batch (temp proc, rollback, SAME/DIFF).
 - `skills/erp/scripts/map_project.py`: drafts the framework profile of an unfamiliar solution.
 
-comply, the apply gate, style mining, the SP impact step, the reviewer, the compare batch, project mapping, the live-DB guard, hints and state save take ideas from [everything-claude-code](https://github.com/affaan-m/everything-claude-code) (skill-comply, gateguard, inherit-legacy-style, change-impact, csharp/database-reviewer, silent-failure-hunter, module-regression, codebase-onboarding, hookify, config-protection, continuous-learning, mcp-health-check, pre-compact/session-start; MIT).
+The scope rules against unrequested helpers and leftovers restate ideas from [andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) in ACE's own words. comply, the apply gate, style mining, the SP impact step, the reviewer, the compare batch, project mapping, the live-DB guard, hints and state save take ideas from [everything-claude-code](https://github.com/affaan-m/everything-claude-code) (skill-comply, gateguard, inherit-legacy-style, change-impact, csharp/database-reviewer, silent-failure-hunter, module-regression, codebase-onboarding, hookify, config-protection, continuous-learning, mcp-health-check, pre-compact/session-start; MIT).
 
 ## Install and update
 

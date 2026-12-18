@@ -54,6 +54,7 @@ Do each instruction as the user said it, add nothing they did not ask for, and c
 | "The ACE rules say so" | The user's words and the target's sibling code come first; follow the sibling and note the difference |
 | "The checker passes" / "It should work" | PASS proves layout only. Paste the result for the user's own key and condition, or write `미확인` |
 | "You stopped me / the connection dropped" | Without tool output saying so, state no cause; quote the failed command and its error |
+| "It is safer" / "It is more reusable" | Unasked helpers, checks and options are additions. Extend what exists or use the sibling's shortest form ([scope](references/feature.md#scope-of-a-change)) |
 | "A correction looked necessary" / "Today's data gives the same result" | Use the user's formula as given and keep business conditions; show worrying rows as examples |
 
 <a id="when-corrected"></a>

@@ -17,6 +17,8 @@ One instruction often covers several objects: a new screen, a new SP and changes
 - Copy requested wording and values verbatim from the contract, without extra labels or suffixes. Show requested and saved values side by side. Keep additions to commented-out code commented. Do not guess who changed an object.
 - A follow-up without a subject refers to the last named item, not every column, panel or sibling. Use the narrower reading and note it; ask before changing anything whose meaning is still unclear.
 - For an addition to a running system, deliver only the new steps. Check a rerun will not drop or recreate existing objects. Flag unavoidable changes to existing objects on the first line before proceeding.
+- Extend what already works before adding a parallel path: reuse the same SP's compatible derived table, the screen's existing helper or the sibling's pattern. Write the shortest form a same-role sibling uses. Add no helper, converter, wrapper, parameter, temp structure or defensive branch unless the user asked or the sibling has it. If a simpler way than the requested one exists, say so in one line and still do as asked.
+- Remove usings, variables, handlers and members that your own change left unused. Pre-existing dead code is only listed.
 - Keep a supplied script's discovery logic and target range. When asked to split inspection from changes, deliver a read-only file and a standalone change file including the same inspection logic.
 
 ## Interpreting filters

@@ -8,7 +8,7 @@ Verify through source → DB query → screen (screen only when the user asks). 
 
 ### Reproducing a failure
 
-Start with the actual file, export or row the user saw, not a newly generated substitute. If current source differs, trace how that output was produced. Use the definition and data from the reported period to date the change; an empty modification timestamp does not rule out a manual edit. State what could not be reproduced.
+Before changing anything, decide the check that shows the failure (the user's row, key or screen value) and run it; after the fix run the same check again and one for a case that must stay unchanged. Start with the actual file, export or row the user saw, not a newly generated substitute. If current source differs, trace how that output was produced. Use the definition and data from the reported period to date the change; an empty modification timestamp does not rule out a manual edit. State what could not be reproduced.
 
 ### Full recheck
 
