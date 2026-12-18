@@ -379,7 +379,7 @@ def diff(screen, procedure, sources=()):
         'screen': ['%s:%d %s(' % (os.path.basename(screen), c['line'], c['call']) for c in calls],
         'procedure': ['%s:%d %s' % (os.path.basename(procedure), t['line'], t['statement']) for t in sp['transaction']]
         or ['no transaction statement'],
-        'rule': 'erp save-call.md: the call that opens the transaction decides what the procedure may hold'}]),
+        'rule': 'erp sp-save.md: the call that opens the transaction decides what the procedure may hold'}]),
         check_params(calls, sp)]
     if sp['worktype_checks'] or sp['worktype_guards']:
         rows.append(check_worktype(calls, sp))

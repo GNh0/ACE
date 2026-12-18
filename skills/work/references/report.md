@@ -10,10 +10,10 @@ Source → DB query → screen (screen only when the user asks). No GUI tools (c
 ## Evidence per claim
 | Claim | Evidence needed | Not enough |
 | --- | --- | --- |
-| Source changed | Changed `file:line` | A plan, "반영했다" |
+| Source changed | Changed `file:line` | A plan, or a bare statement that it was applied |
 | Applied to the DB | Definition hash or `OBJECT_DEFINITION` compared after applying | Having sent the command |
 | It builds | Build command and its result (0 errors) | Checker PASS |
-| It works on screen | What you saw on screen when asked, or the user's confirmation | DB rows, "나와야 함" |
+| It works on screen | What you saw on screen when asked, or the user's confirmation | DB rows, or an expectation that it should appear |
 | The data the user named is now right | A successful tool result for the changed object, named key and condition; the committed run for keep test data or apply | A submitted command, a failed run, other data, checker PASS |
 | The cause is X / since when | A rerun on the definition and data of that time (backup SP, copy DB) | A guess from today's data |
 | You were stopped / the connection dropped | Tool output saying so: the failed command and its error | Assumption |
