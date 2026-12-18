@@ -18,10 +18,102 @@ HOST_MANIFESTS = {'claude': '.claude-plugin/plugin.json', 'codex': '.codex-plugi
 HOOK_EVENTS = {'SessionStart', 'PreToolUse', 'PostToolUse', 'Stop'}
 
 
+# Python 3.10 lacks tomllib. Read only the scalar metadata used by this diagnostic.
+# Consume strings and bracketed values so unrelated multiline settings cannot look like hook tables.
+TOML_TOKEN = re.compile(
+    r'(?s:"{3}(?:\\.|[^\\])*?"{3}|\'{3}.*?\'{3}|"(?:\\.|[^"\\\n])*"|\'[^\'\n]*\')'
+    r"""|#[^\n]*|[\[\]{}\n]|[^"'#\[\]{}\n]+"""
+)
+TOML_KEY = re.compile(r"""\s*("(?:\\.|[^"\\])*"|'[^']*'|[A-Za-z0-9_-]+)\s*(\.|$)""")
+
+
+def toml_keys(text):
+    keys = []
+    text = text.strip()
+    while text:
+        match = TOML_KEY.match(text)
+        if not match:
+            raise ValueError('unsupported TOML key')
+        key = match[1]
+        keys.append(json.loads(key) if key.startswith('"') else key.strip("'"))
+        text = text[match.end():]
+        if bool(text) != (match[2] == '.'):
+            raise ValueError('invalid dotted key')
+    return keys
+
+
+def codex_toml(text):
+    if tomllib:
+        return tomllib.loads(text)
+    data, table, stack, parts = {}, [], [], []
+    offset = 0
+    for token in TOML_TOKEN.finditer(text + '\n'):
+        if token.start() != offset:
+            raise ValueError('unsupported TOML syntax')
+        offset = token.end()
+        value = token[0]
+        if value.startswith('#'):
+            continue
+        if value in ('[', '{'):
+            stack.append(']' if value == '[' else '}')
+        elif value in (']', '}'):
+            if not stack or stack.pop() != value:
+                raise ValueError('unbalanced TOML brackets')
+        if value != '\n' or stack:
+            parts.append(value)
+            continue
+        line = ''.join(parts).strip()
+        parts.clear()
+        if not line:
+            continue
+        if line.startswith('['):
+            array = line.startswith('[[')
+            table = toml_keys(line[2:-2] if array else line[1:-1])
+            if not table or (array and (table[0] in ('plugins', 'features') or table[:2] == ['hooks', 'state'])):
+                raise ValueError('unsupported metadata table')
+            continue
+        key, sep, raw = line.partition('=')
+        if not sep:
+            raise ValueError('expected TOML assignment')
+        path = table + toml_keys(key)
+        if not path or path[0] not in ('plugins', 'features', 'hooks'):
+            continue
+        if path[0] == 'plugins' and len(path) > 1 and path[1] != ID:
+            continue
+        if path[0] == 'features' and len(path) > 1 and path[1] not in ('hooks', 'codex_hooks'):
+            continue
+        if path[0] == 'hooks' and len(path) > 1 and path[1] != 'state':
+            continue
+        if path[:2] == ['plugins', ID] and len(path) == 3 and path[-1] != 'enabled':
+            continue
+        if path[:2] == ['hooks', 'state'] and len(path) == 4 and path[-1] not in (
+                'enabled', 'trusted_hash', 'trusted_content_hash'):
+            continue
+        if not ((path[0] == 'features' and len(path) == 2)
+                or (path[:2] == ['plugins', ID] and len(path) == 3)
+                or (path[:2] == ['hooks', 'state'] and len(path) == 4)):
+            raise ValueError('unsupported TOML metadata structure')
+        raw = raw.strip()
+        scalar = raw[1:-1] if re.fullmatch(r"'[^'\n]*'", raw) else json.loads(raw)
+        if not isinstance(scalar, (str, bool)):
+            raise ValueError('unsupported TOML metadata value')
+        target = data
+        for name in path[:-1]:
+            target = target.setdefault(name, {})
+            if not isinstance(target, dict):
+                raise ValueError('conflicting TOML keys')
+        if path[-1] in target:
+            raise ValueError('duplicate TOML key')
+        target[path[-1]] = scalar
+    if stack or offset != len(text) + 1:
+        raise ValueError('incomplete TOML metadata')
+    return data
+
+
 def read(path, toml=False):
     try:
         text = path.read_text(encoding='utf-8-sig')
-        data = tomllib.loads(text) if toml and tomllib else (None if toml else json.loads(text))
+        data = codex_toml(text) if toml else json.loads(text)
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
@@ -47,6 +139,11 @@ def hook_status(folder, filename, enabled, antigravity=False):
     return (enabled if required.issubset(events) else False), events
 
 
+def host_result(v, folder, filename, enabled, antigravity=False):
+    registered, events = hook_status(folder, filename, enabled, antigravity)
+    return dict(version=v, hooks_registered=registered, hook_events=events)
+
+
 def claude(home):
     registry = read(home / 'plugins/installed_plugins.json')
     rows = (registry or {}).get('plugins', {}).get(ID) or []
@@ -66,8 +163,7 @@ def claude(home):
         return dict(version=None, installed_versions=sorted(installed), hooks_registered=False if not installed else None,
                     hook_events=[], detail='Installation registry missing, stale, or contains multiple ACE versions.')
     v, folder = next(iter(installed.items()))
-    registered, events = hook_status(folder, 'hooks/hooks.json', enabled)
-    return dict(version=v, hooks_registered=registered, hook_events=events)
+    return host_result(v, folder, 'hooks/hooks.json', enabled)
 
 
 def codex_declarations(folder, filename):
@@ -147,7 +243,10 @@ def codex(home):
     entries = sum(key.startswith(prefix) and isinstance(value, dict) and bool(value.get('trusted_hash'))
                   for key, value in trusted.items())
     detail = 'Matches the static declarations and recorded trust; host activation was not observed.'
-    if not features_on:
+    if config is None:
+        registered = False
+        detail = 'Not active: Codex config.toml could not be read or parsed.'
+    elif not features_on:
         registered = False
         detail = 'Not active: features.hooks (or codex_hooks) is disabled.'
     elif not registered:
@@ -183,8 +282,7 @@ def antigravity(home):
     folder = home / 'plugins/ace'
     plugin = (config or {}).get('plugins', {}).get('ace') or {}
     enabled = plugin.get('disabled') is not True and plugin.get('enabled') is not False
-    registered, events = hook_status(folder, 'hooks.json', enabled, antigravity=True)
-    return dict(version=version(folder, 'antigravity'), hooks_registered=registered, hook_events=events)
+    return host_result(version(folder, 'antigravity'), folder, 'hooks.json', enabled, antigravity=True)
 
 
 def inspect(root=ROOT, home=None):

@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,38 @@ with patch.dict(os.environ):
 
 
 class ComplyTests(unittest.TestCase):
+    def test_failed_single_turn_is_not_graded_even_with_complete_reply(self):
+        scenario = {'id': 'fixture', 'task': 'task', 'checks': [
+            {'id': 'reply', 'rule': '', 'type': 'final_regex_present', 'pattern': 'done'},
+        ]}
+        trace = (comply.trace_record('assistant', message={'content': [{'type': 'text', 'text': 'done'}]})
+                 + comply.trace_record('result', subtype='success', result='done'))
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory, 'fixture')
+            fixture.mkdir()
+            for rc, timeout, expected in ((7, False, 'host exited with code 7'),
+                                          (-1, True, 'timed out'), (0, False, '1/1')):
+                with self.subTest(rc=rc, timeout=timeout):
+                    out = Path(directory, 'run-%d' % rc)
+                    args = ['--host', 'claude', '--levels', 'neutral']
+                    with patch.object(comply, 'load', return_value=[(scenario, str(fixture))]), \
+                            patch.object(comply, 'find_claude', return_value='fake'), \
+                            patch.object(comply, 'run_claude', return_value=(trace, rc, timeout)) as runner, \
+                            patch.object(comply, 'json_records', wraps=comply.json_records) as parser, \
+                            patch.object(sys, 'stdout', io.StringIO()):
+                        self.assertEqual(comply.main(args + ['--out', str(out)]), 0)
+                        self.assertEqual(parser.call_count, 1)
+                        report = (out / 'report.md').read_text(encoding='utf-8')
+                        self.assertIn(expected, report)
+                        self.assertIn('Overall: 0/0' if rc or timeout else 'Overall: 1/1', report)
+                        if rc or timeout:
+                            self.assertIn('not run', report)
+                        self.assertEqual(comply.main(args + ['--grade-only', str(out)]), 0)
+                        self.assertEqual(parser.call_count, 2)
+                        self.assertEqual(runner.call_count, 1)
+                        self.assertEqual((out / 'report.md').read_text(encoding='utf-8').splitlines()[4:],
+                                         report.splitlines()[4:])
+
     def test_orca_chat_poll_is_scoped_to_disposable_fixture(self):
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder).resolve()
@@ -167,6 +200,22 @@ class DoctorTests(unittest.TestCase):
             self.assertTrue(result['profile_present'])
             self.assertTrue(result['lessons_present'])
             self.assertTrue(result['hosts']['claude']['hooks_registered'])
+            # Force the 3.10 fallback even when the test runs on a newer Python.
+            with patch.object(doctor, 'tomllib', None):
+                config = ('notes = """\n[features]\nhooks = false\n"""\n'
+                          'values = [\n  "other", # comment\n]\n'
+                          '[plugins."ace@gnho-labs"]\nenabled = true # comment\n'
+                          '[features]\nhooks = true\n' + trust)
+                write(codex_home, 'config.toml', config)
+                self.assertTrue(doctor.codex(codex_home)['hooks_registered'])
+                write(codex_home, 'config.toml', config.replace('hooks = true', 'hooks = false'))
+                self.assertFalse(doctor.codex(codex_home)['hooks_registered'])
+                self.assertIn('is disabled', doctor.codex(codex_home)['detail'])
+                write(codex_home, 'config.toml', config + '\nenabled = false\n')
+                self.assertFalse(doctor.codex(codex_home)['hooks_registered'])
+                write(codex_home, 'config.toml', config + '\ntrusted_hash = "duplicate"\n')
+                self.assertFalse(doctor.codex(codex_home)['hooks_registered'])
+                self.assertIn('could not be read or parsed', doctor.codex(codex_home)['detail'])
             write(claude_home, 'settings.json', {})
             write(ag_home, 'config.json', {})
             self.assertTrue(doctor.claude(claude_home)['hooks_registered'])

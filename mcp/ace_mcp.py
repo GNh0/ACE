@@ -26,62 +26,46 @@ import contract_diff  # noqa: E402
 SERVER_NAME = 'ace'
 SERVER_VERSION = '1.2.0'
 FILE = {'type': 'string', 'description': 'Absolute path; the file is only read.'}
-TOOLS = pb_mcp.TOOLS + [
-    {'name': 'sql_outline',
-     'description': 'Outline a stored procedure definition file (.sql) with line numbers: parameters (type, default, '
-                    'OUTPUT), @WORKTYPE comparisons and the guards that reject values, transaction statements, '
-                    'OPENXML sources with WITH columns and XML names, written tables, result-set SELECTs with column '
-                    'names, RAISERROR/THROW, EXEC calls, OUTPUT assignments. Parsed by statement, not by line. A '
-                    'file with several procedures is read for the first one (or `name`) and lists the others. Facts '
-                    'only; read the cited lines before judging.',
-     'inputSchema': {'type': 'object', 'properties': {
-         'path': FILE, 'name': {'type': 'string', 'description': 'Procedure to read when the file holds several'}},
-         'required': ['path']}},
-    {'name': 'cs_outline',
-     'description': 'Outline a WinForms screen with line numbers. Code file (X.cs, its X.Designer.cs is read too): '
-                    'methods and property accessors, stored-procedure calls with the parameters they send resolved in '
-                    'source order (inline, variable, list or array; values that may be null; the XML each carries and '
-                    'the TableName set before it was built), TableName assignments, *Xml* builder calls, output '
-                    'parameter reads, and arguments it could not read. A value changed where the tool cannot follow '
-                    '(passed to a method, aliased, set in a branch, lambda or #if) is marked unsure or conditional. '
-                    'Designer: controls with type '
-                    'and parent, grid columns (FieldName, Caption, Visible), *Field* properties such as binding '
-                    'fields, events, and a count of lines it did not understand. No runtime claims.',
-     'inputSchema': {'type': 'object', 'properties': {'path': FILE}, 'required': ['path']}},
-    {'name': 'cs_field_usage',
-     'description': 'Find where a column or field name is used as a string in C# files (grid FieldName, binding '
-                    'properties, row indexers, other strings), flagging hits whose case differs.',
-     'inputSchema': {'type': 'object', 'properties': {
-         'field': {'type': 'string', 'description': 'Column or field name, e.g. ORDQTY'},
-         'paths': {'type': 'array', 'items': {'type': 'string'}, 'description': '.cs files or folders (searched recursively)'},
-         'max_results': {'type': 'integer', 'default': 300}}, 'required': ['field', 'paths']}},
-    {'name': 'contract_diff',
-     'description': 'Compare a screen code file (X.cs) with a stored procedure definition (.sql) along the ERP '
-                    'screen-procedure contract: call and transaction, parameters sent vs declared, @WORKTYPE values, '
-                    'XML TableName vs OPENXML node, row states vs GBN, OPENXML WITH columns vs screen fields (and the '
-                    'result columns of the SELECT procedures given as sources), OUTPUT. Static: mismatch only when '
-                    'the source settles it (every argument read, nothing the tool cannot follow changes the value, '
-                    'the guard is unconditional and the procedure does not reassign @WORKTYPE, the TableName is set '
-                    'in the calling method on every path); anything else is check, which needs your reading; match '
-                    'is static only, never proof that a save works.',
-     'inputSchema': {'type': 'object', 'properties': {
-         'screen': FILE, 'procedure': FILE,
-         'sources': {'type': 'array', 'items': {'type': 'string'},
-                     'description': 'SELECT procedure files whose result columns fill the saved tables'}},
-         'required': ['screen', 'procedure']}},
+# Keep the published PB tools first; each source-tool row owns its schema and handler.
+REGISTRATIONS = [
+    ('sql_outline',
+     'Inspect .sql procedures by statement: parameter types/defaults/OUTPUT, @WORKTYPE checks/guards, '
+     'transactions, OPENXML nodes/WITH columns, table writes, result SELECT columns, errors (RAISERROR/THROW), '
+     'EXEC and OUTPUT assignments. Reads first procedure or name; lists others.',
+     {'path': FILE, 'name': {'type': 'string', 'description': 'Procedure to read when the file holds several'}},
+     ['path'], lambda a: sp_outline.outline(a['path'], a.get('name'))),
+    ('cs_outline',
+     'Inspect WinForms code and sibling Designer: methods/accessors, SP arguments in source order '
+     '(inline/variable/list/array, nulls, XML and prior TableName), unread arguments, TableName assignments, *Xml* builders, '
+     'OUTPUT reads; unsure/conditional values (aliases, method passing, branches, lambda, #if). '
+     'Designer controls/types/parents, grid FieldName/Caption/Visible, *Field* bindings, events, unread-line count.',
+     {'path': FILE}, ['path'], lambda a: cs_outline.outline(a['path'])),
+    ('cs_field_usage',
+     'Find field-name string uses in C#: grid FieldName, bindings, indexers, other strings; flags case differences.',
+     {'field': {'type': 'string', 'description': 'Column or field name, e.g. ORDQTY'},
+      'paths': {'type': 'array', 'items': {'type': 'string'}, 'description': '.cs files or folders (searched recursively)'},
+      'max_results': {'type': 'integer', 'default': 300}},
+     ['field', 'paths'], lambda a: cs_outline.field_usage(a['field'], a['paths'], a.get('max_results') or 300)),
+    ('contract_diff',
+     'Compare ERP screen/SP calls, transactions, sent/declared parameters, @WORKTYPE, XML TableName/node, row states/GBN, '
+     'WITH columns vs fields and source SELECT columns, OUTPUT. mismatch: proven by source '
+     '(all args read, no unknown changes, unconditional guard, no @WORKTYPE reassignment, TableName set '
+     'in caller on every path); check: uncertain, inspect; match: static agreement.',
+     {'screen': FILE, 'procedure': FILE,
+      'sources': {'type': 'array', 'items': {'type': 'string'},
+                  'description': 'SELECT procedure files whose result columns fill the saved tables'}},
+     ['screen', 'procedure'], lambda a: contract_diff.diff(a['screen'], a['procedure'], a.get('sources') or [])),
 ]
-HANDLERS = dict(pb_mcp.HANDLERS, **{
-    'sql_outline': lambda a: sp_outline.outline(a['path'], a.get('name')),
-    'cs_outline': lambda a: cs_outline.outline(a['path']),
-    'cs_field_usage': lambda a: cs_outline.field_usage(a['field'], a['paths'], a.get('max_results') or 300),
-    'contract_diff': lambda a: contract_diff.diff(a['screen'], a['procedure'], a.get('sources') or []),
-})
-INSTRUCTIONS = ('ACE read-only source tools: PowerBuilder libraries, stored procedure and WinForms screen outlines, '
-                'screen-procedure contract comparison. They return facts with file line numbers; read the cited '
-                'lines before you claim anything, and never treat a static result as a run.')
-
-
+TOOLS = pb_mcp.TOOLS + [
+    {'name': name, 'description': description,
+     'inputSchema': {'type': 'object', 'properties': properties, 'required': required}}
+    for name, description, properties, required, handler in REGISTRATIONS
+]
+HANDLERS = dict(pb_mcp.HANDLERS, **{row[0]: row[-1] for row in REGISTRATIONS})
 SCHEMAS = {t['name']: t['inputSchema'] for t in TOOLS}
+INSTRUCTIONS = ('Read-only source tools. Facts with file line numbers, static only: read the cited lines '
+                'before claiming anything; never proof of a run.')
+
 TYPES = {'string': str, 'integer': int, 'boolean': bool, 'array': list, 'object': dict}
 
 
@@ -126,13 +110,17 @@ def call_tool(params):
         return {'content': [{'type': 'text', 'text': text}], 'isError': True}
 
 
+def rpc_error(msg_id, code, message):
+    return {'jsonrpc': '2.0', 'id': msg_id, 'error': {'code': code, 'message': message}}
+
+
 def handle(message):
     method, msg_id = message.get('method'), message.get('id')
     if msg_id is None:
         return None
     params = message.get('params')
     if params is not None and not isinstance(params, dict):
-        return {'jsonrpc': '2.0', 'id': msg_id, 'error': {'code': -32602, 'message': 'params must be an object'}}
+        return rpc_error(msg_id, -32602, 'params must be an object')
     params = params or {}
     if method == 'initialize':
         version = params.get('protocolVersion') or '2025-06-18'
@@ -145,10 +133,9 @@ def handle(message):
     elif method == 'tools/call':
         result = call_tool(params)
         if result is None:
-            return {'jsonrpc': '2.0', 'id': msg_id,
-                    'error': {'code': -32602, 'message': 'unknown tool %r' % (params.get('name'),)}}
+            return rpc_error(msg_id, -32602, 'unknown tool %r' % (params.get('name'),))
     else:
-        return {'jsonrpc': '2.0', 'id': msg_id, 'error': {'code': -32601, 'message': 'method not found: %s' % method}}
+        return rpc_error(msg_id, -32601, 'method not found: %s' % method)
     return {'jsonrpc': '2.0', 'id': msg_id, 'result': result}
 
 
@@ -157,16 +144,16 @@ def reply_to(raw):
     try:
         message = json.loads(raw.decode('utf-8'))
     except (ValueError, RecursionError):
-        return {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32700, 'message': 'parse error'}}
+        return rpc_error(None, -32700, 'parse error')
     if not isinstance(message, dict):
-        return {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'invalid request'}}
+        return rpc_error(None, -32600, 'invalid request')
     try:
         return handle(message)
     except Exception as exc:  # isolate every request
         msg_id = message.get('id')
         if msg_id is None:
             return None
-        return {'jsonrpc': '2.0', 'id': msg_id, 'error': {'code': -32603, 'message': '%s: %s' % (type(exc).__name__, exc)}}
+        return rpc_error(msg_id, -32603, '%s: %s' % (type(exc).__name__, exc))
 
 
 def serve():
@@ -188,8 +175,7 @@ def encode(reply):
     except UnicodeEncodeError:
         return json.dumps(reply).encode('ascii')
     except (TypeError, ValueError, RecursionError) as exc:
-        return json.dumps({'jsonrpc': '2.0', 'id': reply.get('id'),
-                           'error': {'code': -32603, 'message': 'reply not serializable: %s' % exc}}).encode('ascii')
+        return json.dumps(rpc_error(reply.get('id'), -32603, 'reply not serializable: %s' % exc)).encode('ascii')
 
 
 if __name__ == '__main__':

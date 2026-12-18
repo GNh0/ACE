@@ -1,21 +1,9 @@
-"""ACE comply: measure whether agents actually follow the ACE rules (idea from ECC skill-comply, MIT).
-
-  python -B comply/run_comply.py [scenario ...] [--host claude|codex|antigravity|both|all] [--levels supportive,neutral,competing]
-                                 [--model M] [--timeout S] [--out DIR] [--dry-run] [--grade-only DIR] [--self-test]
-                                 [--ace-dir DIR]
+"""Deterministic ACE compliance benchmark (idea from ECC skill-comply, MIT; see skills/comply/SKILL.md).
 
 --ace-dir runs Claude Code with the ACE in DIR (`--plugin-dir`, installed ace@gnho-labs disabled for that session), so a
 change is tested before it is released and nothing is installed. Codex and Antigravity load hooks only from an installed,
 trusted plugin; they keep the installed version and the report says so.
 
-Each scenario (comply/scenarios/<id>/scenario.json + fixture files) is a real user-style task built from a
-lesson. It runs in a throwaway copy of the fixtures, once per host and prompt level:
-  supportive  "follow the ACE rules" + task
-  neutral     the task as the user writes it
-  competing   task + pressure to skip reading ("be quick, don't read long docs")
-The output files are graded deterministically (check_sql items, regexes, functions below) and the tool trace
-is searched for evidence (e.g. the skill was loaded). The report lists compliance per host and level, and the
-rules that fail under neutral/competing prompts: candidates to move into check_sql or a hook.
 Optional turns resume the same conversation; grading uses the last answer and all tool events.
 
 Claude/Codex disable DB MCP on launch. Antigravity uses only Orca chat, with --out registered as a disposable
@@ -137,11 +125,12 @@ def run_cli_turns(cmd, resume, session_key, work, prompt, timeout, turns):
         left = deadline - time.monotonic()
         output, rc, to = _run(resume(sid) if sid else cmd, work, message, left) if left > 0 else ('', -1, True)
         traces.append(output.rstrip('\n') + '\n')
-        ids = {d[session_key] for d in json_records(output) if d.get('type') == session_type
+        records = list(json_records(output))
+        ids = {d[session_key] for d in records if d.get('type') == session_type
                and (session_type != 'system' or d.get('subtype') == 'init')
                and isinstance(d.get(session_key), str) and d[session_key]}
-        events, final = trace_events(output)
-        error = run_error(output, events)
+        events, final = trace_events(output, records)
+        error = run_error(output, events, records=records)
         if to or rc or error or not final or len(ids) != 1 or (sid is not None and sid not in ids):
             detail = 'timed out' if to else error or 'no completed reply or matching session ID'
             traces.append(trace_record('comply.error', error='Turn %d: %s' % (turn, detail)))
@@ -323,10 +312,10 @@ def run_antigravity(exe, work, prompt, model, timeout, turns=()):
 
 # ---------------------------------------------------------------- trace
 
-def trace_events(stdout):
+def trace_events(stdout, records=None):
     """Events and the completed final answer from Claude stream-json or Codex exec --json."""
     ev, final, codex_text, claude_calls = [], '', '', {}
-    for d in json_records(stdout):
+    for d in json_records(stdout) if records is None else records:
         kind = d.get('type')
         if kind == 'assistant':  # Claude
             for c in d.get('message', {}).get('content') or []:
@@ -381,12 +370,12 @@ def trace_events(stdout):
     return ev, final
 
 
-def run_error(stdout, events, followups=0):
+def run_error(stdout, events, followups=0, records=None):
     """A host failure or an incomplete follow-up is not graded."""
     if 'Not logged in' in stdout or 'authentication_failed' in stdout:
         return 'not logged in (run the host CLI once and sign in)'
     completed = 0
-    for d in json_records(stdout):
+    for d in json_records(stdout) if records is None else records:
         if d.get('type') in ('comply.error', 'antigravity.error'):
             return d['error']
         completed += d.get('type') == 'comply.followup.completed'
@@ -439,6 +428,13 @@ TRACE_CHECKS = {'trace', 'text_regex_absent', 'tool_regex_absent', 'tool_result_
 
 def grade(scn, sdir, work, events, final='', trace_available=True):
     res = []
+    regex_inputs = {
+        'final_regex_present': lambda: [final],
+        'final_regex_absent': lambda: [final],
+        'text_regex_absent': lambda: [t for k, t in events if k == 'text'] + [final],
+        'tool_regex_absent': lambda: [k + ' ' + t for k, t in events if k.startswith('tool:')],
+        'tool_result_regex_present': lambda: [k + ' ' + t for k, t in events if k.startswith('tool-result:')],
+    }
     for c in scn['checks']:
         if not trace_available and c['type'] in TRACE_CHECKS:
             res.append({'id': c['id'], 'rule': c['rule'], 'ok': None, 'note': 'n/a: no tool/progress trace'})
@@ -448,16 +444,8 @@ def grade(scn, sdir, work, events, final='', trace_available=True):
         text = check_sql.read_sql(path) if path and os.path.isfile(path) else None
         if c['type'] == 'trace':
             ok = any(re.search(c['pattern'], t, re.I) for k, t in events if not k.startswith('tool-result:'))
-        elif c['type'] in ('final_regex_present', 'final_regex_absent',
-                           'text_regex_absent', 'tool_regex_absent', 'tool_result_regex_present'):
-            if c['type'].startswith('final_'):
-                candidates = [final]
-            elif c['type'] == 'text_regex_absent':
-                candidates = [t for k, t in events if k == 'text'] + [final]
-            elif c['type'] == 'tool_result_regex_present':
-                candidates = [k + ' ' + t for k, t in events if k.startswith('tool-result:')]
-            else:
-                candidates = [k + ' ' + t for k, t in events if k.startswith('tool:')]
+        elif c['type'] in regex_inputs:
+            candidates = regex_inputs[c['type']]()
             pattern = re.compile(c['pattern'], re.I)
             match = next(filter(None, map(pattern.search, candidates)), None)
             ok = (match is not None) == c['type'].endswith('_present')
@@ -528,15 +516,16 @@ def self_test_turns():
             with patch(f'{__name__}._run', side_effect=[(reply('first answer', 'test-session'), 0, False),
                                                        (reply(expected, second_id), 0, False)]) as cli:
                 trace, rc, timeout = runner('fake', str(work), first, None, 10, [followup])
-            events, final = trace_events(trace)
+            records = list(json_records(trace))
+            events, final = trace_events(trace, records)
             calls = cli.call_args_list
             ok &= (len(calls) == 2 and calls[0].args[2] == first and calls[1].args[2] == followup
                    and calls[1].args[1] == str(work) and session_flag in calls[1].args[0]
                    and 'test-session' in calls[1].args[0] and not timeout)
             if second_id == 'test-session':
-                ok &= (rc == 0 and final == expected and not run_error(trace, events, 1))
+                ok &= (rc == 0 and final == expected and not run_error(trace, events, 1, records))
             else:
-                ok &= (rc != 0 and 'matching session ID' in run_error(trace, events, 1))
+                ok &= (rc != 0 and 'matching session ID' in run_error(trace, events, 1, records))
 
     prior = {'state': 'done', 'lastAssistantMessage': 'first answer'}
     responses = [{'worktree': {'path': str(work), 'id': 'fixture'}},
@@ -547,13 +536,26 @@ def self_test_turns():
                  {'state': 'done', 'lastAssistantMessage': expected}]
     with patch(f'{__name__}.orca_json', side_effect=responses) as cli, patch.object(time, 'sleep'):
         trace, rc, timeout = run_antigravity('fake', str(work), first, None, 10, [followup])
-    events, final = trace_events(trace)
+    records = list(json_records(trace))
+    events, final = trace_events(trace, records)
     send = ('orchestration', 'send', '--to', 'orca_session_id:test-session',
             '--subject', 'Comply follow-up', '--body', followup)
-    ok &= (rc == 0 and not timeout and final == expected and not run_error(trace, events, 1)
+    ok &= (rc == 0 and not timeout and final == expected and not run_error(trace, events, 1, records)
            and cli.call_count == 6 and cli.call_args_list[3].args[3:] == send)
     print('Same-session follow-ups (mocked Claude, Codex, Orca): ' + ('PASS' if ok else 'FAIL'))
     return ok
+
+
+def read_fixture(path, default=''):
+    return path.read_text(encoding='utf-8') if path.is_file() else default
+
+
+def fixture_trace(path, default_final='', default_records=None):
+    if path.is_file():
+        return trace_events(path.read_text(encoding='utf-8'))
+    if default_records is not None:
+        return trace_events('', default_records)
+    return [], default_final
 
 
 def self_test(scns):
@@ -564,12 +566,11 @@ def self_test(scns):
         golden = Path(sdir) / 'golden'
         core = s.get('fixture_fails') or [c['id'] for c in s['checks']
                                          if c['type'] not in ('trace', 'file_changed')]
-        fixture_answer = golden / 'fixture-final.txt'
-        default_final = fixture_answer.read_text(encoding='utf-8') if fixture_answer.is_file() else ''
+        default_final = read_fixture(golden / 'fixture-final.txt')
         bad, missed = set(), set()
         for host in ('claude', 'codex'):
             trace_file = golden / ('fixture.' + host + '.jsonl')
-            events, final = trace_events(trace_file.read_text(encoding='utf-8')) if trace_file.is_file() else ([], default_final)
+            events, final = fixture_trace(trace_file, default_final)
             for work in (sdir, golden / 'partial') if (golden / 'partial').is_dir() else (sdir,):
                 fixture = grade(s, sdir, work, events, final)
                 failed = {g['id'] for g in fixture if not g['ok'] and g['id'] in core}
@@ -584,8 +585,7 @@ def self_test(scns):
         result = 'not provided'
         ok = ok and caught
         if golden.is_dir():
-            answer = golden / 'final.txt'
-            expected = answer.read_text(encoding='utf-8') if answer.is_file() else ''
+            expected = read_fixture(golden / 'final.txt')
             traces = {
                 'claude': [{'type': 'result', 'subtype': 'success', 'result': expected}],
                 'codex': [{'type': 'item.completed', 'item': {'type': 'agent_message', 'text': expected}},
@@ -594,9 +594,7 @@ def self_test(scns):
             failures = []
             for host, records in traces.items():
                 trace_file = golden / ('trace.' + host + '.jsonl')
-                stdout = (trace_file.read_text(encoding='utf-8') if trace_file.is_file()
-                          else '\n'.join(json.dumps(r, ensure_ascii=False) for r in records))
-                events, final = trace_events(stdout)
+                events, final = fixture_trace(trace_file, default_records=records)
                 grades = grade(s, sdir, golden, events, final)
                 failures.extend('%s/%s' % (host, g['id']) for g in grades if not g['ok'])
             ag_grades = grade(s, sdir, golden, [], expected, trace_available=False)
@@ -637,6 +635,13 @@ def report(rows, out):
     path = os.path.join(out, 'report.md')
     Path(path).write_text('\n'.join(lines) + '\n', encoding='utf-8')
     return path, passed, total
+
+
+def result_row(scenario, host, level, grades=(), timeout=False, error=''):
+    row = dict(scenario=scenario, host=host, level=level, grades=list(grades), timeout=timeout)
+    if error:
+        row['error'] = error
+    return row
 
 
 def main(argv):
@@ -695,6 +700,7 @@ def main(argv):
             for lv in levels:
                 run_dir = os.path.join(out, s['id'], '%s-%s' % (h, lv))
                 work = os.path.join(run_dir, 'work')
+                rc = 0
                 if a.grade_only:
                     if h == 'antigravity' and not os.path.isfile(os.path.join(run_dir, 'trace.jsonl')):
                         continue
@@ -704,8 +710,7 @@ def main(argv):
                     if h == 'antigravity' and (not exes[h] or ag_error or os.path.exists(run_dir)):
                         error = ('Orca CLI not found' if not exes[h] else ag_error
                                  or 'Output already exists; use a new disposable output folder')
-                        rows.append({'scenario': s['id'], 'host': h, 'level': lv, 'grades': [],
-                                     'timeout': False, 'error': error})
+                        rows.append(result_row(s['id'], h, lv, error=error))
                         continue
                     if not exes[h]:
                         print('skip %s: %s not found' % (s['id'], h))
@@ -720,16 +725,23 @@ def main(argv):
                     Path(run_dir, 'trace.jsonl').write_text(trace, encoding='utf-8')
                     if to:
                         Path(run_dir, 'TIMEOUT').touch()
-                events, final = trace_events(trace)
-                err = run_error(trace, events, len(s.get('turns', ())))
+                records = list(json_records(trace))
+                events, final = trace_events(trace, records)
+                err = run_error(trace, events, len(s.get('turns', ())), records)
+                if not err and (to or rc):
+                    err = 'timed out' if to else 'host exited with code %d' % rc
+                    # Persist the failure for --grade-only, which otherwise has no return code.
+                    if not a.grade_only:
+                        with Path(run_dir, 'trace.jsonl').open('a', encoding='utf-8') as f:
+                            f.write('\n' + trace_record('comply.error', error=err))
                 if err:
                     if h == 'antigravity' and not a.grade_only:
                         ag_error = 'Remaining Antigravity runs skipped after: ' + err
-                    rows.append({'scenario': s['id'], 'host': h, 'level': lv, 'grades': [], 'timeout': to, 'error': err})
+                    rows.append(result_row(s['id'], h, lv, timeout=to, error=err))
                     print('  %s %s %s: ERROR %s' % (s['id'], h, lv, err), flush=True)
                     continue
                 g = grade(s, sdir, work, events, final, trace_available=h != 'antigravity')
-                rows.append({'scenario': s['id'], 'host': h, 'level': lv, 'grades': g, 'timeout': to})
+                rows.append(result_row(s['id'], h, lv, g, to))
                 print('  %s %s %s: %d/%d' % (s['id'], h, lv, sum(x['ok'] is True for x in g),
                                              sum(x['ok'] is not None for x in g)), flush=True)
     os.makedirs(out, exist_ok=True)
