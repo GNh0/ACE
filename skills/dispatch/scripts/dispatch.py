@@ -74,6 +74,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 sys.dont_write_bytecode = True
@@ -509,8 +510,9 @@ def register_run(pieces, timeout):
                         os.remove(path)
             except (OSError, ValueError, AttributeError):
                 pass
-        path = os.path.join(ACTIVE_DIR, '%d-%d.json' % (os.getpid(), int(now * 1000)))
-        with open(path, 'w', encoding='utf-8') as f:
+        # unique even for two runs registered by one process in the same millisecond
+        path = os.path.join(ACTIVE_DIR, '%d-%d-%s.json' % (os.getpid(), int(now * 1000), uuid.uuid4().hex[:8]))
+        with open(path, 'x', encoding='utf-8') as f:
             json.dump({'until': now + timeout + 600, 'pieces': [
                 {'dir': os.path.normcase(p['dir']), 'files': p.get('files') or []}
                 for p in pieces if not p.get('read_only') and p.get('dir')]}, f)
