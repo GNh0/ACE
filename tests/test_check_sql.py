@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'skills/sql/scripts'))
 import check_sql as ck
 import make_rollback_test as rollback
+import make_compare_test as compare
 
 N_LITERAL = "N'…' 리터럴 없음"
 CONCAT = 'CONCAT( 없음(문자열은 +로 잇는다)'
@@ -117,6 +118,25 @@ class CheckSqlTests(unittest.TestCase):
         self.assertNotRegex(draft, '[가-힣]')
         with self.assertRaisesRegex(ValueError, 'CREATE/ALTER PROCEDURE was not found'):
             rollback.parse('SELECT 1;')
+
+    def test_rollback_draft_stops_when_the_procedure_ends_the_transaction(self):
+        definition = ("CREATE PROCEDURE SP_FIXTURE_SAVE\n @WORKTYPE VARCHAR(10), @KEY INT\nAS\n"
+                      "IF @WORKTYPE = 'NEW' INSERT INTO FIXTURE_T (X) VALUES (@KEY);\n"
+                      "IF @WORKTYPE = 'EDIT' UPDATE FIXTURE_T SET X = @KEY WHERE X = 1;")
+        draft = rollback.build(rollback.parse(definition), 'fixture.sql')
+        exec_lines = [i for i, line in enumerate(draft.splitlines()) if line.strip().startswith('EXEC ')]
+        self.assertEqual(len(exec_lines), 2)
+        lines = draft.splitlines()
+        for i in exec_lines:
+            following = '\n'.join(lines[i:i + 6])
+            self.assertIn('IF @@TRANCOUNT <= @TRANCOUNT', following)
+
+    def test_compare_batch_checks_lost_transactions_and_labels_non_matches(self):
+        spec = {'setup': 'DECLARE @A INT = 1;', 'cases': [{'name': 'T1', 'sql': 'EXEC @PROC @A = @A;'}]}
+        batch = compare.build('dbo.SP_FIXTURE_SAVE', 'CREATE PROCEDURE dbo.SP_FIXTURE_SAVE @A INT AS SELECT @A;', spec)
+        self.assertIn("IF @@TRANCOUNT = 0 RAISERROR('LOST TRAN", batch)
+        for label in ("'MISSING'", "'NO SNAPSHOT'", "'SAME ERROR'", 'LEFT JOIN @V_R N'):
+            self.assertIn(label, batch)
 
 
 if __name__ == '__main__':

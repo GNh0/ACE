@@ -12,7 +12,7 @@ cases.json:
    "cases": [{"name": "T1.NEW",
               "sql": "EXEC @PROC @WORKTYPE = 'NEW', @ORGDIV = '01', @XML_XM210T = @XML, @OUTPUT = @OUT OUTPUT;",
               "snapshot": "SELECT A.SEQ2, A.QTY FROM XM210T A … FOR XML RAW('R')"}]}
-`@PROC` in a case is the procedure under test. EXEC arguments must be variables or literals (no expressions):
+"setup" runs outside the test transactions, so it must only declare and read. `@PROC` in a case is the procedure under test. EXEC arguments must be variables or literals (no expressions):
 build values in "setup" or at the start of a case. Batch locals are prefixed `@V_` so they never collide with
 the SP's parameter names. Run it on a development DB; the live-DB guard blocks it elsewhere.
 """
@@ -66,6 +66,7 @@ def build(sp, new_text, spec):
                 '    BEGIN TRAN;',
                 '    BEGIN TRY',
                 '        ' + sql.strip(),
+                "        IF @@TRANCOUNT = 0 RAISERROR('LOST TRAN: the procedure rolled back the test transaction', 16, 1);",
                 '        SET @V_SNAP = (%s);' % c.get('snapshot', "SELECT 'NO SNAPSHOT'").strip().rstrip(';'),
                 "        INSERT INTO @V_R VALUES (@V_PROC, %s, ISNULL(@V_SNAP, 'NO ROWS'));" % lit(c['name']),
                 '    END TRY',
@@ -76,14 +77,18 @@ def build(sp, new_text, spec):
     out += ['    SET @V_I += 1;',
             'END',
             'DROP PROCEDURE %s;' % tmp,
-            "SELECT O.TEST, CASE WHEN O.VAL = N.VAL THEN 'SAME' ELSE 'DIFF' END AS CMP",
+            "SELECT O.TEST",
+            "     , CASE WHEN N.VAL IS NULL THEN 'MISSING'",
+            "            WHEN O.VAL = 'NO SNAPSHOT' THEN 'NO SNAPSHOT'",
+            "            WHEN O.VAL LIKE 'ERR %' AND O.VAL = N.VAL THEN 'SAME ERROR'",
+            "            WHEN O.VAL = N.VAL THEN 'SAME' ELSE 'DIFF' END AS CMP",
             '     , LEFT(O.VAL, 900) AS OLD_VAL',
             "     , CASE WHEN O.VAL = N.VAL THEN '' ELSE LEFT(N.VAL, 900) END AS NEW_VAL",
             '     , @@TRANCOUNT AS TRANCNT',
             'FROM @V_R O',
-            '        INNER JOIN @V_R N',
-            '                ON N.TEST = O.TEST',
-            '               AND N.PROCNM = %s' % lit(tmp),
+            '        LEFT JOIN @V_R N',
+            '               ON N.TEST = O.TEST',
+            '              AND N.PROCNM = %s' % lit(tmp),
             'WHERE O.PROCNM = %s;' % lit(sp)]
     return '\n'.join(x for x in out if x != '')
 

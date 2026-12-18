@@ -186,6 +186,8 @@ def build(info, src):
          '--   - Run only on a non-protected development DB. Do not run on a protected or unknown DB.',
          '--   - Do not set XACT_ABORT ON. Use one short batch and do not leave a transaction open.',
          '--   - Wrap expected-error scenarios in their own inner TRY/CATCH.',
+         '--   - A procedure whose CATCH runs ROLLBACK ends this test transaction too. Each EXEC is followed by a',
+         '--     @@TRANCOUNT check that stops the batch; rows it wrote after its ROLLBACK (e.g. an error log) stay committed.',
          '--   - Invalid table or column names can bypass CATCH and leave a transaction open. Check XML source SELECTs first.',
          '--     After an interruption, run IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; on the same connection.',
          '--   - Recheck row counts outside the transaction and compare them to the initial counts.',
@@ -237,7 +239,9 @@ def build(info, src):
         L.append('    EXEC %s %s' % (info['name'], args[0]))
         L += ['    %s, %s' % (' ' * (len(info['name']) + 4), a) for a in args[1:]]
         L[-1] += ';'
-        L.append('')
+        L += ['    IF @@TRANCOUNT <= @TRANCOUNT  -- the procedure rolled back the test transaction; later steps would commit',
+              "        RAISERROR('Test transaction lost after WORKTYPE = %s. Stopping; check rows the procedure wrote after its ROLLBACK (for example its error log).', 16, 1);" % w,
+              '']
         L += snapshot('%d.%s' % (n, w), tg, 4)
         L.append('    -- TODO: Add a snapshot of quantities, amounts, keys and audit stamps to @RESULT.')
         L.append('')
