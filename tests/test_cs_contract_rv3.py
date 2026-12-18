@@ -142,6 +142,16 @@ class UnsureIsCheckTests(unittest.TestCase):
             '            db.SaveTrn("sp_XX990100_SAVE", ps);'))
         self.assertEqual(rows['2, 3'], 'check')  # slot 1 never set where the tool can see it
 
+    def test_unsettled_slot_keeps_the_original_parameter(self):
+        for assignment in ('ps[i] = p;', 'if (flag) ps[0] = p;', 'ps[0] = Lookup();'):
+            code = self.code(screen(
+                'var ps = new DbParameter[] { new DbParameter("@USERID", u) };\n'
+                'var p = new DbParameter("@OTHER", 1);\n' + assignment +
+                '\ndb.SaveTrn("sp_XX990100_SAVE", ps);'))
+            call = code['sp_calls'][0]
+            self.assertEqual([p['name'] for p in call['params']], ['@USERID'], assignment)
+            self.assertIn('set at line', call['unresolved_args'][0]['issue'])
+
     def test_value_changed_after_add_is_followed(self):
         o = self.code(screen(
             '            var ps = new List<DbParameter>();\n            var p = new DbParameter("@USERID", u);\n'

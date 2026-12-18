@@ -1,12 +1,10 @@
-"""Token and member structure of a C# file, for outline tools (no build, no runtime claims).
-
-mask_cs(src)        comments and preprocessor lines → spaces, literal contents → '_' (offsets kept); string spans;
-                    #if/#elif/#else sections with their condition
-Source(raw)         tokens over the masked text, bracket matching, line lookup
-structure(src)      types, methods (incl. expression-bodied and local functions) and conditional regions
-"""
-import bisect
+"""Token and member structure of C# source."""
+import os
 import re
+import sys
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../../sql/scripts')))
+from ace_lang import SourceText
 
 CONTROL = {'if', 'for', 'foreach', 'while', 'switch', 'catch', 'using', 'lock', 'fixed', 'else', 'do', 'try',
            'finally', 'checked', 'unchecked', 'unsafe', 'get', 'set', 'init', 'add', 'remove'}
@@ -20,6 +18,10 @@ TOKEN = re.compile(r'\s+|@?(?:[A-Za-z_]|[^\x00-\x7f\s])(?:\w|[^\x00-\x7f\s])*|0[
                    r'\.\d+\w*|=>|==|!=|<=|>=|&&|\|\||\?\?=?|\?\.|\+\+|--|[+\-*/%&|^]=|<<=?|::|.', re.S)
 
 
+# Prefixes use the same eight-character lookahead as interpolated strings inside holes.
+SPECIAL = re.compile(r"""//|/\*|[$@]{0,7}"|'|^[^\S\n]*#""", re.M)
+
+
 def mask_cs(src):
     """(masked text, {start: (end, content_start, content_end)} for string and char literals,
     [(start, end, condition)] for #if/#elif/#else sections)."""
@@ -27,13 +29,12 @@ def mask_cs(src):
     regions, open_ = [], []  # (start, end, condition) of #if/#elif/#else sections; open: [start, condition]
 
     def blank(a, b, ch):
-        for k in range(a, b):
-            if out[k] != '\n':
-                out[k] = ch
-    line_start = True
-    while i < n:
-        c = src[i]
-        if line_start and c == '#':
+        out[a:b] = re.sub('.', ch, src[a:b])
+
+    while match := SPECIAL.search(src, i):
+        i = match.start()
+        if match.group().endswith('#'):
+            i = match.end() - 1
             j = src.find('\n', i)
             j = n if j < 0 else j
             m = re.match(r'#\s*(if|elif|else|endif)\b\s*([^/\n]*)', src[i:j])
@@ -50,14 +51,7 @@ def mask_cs(src):
                     open_.append([j, cond])
             blank(i, j, ' ')
             i = j
-            continue
-        if c == '\n':
-            line_start = True
-            i += 1
-            continue
-        if not c.isspace():
-            line_start = False
-        if src.startswith('//', i):
+        elif src.startswith('//', i):
             j = src.find('\n', i)
             j = n if j < 0 else j
             blank(i, j, ' ')
@@ -67,24 +61,25 @@ def mask_cs(src):
             j = n if j < 0 else j + 2
             blank(i, j, ' ')
             i = j
-        elif c == '"' or (c in '$@' and re.match(r'[$@]+"', src[i:i + 8])):
-            end, a, b = string_end(src, i)
+        else:
+            if src[i] == "'":
+                a = i + 1
+                b = char_end(src, a)
+                end = b + 1 if b < n and src[b] == "'" else b
+            else:
+                end, a, b = string_end(src, i)
             blank(a, b, '_')
             spans[i] = (end, a, b)
             i = end
-        elif c == "'":
-            j = i + 1
-            while j < n and src[j] not in "'\n":
-                j += 2 if src[j] == '\\' else 1
-            j = min(j, n)
-            blank(i + 1, j, '_')
-            spans[i] = (min(j + 1, n) if j < n and src[j] == "'" else j, i + 1, j)
-            i = spans[i][0]
-        else:
-            i += 1
     for start, cond in open_:
         regions.append((start, n, cond))
     return ''.join(out), spans, regions
+
+
+def char_end(src, j):
+    while j < len(src) and src[j] not in "'\n":
+        j += 2 if src[j] == '\\' else 1
+    return min(j, len(src))
 
 
 def string_end(src, i):
@@ -138,10 +133,7 @@ def hole_end(src, k):
             k = string_end(src, k)[0]
             continue
         if c == "'":
-            k += 1
-            while k < n and src[k] not in "'\n":
-                k += 2 if src[k] == '\\' else 1
-            k += 1
+            k = char_end(src, k + 1) + 1
             continue
         if c == '{':
             depth += 1
@@ -192,27 +184,31 @@ class Tok(object):
         return '%s@%d' % (self.text, self.start)
 
 
-class Source(object):
+class Source(SourceText):
     def __init__(self, raw):
-        self.raw = raw.replace('\r\n', '\n')
+        super().__init__(raw.replace('\r\n', '\n'))
         try:
             self.code, self.spans, self.regions = mask_cs(self.raw)
         except RecursionError:
             raise ValueError('string literals nested too deeply to read')
-        self.newlines = [i for i, c in enumerate(self.raw) if c == '\n']
         self.toks = tokenize(self.raw, self.code, self.spans)
         self.match = brackets(self.toks)
+        self._args = {}
 
-    def line(self, pos):
-        return bisect.bisect_left(self.newlines, pos) + 1
+    def single_id(self, a, b):
+        return b == a + 1 and self.toks[a].kind == 'id'
 
+    def literal(self, a, b):
+        return self.toks[a].value if b == a + 1 and self.toks[a].kind == 'str' else None
+
+    def first_string(self, args):
+        return self.literal(*args[0]) if args else None
     def text(self, a, b):
         """Raw tokens a..b-1 as one line, comments removed."""
         if a >= b:
             return ''
         s, e = self.toks[a].start, self.toks[b - 1].end
-        return ' '.join(''.join(' ' if c == ' ' and r not in ' \t\n' else r
-                                for c, r in zip(self.code[s:e], self.raw[s:e])).split())
+        return ' '.join(super().text(s, e).split())
 
     def generic_end(self, i):
         """Index after the `>` closing type arguments `<…>` at i when a call `(` follows them, else None
@@ -239,8 +235,7 @@ class Source(object):
         toks, n = self.toks, len(self.toks)
         if k + 1 < n and toks[k + 1].text == '(':
             return k + 1
-        g = self.generic_end(k + 1)
-        return g if g is not None else None
+        return self.generic_end(k + 1)
 
     def end_of(self, i):
         """Token index after the expression starting at i (stops at ; , ) ] } at its own level)."""
@@ -262,14 +257,16 @@ class Source(object):
 
     def args(self, open_i):
         """[(a, b)] token ranges of the comma-separated items inside the bracket at open_i."""
-        close_i = self.match.get(open_i, len(self.toks) - 1)
-        out, a = [], open_i + 1
-        while a < close_i:
-            b = self.end_of(a)
-            b = min(b, close_i)
-            out.append((a, b))
-            a = b + 1
-        return [x for x in out if x[0] < x[1]]
+        if open_i not in self._args:
+            close = self.match.get(open_i, len(self.toks) - 1)
+            out, a = [], open_i + 1
+            while a < close:
+                b = min(self.end_of(a), close)
+                if a < b:
+                    out.append((a, b))
+                a = b + 1
+            self._args[open_i] = out
+        return self._args[open_i]
 
 
 def tokenize(raw, code, spans):
@@ -395,6 +392,16 @@ def method_params(src, p):
     return out
 
 
+def method_record(src, i, header, ctx, start=0):
+    token = src.toks[i]
+    name = token.text
+    if ctx[0] == 'property':
+        name = '%s.%s' % (ctx[1]['name'], name)
+    elif i > start and src.toks[i - 1].text == 'operator':
+        name = 'operator ' + name
+    return {'name': name, 'line': src.line(token.start), '_start': token.start,
+            'params': method_params(src, header[1]) if header else []}
+
 def structure(src):
     """{'types', 'methods', 'branches'}: methods carry start/end offsets, body token range, line range."""
     toks, n = src.toks, len(src.toks)
@@ -434,14 +441,9 @@ def structure(src):
                 method_header(src, start, i, kind, (stack[-1][1] or {}).get('name'))
             name_i = h[0] if h else (None if local else member_name(src, start, i, kind))
             if name_i is not None:
-                e = src.end_of(i + 1)
-                name = toks[name_i].text if kind != 'property' else '%s.%s' % (stack[-1][1]['name'], toks[name_i].text)
-                if kind != 'property' and name_i > 0 and toks[name_i - 1].text == 'operator':
-                    name = 'operator ' + name
-                rec = {'name': name, 'line': src.line(toks[name_i].start), '_start': toks[name_i].start,
-                       '_end': toks[min(e, n - 1)].end, 'end_line': src.line(toks[min(e, n - 1)].start),
-                       'params': method_params(src, h[1]) if h else [], 'expression_bodied': True}
-                methods.append(rec)
+                end = toks[min(src.end_of(i + 1), n - 1)]
+                rec = method_record(src, name_i, h, stack[-1])
+                methods.append(dict(rec, _end=end.end, end_line=src.line(end.start), expression_bodied=True))
         elif t.kind == 'id' and t.text in ('if', 'while', 'for', 'foreach', 'else') and paren == 0:
             j = src.match.get(i + 1, i) + 1 if t.text != 'else' and i + 1 < n and toks[i + 1].text == '(' else i + 1
             if j < n and toks[j].text != '{' and not (t.text == 'else' and toks[j].text == 'if'):
@@ -499,15 +501,13 @@ def classify(src, a, i, paren, ctx, types, methods, branches):
         return ('namespace' if kw == 'namespace' else 'type'), rec
     h = method_header(src, a, i, ctx[0], (ctx[1] or {}).get('name') if ctx[0] == 'type' else None)
     if h and ctx[0] in ('type', 'method', 'block'):
-        oper = h[0] > a and toks[h[0] - 1].text == 'operator'
-        rec = {'name': ('operator ' if oper else '') + toks[h[0]].text, 'line': src.line(toks[h[0]].start), '_start': toks[h[0]].start,
-               'params': method_params(src, h[1])}
-        methods.append(rec)
-        return 'method', rec
-    if ctx[0] == 'property' and words and words[-1] in ACCESSORS:
+        rec = method_record(src, h[0], h, ctx, a)
+    elif ctx[0] == 'property' and words and words[-1] in ACCESSORS:
         k = max(k for k in range(a2, i) if toks[k].text == words[-1])
-        rec = {'name': '%s.%s' % (ctx[1]['name'], words[-1]), 'line': src.line(toks[k].start),
-               '_start': toks[k].start, 'params': []}
+        rec = method_record(src, k, None, ctx)
+    else:
+        rec = None
+    if rec:
         methods.append(rec)
         return 'method', rec
     if ctx[0] == 'type':

@@ -11,7 +11,6 @@ null, the XML each parameter carries (builder, table, TableName set before the b
 The ace MCP server serves these as `cs_outline` and `cs_field_usage`.
 """
 import bisect
-import json
 import os
 import re
 import sys
@@ -117,11 +116,12 @@ class Code(object):
         self.local_names = {m['name'] for m in self.meths}
         self.dead = [(a, b) for a, b, c in src.regions if region_kind(c) == 'dead']
         maybe = [(a, b) for a, b, c in src.regions if region_kind(c) == 'maybe']
-        self.spans = Spans(P.branch_spans(self.st) + self.lambda_spans() + maybe)
+        starts = [t.start for t in src.toks]
+        self.spans = Spans(P.branch_spans(self.st) + self.lambda_spans(starts) + maybe)
         self.seg_starts, self.seg_owners = self.segments()
-        self.headers = self.parameter_lists()
-        self.events = {}
-        self.builders = []
+        self.headers = self.parameter_lists(starts)
+        self.events, self.scopes = {}, {}
+        self.calls, self.builders = [], []
         self.explained = set()
         self.odd_table_names = []  # TableName set on an expression, not a variable (`ds.Tables[0].TableName =`)
         self.collect()
@@ -151,10 +151,9 @@ class Code(object):
         inside = [t for t in self.types if t['_start'] <= pos < t['_end']]
         return inside[-1] if inside else None
 
-    def parameter_lists(self):
+    def parameter_lists(self, starts):
         """Sorted (start, end) of method parameter lists: `string key = null` there is a default, not code."""
         src, toks = self.src, self.src.toks
-        starts = [t.start for t in toks]
         out = []
         for m in self.meths:
             i = bisect.bisect_left(starts, m['_start'])
@@ -170,11 +169,10 @@ class Code(object):
     def in_dead(self, pos):
         return any(a <= pos < b for a, b in self.dead)
 
-    def lambda_spans(self):
+    def lambda_spans(self, starts):
         """Bodies of lambdas and anonymous methods: they run when called, not where they are written."""
         src, toks = self.src, self.src.toks
         n, out, own = len(toks), [], set()
-        starts = [t.start for t in toks]
         for m in self.st['methods']:
             if m.get('expression_bodied'):
                 i = bisect.bisect_left(starts, m['_start'])
@@ -207,24 +205,47 @@ class Code(object):
         pos = self.src.toks[i].start
         if self.in_dead(pos):
             return None
-        self.events.setdefault(var, []).append({'kind': kind, 'var': var, 'pos': pos, 'line': self.src.line(pos),
-                                                'method': self.method_at(pos), 'payload': payload})
-        return None
+        meth = self.method_at(pos)
+        event = dict(kind=kind, var=var, pos=pos, line=self.src.line(pos), method=meth, payload=payload)
+        self.events.setdefault(var, []).append(event)
+        owner = meth if meth is not None else self.type_at(pos)
+        self.scopes.setdefault((var, id(owner)), []).append(event)
 
     def touch(self, var, i, how, text, target=None):
         self.add('touched', var, i, {'how': how, 'text': text, 'target': target})
 
-    # --- constructions -------------------------------------------------------------------------------------------
+    def arg_var(self, a, b, *, collection=False, strict=True):
+        """Variable token of x, this.x or a list conversion. A read need not be a complete call."""
+        toks = self.src.toks
+        if self.src.single_id(a, b):
+            return a
+        if b - a == 3 and toks[a].text == 'this' and toks[a + 1].text == '.':
+            return a + 2
+        if (collection and b - a == 5 and toks[a].kind == 'id' and toks[a + 1].text == '.'
+                and toks[a + 2].text in ('ToArray', 'ToList') and (not strict or toks[a + 3].text == '(')):
+            return a
+
+    def complete(self, a, b):
+        c = self.construction(a)
+        return c[:2] if c and c[2] == b else None
+
+    def list_item(self, a, b):
+        c = self.complete(a, b)
+        if c and c[0] == 'param':
+            return c
+        if self.src.single_id(a, b):
+            self.explained.add(a)
+            return 'var', self.src.toks[a].text
     def construction(self, i):
         """`new …` at token i → (kind, payload, end index) or None. Kinds: param, list, table."""
         src, toks = self.src, self.src.toks
         n = len(toks)
         if i >= n or toks[i].text != 'new':
             return None
-        j, names = i + 1, []
+        j, tname = i + 1, ''
         while j < n and (toks[j].kind == 'id' or toks[j].text in ('.', '::')):
             if toks[j].kind == 'id':
-                names.append(toks[j].text)
+                tname = toks[j].text
             j += 1
         generic = ''
         if j < n and toks[j].text == '<':
@@ -235,32 +256,23 @@ class Code(object):
                 if depth == 0:
                     break
             generic = src.text(g0 + 1, j - 1)
-        tname = names[-1] if names else ''
-        if j < n and toks[j].text == '[':  # array: new T[] { … } / new T[n] / new[] { … }
-            close = src.match.get(j, n - 1)
-            if close + 1 < n and toks[close + 1].text == '{':
-                items = self.items(close + 1)
-                if tname.endswith('Parameter') or (not tname and any(x[0] == 'param' for x in items[0])):
-                    return 'list', items, src.match.get(close + 1, n - 1) + 1
-                return None
-            return ('list', ([], False), close + 1) if tname.endswith('Parameter') else None
-        if tname == 'List' and 'Parameter' in generic:
-            end, items, partial = j, [], False
-            if j < n and toks[j].text == '(':
-                partial = bool(src.args(j))  # copied from another collection
-                end = src.match.get(j, n - 1) + 1
+        array = j < n and toks[j].text == '['
+        call = j < n and toks[j].text == '('
+        end = src.match.get(j, n - 1) + 1 if array or call else j
+        if array or (tname == 'List' and 'Parameter' in generic):
+            # A collection constructor can copy unknown items in addition to its initializer.
+            copied = call and bool(src.args(j))
+            items, partial = [], False
             if end < n and toks[end].text == '{':
-                got, part2 = self.items(end)
-                items, partial = got, partial or part2
+                items, partial = self.items(end)
                 end = src.match.get(end, n - 1) + 1
-            return 'list', (items, partial), end
-        if j < n and toks[j].text == '(' and tname.endswith('Parameter'):
+            if array and not tname.endswith('Parameter') and (tname or not any(k == 'param' for k, _ in items)):
+                return None
+            return 'list', (items, copied or partial), end
+        if call and tname.endswith('Parameter'):
             return self.param(i, j)
-        if j < n and toks[j].text == '(' and tname == 'DataTable':
-            args = src.args(j)
-            lit = toks[args[0][0]].value if args and args[0][1] - args[0][0] == 1 and toks[args[0][0]].kind == 'str' \
-                else None
-            return 'table', lit, src.match.get(j, n - 1) + 1
+        if call and tname == 'DataTable':
+            return 'table', src.first_string(src.args(j)), end
         return None
 
     def param(self, i, j):
@@ -268,9 +280,8 @@ class Code(object):
         n = len(toks)
         close = src.match.get(j, n - 1)
         args = src.args(j)
-        name = None
-        if args and args[0][1] - args[0][0] == 1 and toks[args[0][0]].kind == 'str':
-            name = '@' + toks[args[0][0]].value.lstrip('@').upper()
+        literal = src.first_string(args)
+        name = '@' + literal.lstrip('@').upper() if literal is not None else None
         texts = [src.text(a, b) for a, b in args]
         end, init = close + 1, []
         if end < n and toks[end].text == '{':
@@ -284,36 +295,31 @@ class Code(object):
             if m:
                 direction = DIRECTION[m.group(1)]
         for a, b in init:  # an object initializer runs after the constructor: its Value and name win
-            if toks[a].text == 'Value' and a + 1 < b and toks[a + 1].text == '=':
+            if a + 1 >= b or toks[a + 1].text != '=':
+                continue
+            if toks[a].text == 'Value':
                 value, value_tok = src.text(a + 2, b), (a + 2, b)
-            elif toks[a].text == 'ParameterName' and a + 1 < b and toks[a + 1].text == '=':
-                lit = b - a == 3 and toks[a + 2].kind == 'str'
-                name = '@' + toks[a + 2].value.lstrip('@').upper() if lit else None
+            elif toks[a].text == 'ParameterName':
+                literal = src.literal(a + 2, b)
+                name = '@' + literal.lstrip('@').upper() if literal is not None else None
                 texts[:1] = [src.text(a + 2, b)]
-        if value_tok and value_tok[1] - value_tok[0] == 1 and toks[value_tok[0]].kind == 'id':
-            self.explained.add(value_tok[0])
-        p = {'name': name, 'value': None if direction in ('output', 'return') else value, 'direction': direction,
-             'line': src.line(toks[i].start), '_value_tok': value_tok, '_at': toks[i].start}
+        p = self.parameter(i, name, value, value_tok, direction)
         if name is None:
             p['name_text'] = texts[0] if texts else ''
         return 'param', p, end
 
+    def parameter(self, i, name, value, span, direction='input'):
+        if span and self.src.single_id(*span):
+            self.explained.add(span[0])
+        pos = self.src.toks[i].start
+        return dict(name=name, value=None if direction in ('output', 'return') else value, direction=direction,
+                    line=self.src.line(pos), _value_tok=span, _at=pos)
+
     def items(self, brace):
         """Items of an initializer `{ … }`: ([(kind, payload)], partial); a variable item is ('var', name)."""
-        src, toks = self.src, self.src.toks
-        out, partial = [], False
-        for a, b in src.args(brace):
-            c = self.construction(a)
-            if c and c[0] == 'param' and c[2] == b:
-                out.append(('param', c[1]))
-            elif b - a == 1 and toks[a].kind == 'id':
-                out.append(('var', toks[a].text))
-                self.explained.add(a)
-            else:
-                partial = True
-        return out, partial
+        items = [self.list_item(a, b) for a, b in self.src.args(brace)]
+        return [item for item in items if item], None in items
 
-    # --- events --------------------------------------------------------------------------------------------------
     def rhs(self, var, i, a, b):
         """Record what `var = toks[a:b]` assigns."""
         src, toks = self.src, self.src.toks
@@ -324,8 +330,8 @@ class Code(object):
             return self.add('assign', var, i, {'null': False, 'text': ''})
         if b - a == 1 and toks[a].text == 'null':
             return self.add('assign', var, i, {'null': True})
-        c = self.construction(a)
-        if c and c[2] == b:
+        c = self.complete(a, b)
+        if c:
             return self.add(c[0], var, i, c[1])
         if toks[a].text == '{' and src.match.get(a) == b - 1:  # `T[] x = { … }` array initializer
             items = self.items(a)
@@ -338,7 +344,7 @@ class Code(object):
                 return self.add('xml', var, i, self.builder(name, args, a))
             if name in ALIAS_OPS and '.' in chain:
                 return self.add('alias', var, i, chain.rsplit('.', 1)[0])
-        if b - a == 1 and toks[a].kind == 'id':  # `t = dt`: both names hold one object from here on
+        if src.single_id(a, b):  # both names hold one object from here on
             self.explained.add(a)
             self.touch(toks[a].text, a, 'alias', '%s aliased as %s (line %d)' % (toks[a].text, var,
                                                                               src.line(toks[a].start)), var)
@@ -360,13 +366,8 @@ class Code(object):
     def builder(self, name, paren, a):
         src, toks = self.src, self.src.toks
         args = src.args(paren)
-        table = None
-        if args:
-            x, y = args[0]
-            if y - x == 1 and toks[x].kind == 'id':
-                table = toks[x].text
-            elif y - x == 3 and toks[x].text == 'this' and toks[x + 1].text == '.':
-                table = toks[x + 2].text
+        i = self.arg_var(*args[0]) if args else None
+        table = toks[i].text if i is not None else None
         text = src.text(paren + 1, src.match.get(paren, len(toks) - 1))
         states = [s for s in ('Added', 'Modified', 'Deleted', 'Unchanged') if 'DataRowState.' + s in text]
         name_arg = next((toks[x].value for x, y in args[1:] if y - x == 1 and toks[x].kind == 'str'), None)
@@ -404,7 +405,8 @@ class Code(object):
             paren = src.call_paren(k)
             if paren is None or t.text in CONTROL_WORDS:
                 continue
-            if is_xml_name(t.text) and not (k > 0 and toks[k - 1].text == 'new') and not self.in_dead(t.start):
+            created = k > 0 and toks[k - 1].text == 'new'
+            if is_xml_name(t.text) and not created and not self.in_dead(t.start):
                 self.builders.append(self.builder(t.text, paren, k))
             if k >= 2 and toks[k - 1].text in ('.', '?.') and toks[k - 2].kind == 'id':
                 obj, j = receiver(src, k - 2)
@@ -415,16 +417,17 @@ class Code(object):
                     elif t.text in READ_OPS:
                         self.explained.add(self.var_token(j))
             args = src.args(paren)
-            if args and args[0][1] - args[0][0] == 1 and toks[args[0][0]].kind == 'str' and \
-                    OBJECT_NAME.match(toks[args[0][0]].value or '') and t.text not in self.local_names:
-                for a, b in args[1:]:  # a database call only reads its arguments
-                    if b - a == 1 and toks[a].kind == 'id':
-                        self.explained.add(a)
-                    elif b - a == 3 and toks[a].text == 'this' and toks[a + 1].text == '.':
-                        self.explained.add(a + 2)
-                    elif b - a == 5 and toks[a].kind == 'id' and toks[a + 1].text == '.' and \
-                            toks[a + 2].text in ('ToArray', 'ToList'):
-                        self.explained.add(a)
+            lit = src.first_string(args)
+            if not lit or not OBJECT_NAME.match(lit):
+                continue
+            # Resolve after account(): a later pass can still mark an argument as touched.
+            if not created or t.text.endswith('Command'):
+                self.calls.append((k, args, lit))
+            if t.text not in self.local_names:
+                for a, b in args[1:]:
+                    var = self.arg_var(a, b, collection=True, strict=False)
+                    if var is not None:
+                        self.explained.add(var)
 
     def assignment(self, k, rmatch):
         src, toks = self.src, self.src.toks
@@ -446,50 +449,45 @@ class Code(object):
             var_i = self.var_token(j)
             self.explained.add(var_i)
             if member == 'Value':
-                if b - (k + 1) == 1 and toks[k + 1].kind == 'id':
+                if src.single_id(k + 1, b):
                     self.explained.add(k + 1)
                 return self.add('value', obj, k, {'text': src.text(k + 1, b), 'range': (k + 1, b)})
             if member == 'Direction':
                 m = re.search(r'ParameterDirection\.(\w+)', src.text(k + 1, b))
                 return self.add('direction', obj, k, DIRECTION.get(m.group(1), 'input') if m else None)
             if member == 'TableName':
-                lit = toks[k + 1].value if b - k == 2 and toks[k + 1].kind == 'str' else None
-                return self.add('table_name', obj, k, lit)
+                return self.add('table_name', obj, k, src.literal(k + 1, b))
             if member not in HARMLESS_PROPS:
                 self.touch(obj, var_i, 'member', '%s.%s set (line %d)' % (obj, member, src.line(toks[k].start)))
             return None
-        if lhs.text == ']' and k - 1 in rmatch and rmatch[k - 1] > 0 and toks[rmatch[k - 1] - 1].kind == 'id':
-            open_i = rmatch[k - 1]
-            obj, j = receiver(src, open_i - 1)
-            if '.' in obj:
-                return None
-            self.explained.add(self.var_token(j))
-            idx = self.literal_index(open_i)
-            c = self.construction(k + 1)
-            if c and c[0] == 'param' and c[2] == b:
-                return self.add('slot', obj, k, (idx, ('param', c[1])))
-            if b - (k + 1) == 1 and toks[k + 1].kind == 'id':
-                self.explained.add(k + 1)
-                return self.add('slot', obj, k, (idx, ('var', toks[k + 1].text)))
-            return self.add('slot', obj, k, (idx, None))
+        slot = self.slot(k - 1, rmatch)
+        if slot:
+            obj, _, idx = slot
+            return self.add('slot', obj, k, (idx, self.list_item(k + 1, b)))
+
+    def slot(self, close, rmatch):
+        toks = self.src.toks
+        start = rmatch.get(close, 0)
+        if toks[close].text == ']' and start > 0 and toks[start - 1].kind == 'id':
+            obj, j = receiver(self.src, start - 1)
+            if '.' not in obj:
+                var = self.var_token(j)
+                self.explained.add(var)
+                return obj, var, self.literal_index(start)
         return None
 
     def element_member(self, k, member, close_i, rmatch, b):
         """`x[i].Value = …`, and assignments to a member of an element or an expression."""
         src, toks = self.src, self.src.toks
         line = src.line(toks[k].start)
-        if toks[close_i].text == ']' and close_i in rmatch and rmatch[close_i] > 0 and \
-                toks[rmatch[close_i] - 1].kind == 'id':
-            open_i = rmatch[close_i]
-            obj, j = receiver(src, open_i - 1)
-            if '.' not in obj:
-                var_i = self.var_token(j)
-                self.explained.add(var_i)
-                if member == 'Value':
-                    return self.add('slot_value', obj, k, (self.literal_index(open_i),
-                                                           {'text': src.text(k + 1, b), 'range': (k + 1, b)}))
-                if member not in HARMLESS_PROPS and member != 'TableName':
-                    return self.touch(obj, var_i, 'member', '%s[…].%s set (line %d)' % (obj, member, line))
+        slot = self.slot(close_i, rmatch)
+        if slot:
+            obj, var_i, idx = slot
+            if member == 'Value':
+                value = {'text': src.text(k + 1, b), 'range': (k + 1, b)}
+                return self.add('slot_value', obj, k, (idx, value))
+            if member not in HARMLESS_PROPS and member != 'TableName':
+                return self.touch(obj, var_i, 'member', '%s[…].%s set (line %d)' % (obj, member, line))
         if toks[close_i].text == ')' and close_i in rmatch and member not in HARMLESS_PROPS:
             c = rmatch[close_i] - 1  # `x.Find(…).Value =`, `x.First().TableName =`: a member of what x hands out
             if c >= 0 and toks[c].text == '>':
@@ -517,52 +515,42 @@ class Code(object):
         if op == 'Insert':
             args = args[1:]
         if op == 'AddRange':
-            if len(args) == 1:
-                c = self.construction(args[0][0])
-                if c and c[0] == 'list' and c[2] == args[0][1]:
-                    items, partial = c[1]
-                    for kind, payload in items:
-                        self.add('add' if kind == 'param' else 'add_var', obj, k, payload)
-                    if partial:
-                        self.add('add_unknown', obj, k)
-                    return None
+            c = self.complete(*args[0]) if len(args) == 1 else None
+            if c and c[0] == 'list':
+                items, partial = c[1]
+                for kind, payload in items:
+                    self.add('add' if kind == 'param' else 'add_var', obj, k, payload)
+                if not partial:
+                    return
             return self.add('add_unknown', obj, k)
         if len(args) == 1:
-            a, b = args[0]
-            c = self.construction(a)
-            if c and c[0] == 'param' and c[2] == b:
-                return self.add('add', obj, k, c[1])
-            if b - a == 1 and toks[a].kind == 'id':
-                self.explained.add(a)
-                return self.add('add_var', obj, k, toks[a].text)
-            return self.add('add_unknown', obj, k)
-        if len(args) >= 2 and args[0][1] - args[0][0] == 1 and toks[args[0][0]].kind == 'str':
+            item = self.list_item(*args[0])
+            if item:
+                return self.add('add' if item[0] == 'param' else 'add_var', obj, k, item[1])
+        literal = src.first_string(args)
+        if len(args) >= 2 and literal is not None:
             value, vt = (src.text(*args[1]), args[1]) if op == 'AddWithValue' else (None, None)
             if close + 3 < n and toks[close + 1].text == '.' and toks[close + 2].text == 'Value' and \
                     toks[close + 3].text == '=':
                 e = src.end_of(close + 4)
                 value, vt = src.text(close + 4, e), (close + 4, e)
-            if vt and vt[1] - vt[0] == 1 and toks[vt[0]].kind == 'id':
-                self.explained.add(vt[0])
-            return self.add('add', obj, k, {'name': '@' + toks[args[0][0]].value.lstrip('@').upper(), 'value': value,
-                                            'direction': 'input', 'line': src.line(toks[k].start),
-                                            '_value_tok': vt, '_at': toks[k].start})
+            p = self.parameter(k, '@' + literal.lstrip('@').upper(), value, vt)
+            return self.add('add', obj, k, p)
         return self.add('add_unknown', obj, k)
 
     def account(self):
         """Every other use of a tracked variable becomes a `touched` event: what a method, an alias, a loop or an
         expression does with the object is not followed."""
         src, toks = self.src, self.src.toks
-        n = len(toks)
         names = set(self.events)
-        parent, stack = [None] * n, []  # innermost open bracket of each token
+        stack = []
         for k, t in enumerate(toks):
-            if t.kind == 'op' and t.text in ')]}' and stack:
-                stack.pop()
-            parent[k] = stack[-1] if stack else None
-            if t.kind == 'op' and t.text in '([{':
-                stack.append(k)
-        for k, t in enumerate(toks):
+            if t.kind == 'op':
+                if t.text in ')]}' and stack:
+                    stack.pop()
+                elif t.text in '([{':
+                    stack.append(k)
+                continue
             if t.kind != 'id' or k in self.explained or t.text not in names or self.in_dead(t.start):
                 continue
             prev = toks[k - 1].text if k else ''
@@ -570,11 +558,11 @@ class Code(object):
                 if not (k >= 2 and toks[k - 2].text == 'this' and (k < 3 or toks[k - 3].text not in ('.', '?.'))):
                     continue  # a member name, not the variable
                 prev = toks[k - 3].text if k >= 3 else ''
-            how = self.use(k, prev, parent)
+            how = self.use(k, prev, stack[-1] if stack else None)
             if how:
                 self.touch(t.text, k, how[0], '%s %s (line %d)' % (t.text, how[1], src.line(t.start)), how[2])
 
-    def use(self, k, prev, parent):
+    def use(self, k, prev, o):
         """(how, words, target) for a use of the variable at token k that is not a plain read, else None."""
         src, toks = self.src, self.src.toks
         n = len(toks)
@@ -603,7 +591,6 @@ class Code(object):
             return 'index', 'hands out an element', None
         if prev in ('ref', 'out'):
             return 'ref', 'is passed by %s' % prev, None
-        o = parent[k]
         if prev == 'in' and o is not None and o > 0 and toks[o - 1].text == 'foreach':
             return 'loop', 'is iterated by foreach', None
         if nxt in ('==', '!=', 'is', '=>') or prev in ('==', '!=', 'return', 'nameof', 'typeof'):
@@ -625,19 +612,26 @@ class Code(object):
             return 'arg', 'is passed to %s(…)' % callee, callee
         return 'use', 'is used in an expression', None
 
-    # --- resolution ----------------------------------------------------------------------------------------------
+    def local_events(self, var, pos, meth):
+        if meth is None:
+            return []
+        return [e for e in self.scopes.get((var, id(meth)), ()) if e['pos'] < pos]
+
+    def fields(self, var, pos):
+        return self.scopes.get((var, id(self.type_at(pos))), [])
+
+    def changed_elsewhere(self, var, meth):
+        return any(e['method'] is not None and e['method'] is not meth for e in self.events.get(var, ()))
+
     def before(self, var, pos, meth):
-        """(events of var that ran before pos, scope): inside the calling method, else the field initializers of the
-        same type."""
-        evs = self.events.get(var, [])
-        inside = [e for e in evs if meth is not None and e['method'] is meth and e['pos'] < pos]
+        """A local assignment wins over field initializers; lists instead combine both."""
+        inside = self.local_events(var, pos, meth)
         if inside:
             return inside, 'method'
-        typ = self.type_at(pos)
-        fields = [e for e in evs if e['method'] is None and self.type_at(e['pos']) is typ]
+        fields = self.fields(var, pos)
         if fields:
             return fields, 'class'
-        return [], 'elsewhere' if evs else None
+        return [], 'elsewhere' if var in self.events else None
 
     def apply(self, p, e, pos):
         """Apply a member event of the parameter variable (value, direction, touched) to the dict p."""
@@ -683,14 +677,14 @@ class Code(object):
                     p['value_varies'] = True
             elif p is not None:
                 self.apply(p, e, pos)
-        if p is not None and scope == 'class' and any(e['method'] is not None and e['method'] is not meth
-                                                      for e in self.events.get(var, [])):
+        if p is not None and scope == 'class' and self.changed_elsewhere(var, meth):
             p['_unsure'] = '%s is a field also changed in another method' % var
         return p
 
     def follow(self, var, p, start, pos, meth):
         """p as changed through var after it was put in a list at start, until pos (`ps.Add(p); p.Value = 1`)."""
-        for e in self.events.get(var, []):
+        events = self.scopes.get((var, id(meth)), ()) if meth else self.events.get(var, ())
+        for e in events:
             if e['method'] is not meth or not start < e['pos'] < pos:
                 continue
             if e['kind'] in ASSIGNING:  # var names another object from here on; the list keeps the first one
@@ -707,16 +701,18 @@ class Code(object):
         p = self.resolve_param(payload, at, at_meth)
         return self.follow(payload, dict(p), at, pos, meth) if p else None
 
+    def resolve_items(self, payload, at, owner, pos, meth):
+        items, partial = payload
+        params = [self.item_of(k, v, at, owner, pos, meth) for k, v in items]
+        return [p for p in params if p], partial or None in params
+
     def resolve_list(self, var, pos, meth):
         """(params, partial, found) of a parameter list or array as it stands at pos. partial is False, True or the
         reason the list may hold more or other items than the tool read; items added or cleared on some paths only
         are conditional."""
-        every = self.events.get(var, [])
-        typ = self.type_at(pos)
-        fields = [e for e in every if e['method'] is None and self.type_at(e['pos']) is typ]
-        inside = [e for e in every if meth is not None and e['method'] is meth and e['pos'] < pos]
+        fields = self.fields(var, pos)
+        inside = self.local_events(var, pos, meth)
         evs = sorted(fields + inside, key=lambda e: (e['method'] is not None, e['pos']))  # initializers run first
-        elsewhere = any(e['method'] is not None and e['method'] is not meth for e in every)
         items, partial, found, origin = [], False, False, False
 
         def maybe(xs):
@@ -725,14 +721,8 @@ class Code(object):
             k, cond = e['kind'], self.conditional(e['pos'], pos)
             if k == 'list':
                 found = True
-                got, part = e['payload']
-                new = []
-                for kind, payload in got:
-                    p = self.item_of(kind, payload, e['pos'], e['method'], pos, meth)
-                    if p:
-                        new.append(dict(p, conditional=cond))
-                    else:
-                        part = True
+                got, part = self.resolve_items(e['payload'], e['pos'], e['method'], pos, meth)
+                new = [dict(p, conditional=cond) for p in got]
                 items = maybe(items) + new if cond else new
                 partial = (partial or part) if cond else part
                 origin = origin or not cond
@@ -753,12 +743,9 @@ class Code(object):
                 if idx is None or cond or p is None:
                     partial = '%s[…] set at line %d; read it' % (var, e['line'])
                     continue
-                while len(items) < idx:
+                while len(items) <= idx:
                     items.append(None)
-                if idx < len(items):
-                    items[idx] = dict(p, conditional=False)
-                else:
-                    items.append(dict(p, conditional=False))
+                items[idx] = dict(p, conditional=False)
             elif k == 'slot_value':
                 idx, val = e['payload']
                 if idx is None or idx >= len(items) or items[idx] is None:
@@ -777,7 +764,7 @@ class Code(object):
                 partial = 'assigned from %s (line %d); read it' % (what or 'a %s value' % k, e['line'])
                 items = maybe(items) if cond else []
                 origin = True
-        if fields and elsewhere and not partial:
+        if fields and not partial and self.changed_elsewhere(var, meth):
             partial = '%s is a field also changed in another method; read it' % var
         if any(x is None for x in items):
             partial = partial or 'an array slot is never set where this tool can see it'
@@ -792,8 +779,7 @@ class Code(object):
         if meth is None:
             return None, False
         state, certain = (meth['line'], False) if (var, True) in meth.get('params', []) else (None, False)
-        evs, scope = self.before(var, at, meth)
-        for e in evs if scope == 'method' else []:
+        for e in self.local_events(var, at, meth):
             k = e['kind']
             if k == 'touched':
                 if e['payload']['how'] in ('ref', 'compound'):
@@ -898,7 +884,7 @@ class Code(object):
         why = None
         if call and is_xml_name(call[0]):
             b_info = self.builder(call[0], call[1], a)
-        elif b - a == 1 and toks[a].kind == 'id':
+        elif self.src.single_id(a, b):
             b_info, why, cands = self.xml_var(toks[a].text, at, meth)
             built = [c for c in cands if isinstance(c, dict)]
             if b_info is None and built:  # built on several paths: each candidate, and what else it may hold
@@ -932,29 +918,17 @@ class Code(object):
     def arg_params(self, a, b, pos, meth):
         """Parameters one call argument sends: (params, unresolved reason or None)."""
         toks = self.src.toks
-        c = self.construction(a)
-        if c and c[2] == b:
+        c = self.complete(a, b)
+        if c:
             if c[0] == 'param':
                 return [self.finish(c[1], pos, meth, False)], None
             if c[0] == 'list':
-                items, partial = c[1]
-                out = []
-                for kind, payload in items:
-                    p = self.item_of(kind, payload, pos, meth, pos, meth)
-                    if p:
-                        out.append(self.finish(p, pos, meth, False))
-                    else:
-                        partial = True
+                items, partial = self.resolve_items(c[1], pos, meth, pos, meth)
+                out = [self.finish(p, pos, meth, False) for p in items]
                 return out, 'an item of the array was not read' if partial else None
             return [], 'not a parameter'
-        var = None
-        if b - a == 1 and toks[a].kind == 'id':
-            var = toks[a].text
-        elif b - a == 3 and toks[a].text == 'this' and toks[a + 1].text == '.':
-            var = toks[a + 2].text
-        elif b - a == 5 and toks[a].kind == 'id' and toks[a + 1].text == '.' and \
-                toks[a + 2].text in ('ToArray', 'ToList') and toks[a + 3].text == '(':
-            var = toks[a].text
+        i = self.arg_var(a, b, collection=True)
+        var = toks[i].text if i is not None else None
         if var:
             p = self.resolve_param(var, pos, meth)
             if p:
@@ -996,30 +970,17 @@ class Code(object):
         return q
 
 
-def outline_code(path):
-    raw = read_text(path)
-    src = P.Source(raw)
+def outline_code(path, src=None):
+    src = src or P.Source(read_text(path))
     code = Code(src)
     toks = src.toks
-    n = len(toks)
-    res = {'file': os.path.abspath(path), 'lines': src.raw.count('\n') + 1}
+    res = {'file': os.path.abspath(path), 'lines': len(src.newlines) + 1}
     cls = next((t for t in code.st['types'] if t['kind'] != 'namespace'), None)
     res['class'], res['base'] = (cls['name'], cls['base']) if cls else (None, None)
     res['methods'] = [{'name': m['name'], 'line': m['line'], 'end_line': m['end_line']} for m in code.meths]
     calls, used, dead = [], set(), []
-    for k, t in enumerate(toks):
-        if t.kind != 'id' or t.text in CONTROL_WORDS or (k > 0 and toks[k - 1].text == 'new' and
-                                                         not t.text.endswith('Command')):
-            continue
-        paren = src.call_paren(k)
-        if paren is None:
-            continue
-        args = src.args(paren)
-        if not args or args[0][1] - args[0][0] != 1 or toks[args[0][0]].kind != 'str':
-            continue
-        lit = toks[args[0][0]].value
-        if not OBJECT_NAME.match(lit):
-            continue
+    for k, args, lit in code.calls:
+        t = toks[k]
         pos = t.start
         meth = code.method_at(pos)
         params, unresolved = [], []
@@ -1041,14 +1002,15 @@ def outline_code(path):
             unresolved.append({'text': t.text, 'line': src.line(pos),
                                'issue': 'the call goes through %s defined in this file; what it sends to the '
                                         'database is decided there, read it' % t.text})
-        calls.append({'line': src.line(pos), 'call': t.text, 'receiver': receiver(src, k)[0].rsplit('.', 1)[0]
-                      if '.' in receiver(src, k)[0] else None, 'sp': lit.replace('[', '').replace(']', ''),
+        obj = receiver(src, k)[0].rpartition('.')[0]
+        calls.append({'line': src.line(pos), 'call': t.text, 'receiver': obj or None,
+                      'sp': lit.replace('[', '').replace(']', ''),
                       'in_method': meth['name'] if meth else None, 'identified_by': 'method name' if by_name else
                       'parameter arguments', 'params': params, 'unresolved_args': unresolved})
         if region and region_kind(region[2]) == 'maybe':
             calls[-1]['preprocessor'] = region[2]
     res['sp_calls'] = calls
-    others = []
+    others, reads = [], []
     for k, t in enumerate(toks):
         if t.kind == 'str' and t.start not in used and SP_STRICT.match(t.value or ''):
             ctx = 'string'
@@ -1057,6 +1019,12 @@ def outline_code(path):
             elif k >= 2 and toks[k - 1].text == '=' and toks[k - 2].kind == 'id':
                 ctx = 'assigned to %s' % receiver(src, k - 2)[0]
             others.append({'line': src.line(t.start), 'text': t.value, 'context': ctx})
+        if t.text == 'Value' and k >= 2 and toks[k - 1].text in ('.', '?.') and toks[k - 2].kind == 'id' and \
+                not (k + 1 < len(toks) and toks[k + 1].text == '='):
+            var = receiver(src, k - 2)[0]
+            p = code.resolve_param(var, t.start, code.method_at(t.start))
+            if p and p['direction'] in ('output', 'inputoutput', 'return'):
+                reads.append({'line': src.line(t.start), 'variable': var, 'param': p['name']})
     res['other_sp_names'] = sorted(others + dead, key=lambda x: x['line'])
     res['table_names'] = [{'line': e['line'], 'target': e['var'], 'name': e['payload'],
                            'how': 'TableName =' if e['kind'] == 'table_name' else 'new DataTable(…)',
@@ -1065,20 +1033,12 @@ def outline_code(path):
     res['table_names'].sort(key=lambda x: x['line'])
     res['xml_builders'] = [{'line': b['line'], 'call': b['call'], 'table_var': b['table_var'], 'states': b['states'],
                             'args': b['args']} for b in code.builders]
-    reads = []
-    for k, t in enumerate(toks):
-        if t.text == 'Value' and k >= 2 and toks[k - 1].text in ('.', '?.') and toks[k - 2].kind == 'id' and \
-                not (k + 1 < n and toks[k + 1].text == '='):
-            var = receiver(src, k - 2)[0]
-            p = code.resolve_param(var, t.start, code.method_at(t.start))
-            if p and p['direction'] in ('output', 'inputoutput', 'return'):
-                reads.append({'line': src.line(t.start), 'variable': var, 'param': p['name']})
     res['output_reads'] = reads
     return res
 
 
 def outline_designer(path):
-    raw = read_text(path).replace('\r\n', '\n')
+    raw = read_text(path)
     d = Designer(raw)
     res = {'file': os.path.abspath(path), 'lines': raw.count('\n') + 1}
     res['controls'] = [{'name': n, 'type': t, 'parent': d.parent.get(n), 'line': ln}
@@ -1130,10 +1090,10 @@ def outline_designer(path):
     return res
 
 
-def outline(path):
+def outline(path, src=None):
     if path.lower().endswith('.designer.cs'):
         return {'designer': outline_designer(path)}
-    res = {'code': outline_code(path)}
+    res = {'code': outline_code(path, src)}
     des = path[:-3] + '.Designer.cs'
     if os.path.isfile(des):
         res['designer'] = outline_designer(des)
@@ -1194,11 +1154,12 @@ def field_usage(field, paths, max_results=300):
 
 if __name__ == '__main__':
     argv = sys.argv[1:]
-    sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
+    from ace_lang import json_output, print_json
+    json_output()
     if len(argv) >= 3 and argv[0] == '--field':
-        print(json.dumps(field_usage(argv[1], argv[2:]), ensure_ascii=False, indent=1))
+        print_json(field_usage(argv[1], argv[2:]))
     elif len(argv) == 1:
-        print(json.dumps(outline(argv[0]), ensure_ascii=False, indent=1))
+        print_json(outline(argv[0]))
     else:
         print(__doc__)
         sys.exit(2)

@@ -1,15 +1,9 @@
-"""Token and statement structure of a T-SQL procedure, for outline tools (no DB, no verdicts).
-
-tokens(raw)            tokens over the masked text (comments blanked, literals kept as spans of the raw text)
-header(toks)           procedure name, schema, parameter tokens and the index where the body starts
-statements(toks, i)    statement tree of the body: kind, token range, children (BEGIN … END), IF/WHILE branches
-comparisons(...)       `<operand> = 'X'`, `<>`, `!=`, `[NOT] IN (...)` with literal values only
-"""
+"""Token and statement structure of T-SQL procedures."""
 import bisect
 import copy
 import re
 
-from check_sql import mask
+from ace_lang import mask, SourceText
 
 TOKEN = re.compile(r"\s+|[Nn]?'[^']*'?|\[[^\]]*\]?|\"[^\"]*\"?|(?:[A-Za-z_@#$]|[^\x00-\x7f\s])(?:[\w@#$]|[^\x00-\x7f\s])*|"
                    r"\d+(?:\.\d*)?(?:[Ee][+-]?\d+)?|\.\d+|[+\-*/%&|^]=|<>|!=|>=|<=|!<|!>|::|.", re.S)
@@ -35,21 +29,11 @@ class Tok(object):
         return '%s@%d' % (self.up, self.start)
 
 
-class Source(object):
-    """Raw text, masked text, tokens and a fast offset → line lookup."""
-
+class Source(SourceText):
     def __init__(self, raw):
-        self.raw = raw
+        super().__init__(raw)
         self.code = mask(raw)
-        self.newlines = [i for i, c in enumerate(raw) if c == '\n']
         self.toks = tokens(self.code)
-
-    def line(self, pos):
-        return bisect.bisect_left(self.newlines, pos) + 1
-
-    def text(self, a, b):
-        """raw[a:b] with comments removed (mask turns comment characters into spaces, literals into '_')."""
-        return ''.join(' ' if c == ' ' and r not in ' \t\n' else r for c, r in zip(self.code[a:b], self.raw[a:b]))
 
     def literal(self, tok):
         """Value of a string literal token, from the raw text."""
@@ -104,21 +88,22 @@ def close(toks, i):
     return len(toks) - 1
 
 
-def is_header(toks, i):
+def proc_keyword(toks, i):
     if toks[i].up not in ('CREATE', 'ALTER') or toks[i].depth != 0:
-        return False
+        return None
     if toks[i].up == 'ALTER' and i >= 2 and toks[i - 2].up == 'CREATE' and toks[i - 1].up == 'OR':
-        return False
+        return None
     k = i + 1
     if k + 1 < len(toks) and toks[k].up == 'OR' and toks[k + 1].up == 'ALTER':
         k += 2
-    return k < len(toks) and toks[k].up in ('PROC', 'PROCEDURE')
+    if k < len(toks) and toks[k].up in ('PROC', 'PROCEDURE'):
+        return k
 
 
-def procedure(src, name=None):
-    """View of one procedure's tokens; all offsets and line numbers remain file-relative."""
+def procedures(src):
+    """Views share file-relative positions, but each parser sees only its own batch."""
     toks = src.toks
-    starts = [i for i in range(len(toks)) if is_header(toks, i)]
+    starts = [i for i in range(len(toks)) if proc_keyword(toks, i) is not None]
     offsets = [t.start for t in toks]
     separators = [bisect.bisect_left(offsets, m.start()) for m in
                   re.finditer(r'^[^\S\n]*GO(?:[^\S\n]+\d+)?[^\S\n]*$', src.code, re.I | re.M)]
@@ -134,6 +119,14 @@ def procedure(src, name=None):
         if hd and hd['name']:
             parts = [ident(src, hd[k]) for k in ('schema', 'name') if hd[k]]
             choices.append((selected, hd, parts))
+    return choices
+
+
+def procedure(src, name=None):
+    return choose(procedures(src), name)
+
+
+def choose(choices, name=None):
     wanted = None
     if name is not None:
         name_src = Source(name)
@@ -144,26 +137,26 @@ def procedure(src, name=None):
     raise ValueError('CREATE/ALTER PROCEDURE was not found' + (': ' + name if name else ''))
 
 
+def name_parts(toks, i, b, variable=False):
+    """Only the first part of a table target can be a variable."""
+    parts = []
+    while i < b and (toks[i].kind in ('word', 'ident') or variable and toks[i].kind == 'var'):
+        parts.append(toks[i])
+        i += 1
+        if i + 1 >= b or toks[i].up != '.' or toks[i + 1].kind not in ('word', 'ident'):
+            break
+        i += 1
+    return parts, i
+
+
 def header(toks):
-    """{'name', 'schema', 'params': [token ranges], 'body': index of the first body token} or None."""
-    for i, t in enumerate(toks):
-        if is_header(toks, i):
-            k = i + 1
-            if k + 1 < len(toks) and toks[k].up == 'OR' and toks[k + 1].up == 'ALTER':
-                k += 2
-            if k < len(toks) and toks[k].up in ('PROC', 'PROCEDURE'):
-                break
+    for i in range(len(toks)):
+        k = proc_keyword(toks, i)
+        if k is not None:
+            break
     else:
         return None
-    k += 1
-    parts = []
-    while k < len(toks) and toks[k].kind in ('word', 'ident'):  # name or schema.name
-        parts.append(k)
-        k += 1
-        if k + 1 < len(toks) and toks[k].up == '.' and toks[k + 1].kind in ('word', 'ident'):
-            k += 1
-        else:
-            break
+    names, k = name_parts(toks, k + 1, len(toks))
     if k < len(toks) and toks[k].up == ';' and toks[k - 1].kind != 'op':  # numbered procedure `name;1`
         k += 2
     d0 = toks[k].depth if k < len(toks) else 0
@@ -196,7 +189,6 @@ def header(toks):
             cur.append(j)
     if cur:
         params.append(cur)
-    names = [toks[p] for p in parts]
     return {'name': names[-1] if names else None, 'schema': names[-2] if len(names) > 1 else None,
             'params': [p for p in params if p and toks[p[0]].kind == 'var'], 'body': body + 1}
 
@@ -363,15 +355,19 @@ def walk(sts, depth=0, parent=None):
 
 def qualified(src, i, b):
     """Read a table/alias name, keeping its components separate from punctuation."""
-    toks, parts = src.toks, []
-    while i < b and toks[i].kind in ('word', 'ident', 'var'):
-        parts.append(ident(src, toks[i]).upper())
+    parts, end = name_parts(src.toks, i, b, variable=True)
+    return [ident(src, part).upper() for part in parts], end
+
+
+def skip_top(toks, i, b, select=False):
+    if i < b and toks[i].up == 'TOP':
         i += 1
-        if i + 1 < b and toks[i].up == '.' and toks[i + 1].kind in ('word', 'ident'):
+        i = close(toks, i) + 1 if i < b and toks[i].up == '(' else i + 1
+        if i < b and toks[i].up == 'PERCENT':
             i += 1
-        else:
-            break
-    return parts, i
+        if select and i + 1 < b and toks[i].up == 'WITH' and toks[i + 1].up == 'TIES':
+            i += 2
+    return i
 
 
 def table_refs(src, a, b):
@@ -408,12 +404,7 @@ def write_target(src, st):
     if kind not in ('INSERT', 'UPDATE', 'DELETE', 'MERGE', 'TRUNCATE'):
         return None
     head = st['head']
-    i = head + 1
-    if i < b and toks[i].up == 'TOP':
-        i += 1
-        i = close(toks, i) + 1 if i < b and toks[i].up == '(' else i + 1
-        if i < b and toks[i].up == 'PERCENT':
-            i += 1
+    i = skip_top(toks, head + 1, b)
     if i < b and toks[i].up in ('INTO', 'FROM', 'TABLE'):
         i += 1
     parts, _ = qualified(src, i, b)
