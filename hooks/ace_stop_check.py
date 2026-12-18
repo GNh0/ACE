@@ -13,7 +13,8 @@ are never classified); only violations the edit introduced block a targeted fix.
 them (work and the language skill; erp too for a framework object unless its type is format-only SQL), except for a
 small code-behind change
 (SMALL_LINES changed lines per file, SMALL_FILES files at most, no Designer file, no .sql, no caption/message text):
-then only check_designer.py runs. Report: a turn that changed .sql/.cs gives the `| # | 지시` table or the `지시:` line,
+then only check_designer.py runs (the PreToolUse skill gate, ace_skill_gate.py, still asks once per session for
+work and the language skill). Report: a turn that changed .sql/.cs gives the `| # | 지시` table or the `지시:` line,
 and a "changed it" claim in that report needs a successful write, shell write, SQL write or delegation in the turn.
 Notices only: no `작업 유형:` line, no fresh-eyes review, a new object without `형제 파일:`. Never blocks twice
 for one stop (stop_hook_active), never on its own errors; ACE_HOOK=off turns it off. Host adapters: ace_hosts.py

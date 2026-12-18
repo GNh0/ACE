@@ -9,7 +9,7 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check_sql import read_sql, write_targets, statement_end  # noqa: E402
+from check_sql import read_sql  # noqa: E402
 import tsql_parse as T  # noqa: E402
 
 GBN = {'NEW': 'NEW', 'EDIT': 'MOD', 'DELETE': 'DEL'}
@@ -39,52 +39,63 @@ def close_paren(code, i):
     return len(code) - 1
 
 
-def parse(raw, src=None):
-    src = src or T.Source(raw)
-    code, toks = src.code, src.toks
-    hd = T.header(toks)
-    if not hd:
-        raise ValueError('CREATE/ALTER PROCEDURE was not found')
+def parse(raw, src=None, name=None):
+    src, hd, others = T.procedure(src or T.Source(raw), name)
+    toks = src.toks
     info = {'name': T.ident(src, hd['name']) if hd['name'] else '',
             'schema': T.ident(src, hd['schema']) if hd['schema'] else None, 'body_line': src.line(toks[hd['body']].start)
-            if hd['body'] < len(toks) else None}
+            if hd['body'] < len(toks) else None, 'end_line': src.line(toks[-1].end - 1)}
+    if others:
+        info['other_procedures'] = others
     params = []
     for part in hd['params']:
-        a, b = toks[part[0]].start, toks[part[-1]].end
-        pm = re.match(r'(@\w+)\s+(?:AS\s+)?(.+?)(?:\s*=\s*(.+?))?(\s+(?:OUTPUT|OUT))?(\s+READONLY)?$',
-                      ' '.join(src.text(a, b).split()), re.I | re.S)
-        if pm:
-            params.append({'name': pm.group(1).upper(), 'type': pm.group(2).strip().upper(),
-                           'default': pm.group(3), 'output': bool(pm.group(4)), 'pos': a})
+        p = [toks[i] for i in part]
+        a = p[0].start
+        start, end = (2 if len(p) > 1 and p[1].up == 'AS' else 1), len(p)
+        if end > start and p[end - 1].up == 'READONLY':
+            end -= 1
+        output = end > start and p[end - 1].up in ('OUTPUT', 'OUT')
+        if output:
+            end -= 1
+        eq = next((i for i in range(start, end) if p[i].up == '='), end)
+        if eq <= start:
+            continue
+        typ = ' '.join(src.text(p[start].start, p[eq - 1].end).split()).upper()
+        default = src.text(p[eq + 1].start, p[end - 1].end) if eq + 1 < end else None
+        params.append({'name': p[0].up, 'type': typ, 'default': default, 'output': output, 'pos': a})
     info['params'] = params
-    info['xmls'] = openxml_sources(src)
+    info['xmls'] = openxml_sources(src, body=hd['body'])
     order = ['NEW', 'EDIT', 'DELETE']
-    wt = []
+    wt = {}
     for c in T.comparisons(src, hd['body'], len(toks), lambda t: t.up == '@WORKTYPE'):
         for v in c['values']:
-            if re.match(r'^\w+$', v) and v.upper() not in wt:
-                wt.append(v.upper())
-    info['worktypes'] = sorted(wt, key=lambda w: (order.index(w) if w in order else 9, wt.index(w)))
-    info['targets'] = targets_with_conds(raw, code)
+            if re.match(r'^\w+$', v):
+                wt.setdefault(v.upper(), len(wt))
+    info['worktypes'] = sorted(wt, key=lambda w: (order.index(w) if w in order else 9, wt[w]))
+    info['targets'] = targets_with_conds(src, T.statements(toks, hd['body']))
     return info
 
 
-def openxml_sources(src):
+def openxml_sources(src, name=None, body=None):
     """OPENXML(@handle, path[, flags]) [WITH (col type ['pattern'], …)] in source order, literal or not."""
-    toks, out = src.toks, []
-    for i, t in enumerate(toks):
+    if body is None:
+        src, hd, _ = T.procedure(src, name)
+        body = hd['body']
+    toks, out, prepared = src.toks, [], {}
+    for i in range(body, len(toks)):
+        t = toks[i]
+        if t.up == 'SP_XML_PREPAREDOCUMENT' and i + 4 < len(toks) and toks[i + 1].kind == 'var' \
+                and toks[i + 2].up in ('OUTPUT', 'OUT') and toks[i + 3].up == ',' and toks[i + 4].kind == 'var':
+            prepared[toks[i + 1].up] = toks[i + 4].up
         if t.up != 'OPENXML' or i + 1 >= len(toks) or toks[i + 1].up != '(':
             continue
         e = T.close(toks, i + 1)
         args = [x for x in toks[i + 2:e] if x.depth == toks[i + 1].depth + 1]
         handle = args[0].up if args and args[0].kind == 'var' else None
         path_tok = args[2] if len(args) > 2 and args[1].up == ',' else None
-        path = src.literal(path_tok) if path_tok is not None and path_tok.kind == 'str' else None
-        prep = None
-        for k in range(i):
-            if toks[k].up == 'SP_XML_PREPAREDOCUMENT' and k + 4 < i and toks[k + 1].up == handle \
-                    and toks[k + 2].up in ('OUTPUT', 'OUT') and toks[k + 3].up == ',' and toks[k + 4].kind == 'var':
-                prep = toks[k + 4].up
+        path = (src.literal(path_tok) if path_tok is not None and path_tok.kind == 'str'
+                and (len(args) == 3 or args[3].up == ',') else None)
+        prep = prepared.get(handle)
         cols, names = [], []
         if e + 2 < len(toks) and toks[e + 1].up == 'WITH' and toks[e + 2].up == '(':
             w_end = T.close(toks, e + 2)
@@ -121,28 +132,27 @@ def xml_name(column, pattern):
     return None
 
 
-def targets_with_conds(raw, code):
+def targets_with_conds(src, sts):
     """Find target tables and alias.column predicates common to their UPDATE and DELETE statements."""
-    lines, raw_lines = code.upper().split('\n'), raw.split('\n')
-    res = {}
-    for t, ln in write_targets(raw, code):
-        if t.startswith(('@', '#')):
+    toks, res = src.toks, {}
+    for st, _, _ in T.walk(sts):
+        t = T.write_target(src, st)
+        if not t or t.startswith(('@', '#')):
             continue
         res.setdefault(t, None)
-        head = lines[ln - 1].lstrip()
-        if not head.startswith(('UPDATE', 'DELETE')):
+        if st['kind'] not in ('UPDATE', 'DELETE'):
             continue
-        end = statement_end(lines, ln - 1)
-        seg_u = '\n'.join(lines[ln - 1:end + 1])
-        seg_r = '\n'.join(raw_lines[ln - 1:end + 1])
-        am = re.search(r'(?:FROM|JOIN)\s+[\w.\[\]]*%s\]?\s+(?:AS\s+)?(\w+)' % t, seg_u)
-        alias = am.group(1) if am else t
+        a, b = st['head'], st['b']
+        lo, hi = toks[a].start, toks[b - 1].end
+        seg_u = src.code[lo:hi].upper()
+        aliases = [alias for _, parts, alias in T.table_refs(src, a, b) if parts[-1] == t]
+        alias = aliases[0] if aliases else t
         conds = set()
-        cut = re.search(r'\n\s*(FROM|WHERE)\b', seg_u) if head.startswith('UPDATE') else None
+        cut = re.search(r'\b(FROM|WHERE)\b', seg_u) if st['kind'] == 'UPDATE' else None
         start = cut.start() if cut else 0
-        for cm in re.finditer(r'\b%s\.(\w+)\s*=\s*(@\w+|\'_*\')' % alias, seg_u[start:]):
-            cm_s, cm_e = cm.start(2) + start, cm.end(2) + start
-            val = seg_r[cm_s:cm_e]
+        for cm in re.finditer(r"(?<![\w.])%s\.(\w+)\s*=\s*(@\w+|'_*')" % re.escape(alias), seg_u[start:]):
+            cm_s, cm_e = cm.start(2) + start + lo, cm.end(2) + start + lo
+            val = src.raw[cm_s:cm_e]
             conds.add('%s = %s' % (cm.group(1), val.upper() if val.startswith('@') else val))
         res[t] = conds if res[t] is None else (res[t] & conds)
     return res
@@ -162,13 +172,15 @@ def value_for(p):
 def xml_select(x, state, indent, targets):
     pad = ' ' * indent
     cols = []
-    for c, typ in x['cols']:
+    for (c, typ), col in zip(x['cols'], x['columns']):
+        name = col['xml_name'] or '<XML_NAME>'
+        alias = '[' + name.replace(']', ']]') + ']' if name != c or not re.fullmatch(r'\w+', name) else name
         if c == 'GBN':
-            cols.append("'%s' AS GBN" % state)
+            cols.append("'%s' AS %s" % (state, alias))
         elif typ == 'VARCHAR(8)' and c.endswith('DT'):
-            cols.append('CONVERT(VARCHAR(8), A.%s, 112) AS %s' % (c, c))
+            cols.append('CONVERT(VARCHAR(8), A.%s, 112) AS %s' % (c, alias))
         else:
-            cols.append('A.' + c)
+            cols.append('A.' + c + (' AS ' + alias if name != c else ''))
     # An unknown source is a syntax placeholder, not a missing table that could leave a transaction open.
     node = x['node'] or '<NODE>'
     src = node.upper() if node.upper() in targets else '<SOURCE>'
@@ -256,10 +268,13 @@ def build(info, src):
         for x in xmls:
             if x['param']:
                 L += xml_select(x, st, 4, tg) + ['']
-        args = ['@WORKTYPE = \'%s\'' % w] + ['%s = %s%s' % (x['name'], x['name'], ' OUTPUT' if x['output'] else '')
-                                             for x in p if x['name'] != '@WORKTYPE']
-        L.append('    EXEC %s %s' % (info['name'], args[0]))
-        L += ['    %s, %s' % (' ' * (len(info['name']) + 4), a) for a in args[1:]]
+        proc = '.'.join(part if re.fullmatch(r'\w+', part) else '[' + part.replace(']', ']]') + ']'
+                        for part in (info['schema'], info['name']) if part)
+        args = (["@WORKTYPE = '%s'" % w] if any(x['name'] == '@WORKTYPE' for x in p) else [])
+        args += ['%s = %s%s' % (x['name'], x['name'], ' OUTPUT' if x['output'] else '')
+                 for x in p if x['name'] != '@WORKTYPE']
+        L.append('    EXEC ' + proc + (' ' + args[0] if args else ''))
+        L += ['    %s, %s' % (' ' * (len(proc) + 4), a) for a in args[1:]]
         L[-1] += ';'
         L += ['    IF @@TRANCOUNT <= @TRANCOUNT  -- the procedure rolled back the test transaction; later steps would commit',
               "        RAISERROR('Test transaction lost after WORKTYPE = %s. Stopping; check rows the procedure wrote after its ROLLBACK (for example its error log).', 16, 1);" % w,

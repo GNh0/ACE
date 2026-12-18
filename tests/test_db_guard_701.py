@@ -182,6 +182,21 @@ class ConfirmTests(Base):
         self.assertIsNotNone(guard.decide(self.event(self.SQL, '네', asked='TEST_ERP에 적용할까요?')))
         self.assertIsNotNone(guard.decide(self.event(self.SQL, '')))
 
+    def test_mcp_server_name_in_config_or_question_is_the_connection(self):
+        self.config.write_text('{"protected_db":["mssql_PROD_ERP"]}', encoding='utf-8')
+        self.assertEqual(guard.protected(), ['PROD_ERP'])
+        self.assertIn('have not asked', guard.decide(self.event(self.SQL, '네', asked='')))
+        self.assertIsNone(guard.decide(self.event(self.SQL, '네')))
+        self.config.write_text('{"protected_db":["PROD_ERP"]}', encoding='utf-8')
+        self.assertIsNone(guard.decide(self.event(self.SQL, '네', asked='mssql_PROD_ERP에 적용할까요?')))
+        self.assertIsNone(guard.decide(self.event(self.SQL, '네', asked='MSSQL_PROD_ERP에 적용할까요?')))
+        # one question opens one DB: a longer name never confirms this one
+        for asked in ('PROD_ERP2에 적용할까요?', 'mssql_PROD_ERP2에 적용할까요?'):
+            with self.subTest(asked=asked):
+                self.assertIsNotNone(guard.decide(self.event(self.SQL, '네', asked=asked)))
+        self.config.write_text('{"protected_db":["mssql_"]}', encoding='utf-8')
+        self.assertEqual(guard.decide(self.event(self.SQL, '네')), guard.BAD_CONFIG)
+
 
 class AskOnceTests(Base):
     """The tern chat (2026-12-02): after one question, any go-ahead counts; never ask twice."""

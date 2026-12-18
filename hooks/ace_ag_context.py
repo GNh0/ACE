@@ -48,7 +48,8 @@ def pre_invocation(event):
 
 def session_start(event):
     folder = ace_antigravity.work_folder(event)
-    return [ace_state.bootstrap(folder) if folder else ace_hints.bootstrap_text()]
+    # the same context as ace_state.py SessionStart on Claude Code and Codex, the lessons cleanup notice included
+    return [(ace_state.bootstrap(folder) if folder else ace_hints.bootstrap_text()) + ace_state.lessons_notice()]
 
 
 def main(argv):

@@ -34,8 +34,8 @@ Scope per object follows [task types](../work/SKILL.md#scope). **Logic** = join 
 - (c) No CTE, no `#temp`. No table variable in a SELECT SP (use one query with derived-table JOINs, `CROSS APPLY`, window functions). Table variables only for SAVE OPENXML staging (`@TMP<TABLE>`).
 - (c) WHERE EXISTS/IN subqueries → JOIN (SAVE `IF EXISTS` stays). (c) No lock hints in lines you write.
 - (c) Master tables (profile `master_table_regex`/`master_tables`; example `MS0xxT`) are never INNER JOINed; form per join purpose: [join table](references/style.md#sql-layout).
-- (c) INSERT columns and values as a grid; derived totals named `OUTQTY`/`INQTY` (not `QTY`); business comment above key conditions.
-- (c) SAVE: no debug `SELECT`, `MODIP = @USERIP`, business `RAISERROR(…, 16, 1)` and closing `16, 9`, no count/MAX-sequence vars, loops, or intermediate tables. [save](references/save.md#save-fixed-rules), [sp-save](../erp/references/sp-save.md)
+- (c) INSERT columns and values as a grid; derived totals named `OUTQTY`/`INQTY` (not `QTY`).
+- (c) SAVE: no debug `SELECT`, `MODIP = @USERIP`, no count/MAX-sequence vars, loops, or intermediate tables. [save](references/save.md#save-fixed-rules), [sp-save](../erp/references/sp-save.md)
 - Number/date → text: `CONVERT` first; `FORMAT` only for fixed display format. Never `CONVERT` into the type a value already has.
 
 <a id="judged-rules"></a>
@@ -45,6 +45,7 @@ Use the user's formulas and conditions and the sibling SP's way as given; filter
 ```
 - Join kind follows what the query does ([join table](references/style.md#sql-layout)), never today's data. INNER JOIN only for `@TMP` staging in SAVE writes and rows the user called required.
 - SAVE `IF EXISTS` checks all run before the first write. No unrequested validation; propose it. [save](references/save.md#save-fixed-rules)
+- Business comment above key conditions. SAVE: business `RAISERROR(…, 16, 1)` and closing `16, 9` ([sp-save](../erp/references/sp-save.md)).
 - EDIT: `DEL` deletes, only `MOD` updates (paired tables too), only `NEW` inserts. [save-edit](references/save-edit.md#row-states-in-edit)
 - Any UPDATE changing values sets `MODDT = GETDATE()`, `MODEMPNO`, and `MODIP`, including text-only data-fix SQL (use given modifier values or mark them to fill in). Rollback tests call the SP the way the screen does. [verify-save](references/verify-save.md#must-keep)
 

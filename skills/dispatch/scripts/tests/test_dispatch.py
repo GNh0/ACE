@@ -372,6 +372,10 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
         ok_done, msg, _ = D.check_orca_done({'ok': True, 'result': {'state': 'done', 'lastAssistantMessage': '검토 완료'}})
         self.assertTrue(ok_done)
         self.assertEqual(msg, '검토 완료')
+        # launch returns the chat handle; read reports the bare id
+        done_read = {'ok': True, 'result': {'orcaSessionId': 'fake-7', 'state': 'done', 'lastAssistantMessage': 'ok'}}
+        self.assertTrue(D.check_orca_done(done_read, 'structured-agent-session-fake-7')[0])
+        self.assertFalse(D.check_orca_done(done_read, 'structured-agent-session-fake-8')[0])
 
         # collect refuses empty report and non-done session JSON, accepts done + non-empty
         with tempfile.TemporaryDirectory() as tmp:

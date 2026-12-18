@@ -7,7 +7,7 @@
                      [--port 1433] [--no-encrypt] [--no-trust-cert] [--legacy-tls] [--force]
   python -B dbhub.py set NAME [--server S] [--port P] [--database D] [--user U] [--password-prompt|--password-stdin]
                      [--encrypt on|off] [--trust-cert on|off] [--legacy-tls on|off]     Change only the supplied fields
-  python -B dbhub.py rename OLD NEW               Rename the connection and its protected entry
+  python -B dbhub.py rename OLD NEW               Rename the connection; updates protected_db and direct_db
   python -B dbhub.py enable|disable NAME ...      Show or hide the connection in clients
   python -B dbhub.py protect|unprotect NAME ...   Manage ACE protected databases (protected_db in ~/.claude/ace/config.json)
   python -B dbhub.py direct|undirect NAME ...     Dev DBs with no test copy: every chat treats "반영해" as already said

@@ -12,7 +12,7 @@
   "interface": {
     "displayName": "ACE",
     "shortDescription": "SQL Server, WinForms/DevExpress and PowerBuilder work in the user's style.",
-    "longDescription": "Five layered skills (work, sql, csharp, pb, erp) plus helper skills (review, style, comply, dispatch: hand pieces to Claude Code, Codex and Antigravity CLIs by remaining usage; dbhub: one shared MSSQL MCP hub for all three hosts with register, manage and diagnose), per-skill lessons, standard-library checkers and scripts (check_sql, check_designer, make_compare_test, map_project, mine_style) and hooks: live-DB guard, SP-apply gate, correction and connection hints, work-state save/restore, and a Stop check. The hooks need Python and host trust.",
+    "longDescription": "Five layered skills (work, sql, csharp, pb, erp) plus helper skills (review, style, comply, dispatch: hand pieces to Claude Code and Codex CLIs and Antigravity via Orca chats by remaining usage; dbhub: one shared MSSQL MCP hub for all three hosts with register, manage and diagnose), per-skill lessons, standard-library checkers and scripts (check_sql, check_designer, make_compare_test, map_project, mine_style) and hooks: live-DB guard, SP-apply gate, correction and connection hints, work-state save/restore, and a Stop check. The hooks need Python and host trust.",
     "developerName": "GNho Labs",
     "category": "Productivity",
     "capabilities": [

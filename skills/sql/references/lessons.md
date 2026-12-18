@@ -39,6 +39,9 @@ Matching entries override rules, except what to change per task type: that is al
 ## SAVE structure
 
 - (c) [No lock hints (repeated since before 2026-11-20)](lessons-checked.md#no-lock-hints-repeated-since-before-2026-11-20)
+- (c) [Sequence MAX derived table shape (2026-11-24, ACE comply run 3)](lessons-checked.md#sequence-max-derived-table-shape-2026-11-24-ace-comply-run-3)
+- (c) [PROJECT_B style analysis (2026-11-24, 119 SPs + 30 screens by the user and the earlier AI plugin)](lessons-checked.md#project_b-style-analysis-2026-11-24-119-sps--30-screens-by-the-user-and-the-earlier-ai-plugin)
+- (c) [LEFT JOIN values in comparisons need ISNULL (2026-11-24, PROJECT_A XM200150 / XM100500)](lessons-checked.md#left-join-values-in-comparisons-need-isnull-2026-11-24-project_a-xm200150--xm100500)
 
 ### Fix SAVE fixed-rule violations even in the original (v3.6.5)
 - Mistake: kept count variables, several COMMITs and early RETURNs because the original had them.

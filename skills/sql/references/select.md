@@ -5,7 +5,7 @@
 | Changing part | Form |
 | --- | --- |
 | Display names, business eligibility | LEFT OUTER JOIN on the join keys only; put eligibility filters (state, flags, quantities) in the outer WHERE (`A1.APPROVAL_STATE = 'APPROVED'`). Don't pile filters into an INNER JOIN's ON. If a key has several rows, check the returned unit before JOINing |
-| Detail totals per header | GROUP BY the detail on the full header key first, then JOIN (like the derived JOIN in [style.md](style.md#derived-join-and-union-examples)). Do not replace missing totals with 0 without the user's instruction |
+| Detail totals per header | GROUP BY the detail on the full header key first, then JOIN (like the derived JOIN in [style.md](style.md#derived-join-and-union-examples)). Missing totals: [NULL handling](style.md#null-handling) |
 | Excluding processed rows | LEFT OUTER JOIN the processing table on the full key, then `ISNULL(A1.<key>, '') = ''` on a non-null key. Filters on the processing table stay in ON here (in WHERE they would change the result) |
 | Only rows that exist (WHERE EXISTS / IN subquery) | [EXISTS → JOIN](#exists--join): LEFT OUTER JOIN a derived table grouped by the link key, then `ISNULL(B.KEY, '') <> ''` in the outer WHERE; one row per key, so rows do not multiply |
 | Several results in one mode | SELECTs in one branch in the caller's result order. Keep shared processing and other modes' conditions in their original scope |

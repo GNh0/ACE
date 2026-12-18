@@ -12,7 +12,7 @@ Migration results are hard to run, so compare with a **source (PB) ↔ result ma
 | `w_….srw:300` `itemchanged` amount recalculation | none | **미확인** | target event not found |
 
 - State is one of `moved` (same behavior), `changed` (place/method differs; reason in note), `dropped` (deliberately excluded; reason required), `미확인` (not found).
-- Source line numbers come from ORCA exports (`.srw`, `.srd`, `.sru` …, [orca.md](orca.md)) or export files from the user. With only a PBL, export first.
+- Source line numbers come from the `pb_export`/`pb_object` cache files of the `ace` MCP server (`.srw`, `.srd`, `.sru` …, [orca.md](orca.md); ORCA only as fallback) or export files from the user. With only a PBL, export first.
 - Result lines are C# files, Designer, `.sql` files or DB definitions. For SP definition line numbers follow csharp skill `references/verify-evidence.md#sp-line-numbers`.
 - Include the easy-to-miss items one by one: retrieve args, DW SQL, update properties (table, keys, updatable columns), compute columns, protect/taborder (edit protection), events (`itemchanged`, `itemfocuschanged`, `updatestart`, `clicked`), embedded SQL, numbering, output (report bands, groups), values exchanged with other windows (`OpenWithParm`, `Message.PowerObjectParm`/`StringParm`).
 - Names decided at run time (dynamic `DataObject` assignment) stay `미확인`; do not guess.

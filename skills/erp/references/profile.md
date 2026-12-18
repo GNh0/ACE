@@ -30,6 +30,6 @@ The rules in this layer are written for **roles** (base form, save call, numberi
 
 ## Checkers
 
-- `check_designer.py` applies the control-library items (sizes, blocks, prefixes, grid roles) only to control types listed in `data/designer.json`; a Designer without those types skips them.
+- `check_designer.py` applies the control-library items (sizes, blocks, prefixes, grid roles) only to control types listed in `<profile>/designer.json` (`$ACE_PROFILE_DIR` or `~/.claude/ace/profile`; [format](../data/designer.example.json)), never `data/designer.json`; a Designer without those types skips them.
 - `check_sql.py` items tied to the profile fire only when the SQL uses those names (`SY100T` writes, master-table joins by `master_table_regex`/`master_tables`, `SP_NEW_KEY` loops). `--caller` means "the caller owns the transaction" (`SaveTrn`), "no transaction" (`SaveNoTrn`) or `unknown`; pass the mapped call of the project.
-- For another profile, add its control defaults as a new `data/designer.<profile>.json` only when the user starts working in that project often.
+- Another project's control defaults go in that profile folder's `designer.json`, never in the repository.

@@ -7,7 +7,7 @@ Bodies of the (c) entries indexed in [lessons.md](lessons.md). Open this file on
 ### Do not bypass the common numbering SP to remove a loop (2026-11-20, PROJECT_A XP000100)
 - Mistake: to drop a numbering cursor, wrote `SY100T` directly with `ROW_NUMBER()`; no other SP does.
 - Rule: number only through the common SP; keep a small loop around just the numbering call. [common-sp.md](common-sp.md#sp_new_key), conflicts: [work SKILL.md](../../work/SKILL.md#scope)
-- Check: `check_sql.py` `채번 테이블(SY100T) 직접 쓰기 없음` (`# framework`)
+- Check: `check_sql.py` `No direct write to numbering table SY100T` (the profile's `number_table`; skipped without a local `profile.json`)
 
 ## Screens
 

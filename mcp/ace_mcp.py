@@ -24,22 +24,27 @@ import cs_outline  # noqa: E402
 import contract_diff  # noqa: E402
 
 SERVER_NAME = 'ace'
-SERVER_VERSION = '1.1.0'
+SERVER_VERSION = '1.2.0'
 FILE = {'type': 'string', 'description': 'Absolute path; the file is only read.'}
 TOOLS = pb_mcp.TOOLS + [
     {'name': 'sql_outline',
      'description': 'Outline a stored procedure definition file (.sql) with line numbers: parameters (type, default, '
                     'OUTPUT), @WORKTYPE comparisons and the guards that reject values, transaction statements, '
                     'OPENXML sources with WITH columns and XML names, written tables, result-set SELECTs with column '
-                    'names, RAISERROR/THROW, EXEC calls, OUTPUT assignments. Parsed by statement, not by line. Facts '
+                    'names, RAISERROR/THROW, EXEC calls, OUTPUT assignments. Parsed by statement, not by line. A '
+                    'file with several procedures is read for the first one (or `name`) and lists the others. Facts '
                     'only; read the cited lines before judging.',
-     'inputSchema': {'type': 'object', 'properties': {'path': FILE}, 'required': ['path']}},
+     'inputSchema': {'type': 'object', 'properties': {
+         'path': FILE, 'name': {'type': 'string', 'description': 'Procedure to read when the file holds several'}},
+         'required': ['path']}},
     {'name': 'cs_outline',
      'description': 'Outline a WinForms screen with line numbers. Code file (X.cs, its X.Designer.cs is read too): '
                     'methods and property accessors, stored-procedure calls with the parameters they send resolved in '
                     'source order (inline, variable, list or array; values that may be null; the XML each carries and '
                     'the TableName set before it was built), TableName assignments, *Xml* builder calls, output '
-                    'parameter reads, and arguments it could not read. Designer: controls with type '
+                    'parameter reads, and arguments it could not read. A value changed where the tool cannot follow '
+                    '(passed to a method, aliased, set in a branch, lambda or #if) is marked unsure or conditional. '
+                    'Designer: controls with type '
                     'and parent, grid columns (FieldName, Caption, Visible), *Field* properties such as binding '
                     'fields, events, and a count of lines it did not understand. No runtime claims.',
      'inputSchema': {'type': 'object', 'properties': {'path': FILE}, 'required': ['path']}},
@@ -54,9 +59,11 @@ TOOLS = pb_mcp.TOOLS + [
      'description': 'Compare a screen code file (X.cs) with a stored procedure definition (.sql) along the ERP '
                     'screen-procedure contract: call and transaction, parameters sent vs declared, @WORKTYPE values, '
                     'XML TableName vs OPENXML node, row states vs GBN, OPENXML WITH columns vs screen fields (and the '
-                    'result columns of the SELECT procedures given as sources), OUTPUT. Static: mismatch = settled by '
-                    'the source (every argument read, unconditional guard, TableName set in the calling method), '
-                    'check = needs your reading, match = static only; never proof that a save works.',
+                    'result columns of the SELECT procedures given as sources), OUTPUT. Static: mismatch only when '
+                    'the source settles it (every argument read, nothing the tool cannot follow changes the value, '
+                    'the guard is unconditional and the procedure does not reassign @WORKTYPE, the TableName is set '
+                    'in the calling method on every path); anything else is check, which needs your reading; match '
+                    'is static only, never proof that a save works.',
      'inputSchema': {'type': 'object', 'properties': {
          'screen': FILE, 'procedure': FILE,
          'sources': {'type': 'array', 'items': {'type': 'string'},
@@ -64,7 +71,7 @@ TOOLS = pb_mcp.TOOLS + [
          'required': ['screen', 'procedure']}},
 ]
 HANDLERS = dict(pb_mcp.HANDLERS, **{
-    'sql_outline': lambda a: sp_outline.outline(a['path']),
+    'sql_outline': lambda a: sp_outline.outline(a['path'], a.get('name')),
     'cs_outline': lambda a: cs_outline.outline(a['path']),
     'cs_field_usage': lambda a: cs_outline.field_usage(a['field'], a['paths'], a.get('max_results') or 300),
     'contract_diff': lambda a: contract_diff.diff(a['screen'], a['procedure'], a.get('sources') or []),
@@ -84,7 +91,7 @@ def check_arguments(name, args):
         raise ValueError('arguments must be an object')
     schema = SCHEMAS.get(name, {})
     for key in schema.get('required', []):
-        if key not in args:
+        if args.get(key) is None:
             raise ValueError('missing argument %s' % key)
     for key, value in args.items():
         spec = schema.get('properties', {}).get(key)
@@ -103,7 +110,7 @@ def check_arguments(name, args):
 
 def call_tool(params):
     name = params.get('name')
-    handler = HANDLERS.get(name)
+    handler = HANDLERS.get(name) if isinstance(name, str) else None
     if handler is None:
         return None
     try:
@@ -139,7 +146,7 @@ def handle(message):
         result = call_tool(params)
         if result is None:
             return {'jsonrpc': '2.0', 'id': msg_id,
-                    'error': {'code': -32602, 'message': 'unknown tool %s' % params.get('name')}}
+                    'error': {'code': -32602, 'message': 'unknown tool %r' % (params.get('name'),)}}
     else:
         return {'jsonrpc': '2.0', 'id': msg_id, 'error': {'code': -32601, 'message': 'method not found: %s' % method}}
     return {'jsonrpc': '2.0', 'id': msg_id, 'result': result}
@@ -170,13 +177,19 @@ def serve():
             continue
         reply = reply_to(raw)
         if reply is not None:
-            try:
-                data = json.dumps(reply, ensure_ascii=False)
-            except (TypeError, ValueError, RecursionError) as exc:
-                data = json.dumps({'jsonrpc': '2.0', 'id': None,
-                                   'error': {'code': -32603, 'message': 'reply not serializable: %s' % exc}})
-            stdout.write(data.encode('utf-8') + b'\n')
+            stdout.write(encode(reply) + b'\n')
             stdout.flush()
+
+
+def encode(reply):
+    """UTF-8 JSON line for a reply; text the client sent back (a lone surrogate) is escaped, never fatal."""
+    try:
+        return json.dumps(reply, ensure_ascii=False).encode('utf-8')
+    except UnicodeEncodeError:
+        return json.dumps(reply).encode('ascii')
+    except (TypeError, ValueError, RecursionError) as exc:
+        return json.dumps({'jsonrpc': '2.0', 'id': reply.get('id'),
+                           'error': {'code': -32603, 'message': 'reply not serializable: %s' % exc}}).encode('ascii')
 
 
 if __name__ == '__main__':

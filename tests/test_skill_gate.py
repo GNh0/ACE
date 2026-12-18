@@ -56,6 +56,17 @@ class SkillGateTests(unittest.TestCase):
                                       'tool_input': {'command': 'Set-Content -Path C:/p/sp_A.sql -Value x'}}),
                          {'work', 'sql'})
 
+    def test_powerbuilder_sources_need_pb(self):
+        self.assertEqual(gate.needed({'tool_name': 'Edit', 'tool_input': {'file_path': 'C:/p/w_order.srw'}}),
+                         {'work', 'pb'})
+        for ext in ('srw', 'sru', 'srd', 'srf', 'srm', 'sra', 'srs', 'srj', 'srq', 'srp'):
+            with self.subTest(ext=ext):
+                self.assertEqual(gate.needed({'tool_name': 'PowerShell', 'tool_input': {
+                    'command': 'Set-Content -Path C:/p/export/d_list.%s -Value x' % ext}}), {'work', 'pb'})
+        self.assertEqual(gate.needed({'tool_name': 'PowerShell', 'tool_input': {
+            'command': 'Set-Content -Path C:/p/notes.srx -Value x'}}), set())
+        self.assertIn('SQL, C# or PowerBuilder change', gate.message(['pb', 'work']))
+
     def test_first_change_without_skills_is_stopped_once(self):
         records = [assistant(('Read', {'file_path': 'C:/p/FrmA.cs'}))]
         reason = self.run_gate(records, 'Edit', {'file_path': 'C:/p/FrmA.cs'})
@@ -92,7 +103,7 @@ class SkillGateTests(unittest.TestCase):
     def test_a_hook_blocked_edit_is_not_a_write(self):
         import ace_hosts
         blocked = ('PreToolUse:Edit hook error: [python -B hooks/ace_skill_gate.py --host claude]: [ACE] Load the ACE '
-                   'skills before this SQL or C# change: csharp, work')
+                   'skills before this SQL, C# or PowerBuilder change: csharp, work')
         self.assertIs(ace_hosts.write_ok(blocked), False)
         self.assertIs(ace_hosts.write_ok('The file C:/p/FrmA.cs has been updated.'), True)
 

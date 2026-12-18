@@ -76,7 +76,7 @@ Other inputs = the text block plus (combo button = `Properties.Buttons.AddRange(
 
 - `uxLookUpEdit`: (c) combo button; `isUseCode = false`, `MainCode = "<code group>"`, `UseOrgdiv = false`; `Properties.DisplayMember = "NAME"`, `ValueMember = "CODE"` (always), `NullText = ""`, `PopupWidth = 227`, `TextEditStyle = Standard`. `MainCode` fills the list (`UseOrgdiv = true` per site); other lists bind in code with `code.Bind`/`BindByOrg`.
 - `uxDateEdit`: no `BindingField`; `EditValue = null`; `Margin(2, 3, 2, 3)`, `MaximumSize(57343, 25)`; `Properties.Appearance.Options.UseTextOptions = true` + `HAlignment = Center`; (c) combo button on `Properties` **and** `Properties.CalendarTimeProperties`; `Properties.Mask.MaskType = DateTimeAdvancingCaret`; `Size(105, 25)`. First value in Load: `SetToDay(n)`.
-- `uxSpinEdit`: `_isAllowBlank = true`, `_isPecentType = false`, `isEnterBlock = true`; `Properties.AllowMouseWheel = false`; combo button; `DisplayFormat.FormatType`/`EditFormat.FormatType = Numeric`. `FormatString` (`N0` …) only on request.
+- `uxSpinEdit`: `_isAllowBlank = true`, `_isPecentType = false` (only when the target library's control has it ([designer](../../csharp/references/designer.md))), `isEnterBlock = true`; `Properties.AllowMouseWheel = false`; combo button; `DisplayFormat.FormatType`/`EditFormat.FormatType = Numeric`. `FormatString` (`N0` …) only on request.
 - `uxButtonEdit`: (c) its button line.
 - `uxCheckEdit`: `_isAllowBlank = true`, `Properties.Caption`, `NullStyle = Unchecked`, `ValueChecked = "Y"`, `ValueUnchecked = "N"` (strings, never `true`/`1`); no Location/Margin/Max/Min/AutoHeight; height 20.
 

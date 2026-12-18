@@ -153,6 +153,35 @@ def hole_end(src, k):
     return n
 
 
+ESCAPES = {'n': '\n', 'r': '\r', 't': '\t', '0': '\0', 'a': '\a', 'b': '\b', 'f': '\f', 'v': '\v',
+           'e': '\x1b'}
+ESCAPE = re.compile(r'\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{1,4})|(.))', re.S)
+
+
+def unescape(text):
+    """The run-time text of a regular (non-verbatim, non-raw) C# literal's content."""
+    def one(m):
+        hexa = m.group(1) or m.group(2) or m.group(3)
+        if hexa:
+            try:
+                return chr(int(hexa, 16))
+            except (ValueError, OverflowError):
+                return m.group(0)
+        c = m.group(4)
+        return ESCAPES.get(c, c)
+    return ESCAPE.sub(one, text) if '\\' in text else text
+
+
+def regular_literal(raw, i):
+    """True when the literal starting at i is a regular or interpolated string/char (escapes apply)."""
+    j = i
+    while j < len(raw) and raw[j] in '$@':
+        if raw[j] == '@':
+            return False
+        j += 1
+    return not raw.startswith('"""', j)
+
+
 class Tok(object):
     __slots__ = ('kind', 'text', 'start', 'end', 'value')
 
@@ -166,7 +195,10 @@ class Tok(object):
 class Source(object):
     def __init__(self, raw):
         self.raw = raw.replace('\r\n', '\n')
-        self.code, self.spans, self.regions = mask_cs(self.raw)
+        try:
+            self.code, self.spans, self.regions = mask_cs(self.raw)
+        except RecursionError:
+            raise ValueError('string literals nested too deeply to read')
         self.newlines = [i for i, c in enumerate(self.raw) if c == '\n']
         self.toks = tokenize(self.raw, self.code, self.spans)
         self.match = brackets(self.toks)
@@ -182,11 +214,44 @@ class Source(object):
         return ' '.join(''.join(' ' if c == ' ' and r not in ' \t\n' else r
                                 for c, r in zip(self.code[s:e], self.raw[s:e])).split())
 
+    def generic_end(self, i):
+        """Index after the `>` closing type arguments `<…>` at i when a call `(` follows them, else None
+        (`F<int, string>(x)`; a `<` comparison is never followed by such a list)."""
+        toks, n = self.toks, len(self.toks)
+        if i >= n or toks[i].text != '<' or i == 0 or toks[i - 1].kind != 'id':
+            return None
+        depth, k = 0, i
+        while k < n:
+            x = toks[k].text
+            if x == '<':
+                depth += 1
+            elif x == '>':
+                depth -= 1
+                if depth == 0:
+                    return k + 1 if k + 1 < n and toks[k + 1].text == '(' else None
+            elif not (toks[k].kind == 'id' or x in ('.', ',', '?', '[', ']', '::')):
+                return None
+            k += 1
+        return None
+
+    def call_paren(self, k):
+        """Index of the `(` that calls the name at token k (`M(` or `M<T>(`), else None."""
+        toks, n = self.toks, len(self.toks)
+        if k + 1 < n and toks[k + 1].text == '(':
+            return k + 1
+        g = self.generic_end(k + 1)
+        return g if g is not None else None
+
     def end_of(self, i):
         """Token index after the expression starting at i (stops at ; , ) ] } at its own level)."""
         toks, n = self.toks, len(self.toks)
         while i < n:
             x = toks[i].text
+            if x == '<' and toks[i].kind == 'op':
+                g = self.generic_end(i)
+                if g is not None:
+                    i = g
+                    continue
             if toks[i].kind == 'op' and x in '([{':
                 i = self.match.get(i, n - 1) + 1
                 continue
@@ -213,7 +278,8 @@ def tokenize(raw, code, spans):
         if i in spans:
             end, a, b = spans[i]
             kind = 'chr' if raw[i] == "'" else 'str'
-            out.append(Tok(kind, code[i:end], i, end, raw[a:b]))
+            value = raw[a:b]
+            out.append(Tok(kind, code[i:end], i, end, unescape(value) if regular_literal(raw, i) else value))
             i = end
             continue
         m = TOKEN.match(code, i)
@@ -346,15 +412,17 @@ def structure(src):
             ctx = stack[-1] if stack else ('file', None, 0, False, -1)
             kind, rec = classify(src, start, i, paren, ctx, types, methods, branches)
             expr = bool(paren) or any(x2.text in ('=', '=>', 'switch', 'new', 'return') for x2 in toks[start:i])
-            stack.append((kind, rec, paren, expr, i))
+            stack.append((kind, rec, paren, expr, i, start))
             paren, start = 0, i + 1
         elif x == '}':
+            saved = None
             if stack:
-                kind, rec, paren = stack.pop()[:3]
+                kind, rec, paren, _, _, saved = stack.pop()
                 if rec is not None:
                     rec['_end'] = t.end
                     rec['end_line'] = src.line(t.start)
-            start = i + 1
+            # a block inside parentheses (`: base(new T { … })`, a lambda argument) is part of the enclosing header
+            start = saved if saved is not None and paren else i + 1
         elif x == ';' and paren == 0:
             start = i + 1
         elif x == ',' and paren == 0 and stack and stack[-1][3]:  # items of an initializer or switch expression
@@ -368,6 +436,8 @@ def structure(src):
             if name_i is not None:
                 e = src.end_of(i + 1)
                 name = toks[name_i].text if kind != 'property' else '%s.%s' % (stack[-1][1]['name'], toks[name_i].text)
+                if kind != 'property' and name_i > 0 and toks[name_i - 1].text == 'operator':
+                    name = 'operator ' + name
                 rec = {'name': name, 'line': src.line(toks[name_i].start), '_start': toks[name_i].start,
                        '_end': toks[min(e, n - 1)].end, 'end_line': src.line(toks[min(e, n - 1)].start),
                        'params': method_params(src, h[1]) if h else [], 'expression_bodied': True}
@@ -383,7 +453,7 @@ def structure(src):
             if sec:
                 branches.append(sec)
         i += 1
-    for kind, rec, _, _, _ in stack:
+    for kind, rec, _, _, _, _ in stack:
         if rec is not None and '_end' not in rec:
             rec['_end'] = len(src.raw)
             rec['end_line'] = src.line(len(src.raw))
@@ -424,12 +494,13 @@ def classify(src, a, i, paren, ctx, types, methods, branches):
         colon = next((c for c in range(k, i) if toks[c].text == ':'), None)
         if colon is not None and colon + 1 < i:
             base = src.text(colon + 1, next((c for c in range(colon + 1, i) if toks[c].text in (',', 'where')), i))
-        rec = {'kind': kw, 'name': name, 'base': base, 'line': src.line(toks[k].start)}
+        rec = {'kind': kw, 'name': name, 'base': base, 'line': src.line(toks[k].start), '_start': toks[k].start}
         types.append(rec)
         return ('namespace' if kw == 'namespace' else 'type'), rec
     h = method_header(src, a, i, ctx[0], (ctx[1] or {}).get('name') if ctx[0] == 'type' else None)
     if h and ctx[0] in ('type', 'method', 'block'):
-        rec = {'name': toks[h[0]].text, 'line': src.line(toks[h[0]].start), '_start': toks[h[0]].start,
+        oper = h[0] > a and toks[h[0] - 1].text == 'operator'
+        rec = {'name': ('operator ' if oper else '') + toks[h[0]].text, 'line': src.line(toks[h[0]].start), '_start': toks[h[0]].start,
                'params': method_params(src, h[1])}
         methods.append(rec)
         return 'method', rec

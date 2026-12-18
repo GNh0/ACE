@@ -341,7 +341,8 @@ class HintTests(unittest.TestCase):
                     self.assertEqual(ag_context.pre_invocation(followup), [])
 
     def test_bootstrap_and_sql_failure_by_host(self):
-        with tempfile.TemporaryDirectory() as d, patch.object(state, 'STATE_DIR', d):
+        with tempfile.TemporaryDirectory() as d, patch.object(state, 'STATE_DIR', d), \
+                patch.object(state, 'LESSONS_DIR', str(Path(d) / 'no-lessons')):
             base = state.bootstrap(d)
             self.assertIn('Reply to the user in Korean.', base)
             self.assertEqual(ag_context.session_start({'cwd': d}), [base])
@@ -360,7 +361,8 @@ class HintTests(unittest.TestCase):
             self.assertEqual(ag_context.pre_invocation(base), [])
 
     def test_antigravity_compaction_bootstrap_is_not_repeated(self):
-        with tempfile.TemporaryDirectory() as d, patch.object(ag, '_ag_state_path', return_value=str(Path(d) / 'ag.json')):
+        with tempfile.TemporaryDirectory() as d, patch.object(ag, '_ag_state_path', return_value=str(Path(d) / 'ag.json')), \
+                patch.object(state, 'LESSONS_DIR', str(Path(d) / 'no-lessons')):
             base = {'conversationId': 'fixture', 'lastUserInput': '확인', 'initialNumSteps': 120}
             self.assertEqual(ag_context.pre_invocation(base), [])
             compacted = {**base, 'initialNumSteps': 10}

@@ -269,8 +269,9 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
         ok = ace_hosts.result_ok(result)  # no result field = nothing seen: never evidence
         if ok is True and tool in ace_hosts.SHELL_TOOLS and ace_hosts.SHELL_CHANGE.search(text):
             state['shell_acted'] = True
-        if ok is True and ace_hosts.DELEGATE_TOOL.search(tool):
-            state['delegated'] = True
+        if ok is True and (ace_hosts.DELEGATE_TOOL.search(tool) or (
+                tool in ace_hosts.SHELL_TOOLS and ace_hosts.DELEGATE_SHELL.search(text))):
+            state['delegated'] = True  # a subagent, or a shell command that runs a dispatch piece
         docs_prior = sorted(docs)
         skills |= skills_in(text, work_folder(event))
         docs |= docs_in(text, work_folder(event))

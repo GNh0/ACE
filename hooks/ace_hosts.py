@@ -14,7 +14,8 @@ DOC_PATH = re.compile(r'[\\/]skills[\\/]+(work|sql|csharp|pb|erp|review)[\\/]+re
 
 # Inside the ACE plugin folder itself a rule file is often opened by a relative path (`Get-Content
 # skills/work/SKILL.md`); only there does a bare `skills/<name>/` path name an ACE skill.
-REL_SKILL = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp)[\\/]+(?:SKILL\.md|references[\\/])', re.I)
+REL_SKILL = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp|review)[\\/]+'
+                       r'(?:SKILL\.md|references[\\/])', re.I)
 REL_DOC = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp|review)[\\/]+'
                      r'references[\\/]', re.I)
 
@@ -32,7 +33,8 @@ def docs_in(text, cwd=None):
     return found
 
 
-SKILL_PATH = re.compile(r'[\\/]ace[\\/](?:[^\s\'"`<>|]*?[\\/])?skills[\\/](work|sql|csharp|pb|erp)(?=[\\/\'"`\s]|$)', re.I)
+SKILL_PATH = re.compile(r'[\\/]ace[\\/](?:[^\s\'"`<>|]*?[\\/])?skills[\\/](work|sql|csharp|pb|erp|review)(?=[\\/\'"`\s]|$)',
+                        re.I)
 NOT_USER = re.compile(r'^\s*(<|\[dispatch|\[ACE|# AGENTS\.md instructions|The following is the Codex agent history)', re.I)
 JS_CONST = re.compile(r'\b(?:const|let|var)\s+(\w+)\s*=\s*(["\'`])((?:\\.|(?!\2).)*?)\2', re.S)
 PATCH = re.compile(r'\*\*\* Begin Patch(.*?)\*\*\* End Patch', re.S)
@@ -59,6 +61,9 @@ SHELL_SQL = re.compile(r'(?:(?:sqlcmd|osql)(?:\.exe)?|Invoke-Sqlcmd)', re.I)  # 
 # The head of a stored procedure definition (CREATE, ALTER or CREATE OR ALTER).
 PROC_HEAD = r'\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?PROC(?:EDURE)?'
 DELEGATE_TOOL = re.compile(r'^(?:Agent|Task|invoke_subagent|run_workflow)$|subagent', re.I)
+# A shell command that runs a dispatch piece on another host: a delegation like the Agent tool (Codex, Antigravity).
+DELEGATE_SHELL = re.compile(r'\bdispatch\.py["\']?\s+(?:run|orca-launch)\b|\borca(?:\.exe)?\s+orchestration\s+worker-start\b',
+                            re.I)
 # A tool result that reports a failure (MCP error object, SQL Server error message, non-zero shell exit).
 RESULT_ERROR = re.compile(r'"?(?:isError|is_error)"?\s*:\s*true|"error"\s*:\s*(?!null)["{\[]|\bMsg\s+\d+,\s*Level\s+(?:1[1-9]|2\d)'
                           r'|\bSqlException\b|Invalid object name|Could not find stored procedure|"success"\s*:\s*false'
@@ -126,7 +131,7 @@ class Turn:
         short = (name or '').lower().rsplit('.', 1)[-1]
         if short in SHELL_TOOLS and SHELL_CHANGE.search(text or ''):
             self.shell_acted = True
-        if DELEGATE_TOOL.search(name or ''):
+        if DELEGATE_TOOL.search(name or '') or (short in SHELL_TOOLS and DELEGATE_SHELL.search(text or '')):
             self.delegated = True
 
 

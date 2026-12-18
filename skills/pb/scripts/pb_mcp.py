@@ -765,6 +765,39 @@ def parse_datawindow(text: str) -> dict:
 
 # ---------------------------------------------------------------- window / user object outline
 
+def script_code(line: str, in_comment: bool):
+    """(code part of one PowerScript line without // and /* */ comments, still inside a block comment)."""
+    out, i, quote = [], 0, None
+    while i < len(line):
+        ch = line[i]
+        if in_comment:
+            if line.startswith("*/", i):
+                in_comment, i = False, i + 2
+            else:
+                i += 1
+            continue
+        if quote:
+            out.append(ch)
+            if ch == "~" and i + 1 < len(line):  # PowerScript escape
+                out.append(line[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+            out.append(ch)
+        elif line.startswith("//", i):
+            break
+        elif line.startswith("/*", i):
+            in_comment, i = True, i + 2
+            continue
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out), in_comment
+
+
 def parse_script_object(text: str) -> dict:
     lines = text.splitlines()
     out: dict = {}
@@ -773,8 +806,10 @@ def parse_script_object(text: str) -> dict:
     open_block = None
     in_forward = False
     owner = None
+    in_comment = False
     for number, raw in enumerate(lines, 1):
         line = raw.lstrip("\ufeff")
+        code, in_comment = script_code(line, in_comment)
         stripped = line.strip()
         low = stripped.lower()
         if low == "forward":
@@ -806,7 +841,7 @@ def parse_script_object(text: str) -> dict:
             current_type["dataobject"] = m.group(1)
             current_type["dataobject_line"] = number
             continue
-        m = re.search(r'(\w+)\.dataobject\s*=\s*(.+?)\s*$', stripped, re.I)
+        m = re.search(r'(\w+)\.dataobject\s*=\s*(.+?)\s*$', code.strip(), re.I)
         if m:
             dataobjects.append({"control": m.group(1), "value": m.group(2).rstrip(";"), "line": number})
         m = re.match(r"event (?:type \w+ )?([\w:]+)\s*(?:\(.*?\))?\s*;", stripped, re.I)

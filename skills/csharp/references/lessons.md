@@ -32,6 +32,7 @@ Matching entries override rules; format: [compound.md](../../work/references/com
 - (c) [Repository editors by default (2026-11-20, XQ500100; count rule revised 2026-11-24)](lessons-checked.md#repository-editors-by-default-2026-11-20-xq500100-count-rule-revised-2026-11-24)
 - (c) [Footer count: record grids yes, aggregate grids no; first non-editable column, `건` (2026-11-24)](lessons-checked.md#footer-count-record-grids-yes-aggregate-grids-no-first-non-editable-column-건-2026-11-24)
 - (c) [No font on grid columns; centre every header (2026-11-20)](lessons-checked.md#no-font-on-grid-columns-centre-every-header-2026-11-20)
+- (c) [Height check only when the height changed (2026-11-24, PROJECT_A XP200500)](lessons-checked.md#height-check-only-when-the-height-changed-2026-11-24-project_a-xp200500)
 
 ### Grid defaults only from the HTML output (2026-09-08)
 - Mistake: added cell alignment, DisplayFormat, EditMask, view-wide Editable=false from other screens.

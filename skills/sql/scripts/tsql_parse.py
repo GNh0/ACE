@@ -6,11 +6,12 @@ statements(toks, i)    statement tree of the body: kind, token range, children (
 comparisons(...)       `<operand> = 'X'`, `<>`, `!=`, `[NOT] IN (...)` with literal values only
 """
 import bisect
+import copy
 import re
 
 from check_sql import mask
 
-TOKEN = re.compile(r"\s+|N?'[^']*'?|\[[^\]\n]*\]?|\"[^\"\n]*\"?|(?:[A-Za-z_@#$]|[^\x00-\x7f\s])(?:[\w@#$]|[^\x00-\x7f\s])*|"
+TOKEN = re.compile(r"\s+|[Nn]?'[^']*'?|\[[^\]]*\]?|\"[^\"]*\"?|(?:[A-Za-z_@#$]|[^\x00-\x7f\s])(?:[\w@#$]|[^\x00-\x7f\s])*|"
                    r"\d+(?:\.\d*)?(?:[Ee][+-]?\d+)?|\.\d+|[+\-*/%&|^]=|<>|!=|>=|<=|!<|!>|::|.", re.S)
 HEADS = {'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'IF', 'WHILE', 'SET', 'DECLARE', 'EXEC', 'EXECUTE',
          'RETURN', 'BEGIN', 'END', 'ELSE', 'PRINT', 'RAISERROR', 'THROW', 'COMMIT', 'ROLLBACK', 'OPEN', 'FETCH',
@@ -21,6 +22,7 @@ BLOCK_NOT = {'TRAN', 'TRANSACTION', 'DISTRIBUTED', 'DIALOG', 'CONVERSATION'}
 SET_OPS = {'UNION', 'ALL', 'EXCEPT', 'INTERSECT'}
 MAX_DEPTH = 300
 ASSIGN = {'=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^='}
+EXPR_OPS = {'+', '-', '*', '/', '%', '&', '|', '^', '||', 'COLLATE'}
 
 
 class Tok(object):
@@ -59,7 +61,11 @@ class Source(object):
 def ident(src, tok):
     """Identifier text without [ ] or quotes, from the raw text."""
     s = src.raw[tok.start:tok.end]
-    return s[1:-1] if s[:1] in '["' and len(s) > 1 else s
+    if s.startswith('['):
+        return s[1:-1].replace(']]', ']')
+    if s.startswith('"'):
+        return s[1:-1].replace('""', '"')
+    return s
 
 
 def tokens(code):
@@ -98,10 +104,50 @@ def close(toks, i):
     return len(toks) - 1
 
 
+def is_header(toks, i):
+    if toks[i].up not in ('CREATE', 'ALTER') or toks[i].depth != 0:
+        return False
+    if toks[i].up == 'ALTER' and i >= 2 and toks[i - 2].up == 'CREATE' and toks[i - 1].up == 'OR':
+        return False
+    k = i + 1
+    if k + 1 < len(toks) and toks[k].up == 'OR' and toks[k + 1].up == 'ALTER':
+        k += 2
+    return k < len(toks) and toks[k].up in ('PROC', 'PROCEDURE')
+
+
+def procedure(src, name=None):
+    """View of one procedure's tokens; all offsets and line numbers remain file-relative."""
+    toks = src.toks
+    starts = [i for i in range(len(toks)) if is_header(toks, i)]
+    offsets = [t.start for t in toks]
+    separators = [bisect.bisect_left(offsets, m.start()) for m in
+                  re.finditer(r'^[^\S\n]*GO(?:[^\S\n]+\d+)?[^\S\n]*$', src.code, re.I | re.M)]
+    choices = []
+    for i, start in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(toks)
+        go = bisect.bisect_right(separators, start)
+        if go < len(separators):
+            end = min(end, separators[go])
+        selected = copy.copy(src)
+        selected.toks = toks[start:end]
+        hd = header(selected.toks)
+        if hd and hd['name']:
+            parts = [ident(src, hd[k]) for k in ('schema', 'name') if hd[k]]
+            choices.append((selected, hd, parts))
+    wanted = None
+    if name is not None:
+        name_src = Source(name)
+        wanted = [ident(name_src, t).upper() for t in name_src.toks if t.up != '.']
+    for i, (selected, hd, parts) in enumerate(choices):
+        if wanted is None or wanted == [p.upper() for p in parts[-len(wanted):]]:
+            return selected, hd, ['.'.join(c[2]) for j, c in enumerate(choices) if j != i]
+    raise ValueError('CREATE/ALTER PROCEDURE was not found' + (': ' + name if name else ''))
+
+
 def header(toks):
     """{'name', 'schema', 'params': [token ranges], 'body': index of the first body token} or None."""
     for i, t in enumerate(toks):
-        if t.up in ('CREATE', 'ALTER') and t.depth == 0:
+        if is_header(toks, i):
             k = i + 1
             if k + 1 < len(toks) and toks[k].up == 'OR' and toks[k + 1].up == 'ALTER':
                 k += 2
@@ -310,9 +356,74 @@ def walk(sts, depth=0, parent=None):
     while stack:
         st, d, par = stack.pop()
         yield st, d, par
-        nxt = [(c, d, par) for c in st.get('children') or []]
+        nxt = [(c, d + (st['kind'] == 'BEGIN CATCH'), par) for c in st.get('children') or []]
         nxt += [(st[key], d + 1, st) for key in ('then', 'else') if st.get(key)]
         stack.extend(reversed(nxt))
+
+
+def qualified(src, i, b):
+    """Read a table/alias name, keeping its components separate from punctuation."""
+    toks, parts = src.toks, []
+    while i < b and toks[i].kind in ('word', 'ident', 'var'):
+        parts.append(ident(src, toks[i]).upper())
+        i += 1
+        if i + 1 < b and toks[i].up == '.' and toks[i + 1].kind in ('word', 'ident'):
+            i += 1
+        else:
+            break
+    return parts, i
+
+
+def table_refs(src, a, b):
+    """(source token, name parts, alias) for FROM/JOIN sources, including OPENXML."""
+    toks = src.toks
+    stop = HEADS | {'AS', 'ON', 'FROM', 'JOIN', 'WHERE', 'GROUP', 'HAVING', 'ORDER', 'OPTION',
+                    'INNER', 'LEFT', 'RIGHT', 'FULL', 'CROSS', 'OUTER', 'UNION', 'EXCEPT', 'INTERSECT',
+                    'FOR', 'USING', 'OFFSET', 'OUTPUT', 'VALUES', 'AND', 'OR'}
+    for i in range(a, b - 1):
+        if toks[i].up not in ('FROM', 'JOIN', 'APPLY'):
+            continue
+        j = i + 1
+        parts, end = qualified(src, j, b)
+        if not parts:
+            continue
+        if toks[j].up == 'OPENXML' and end < b and toks[end].up == '(':
+            end = close(toks, end) + 1
+            if end + 1 < b and toks[end].up == 'WITH':
+                end += 1
+                if toks[end].up == '(':
+                    end = close(toks, end) + 1
+                else:
+                    _, end = qualified(src, end, b)
+        if end < b and toks[end].up == 'AS':
+            end += 1
+        alias = (ident(src, toks[end]).upper() if end < b and toks[end].kind in ('word', 'ident')
+                 and toks[end].up not in stop else parts[-1])
+        yield j, parts, alias
+
+
+def write_target(src, st):
+    """One target per DML statement (including staging tables but not SELECT INTO)."""
+    toks, kind, b = src.toks, st['kind'], st['b']
+    if kind not in ('INSERT', 'UPDATE', 'DELETE', 'MERGE', 'TRUNCATE'):
+        return None
+    head = st['head']
+    i = head + 1
+    if i < b and toks[i].up == 'TOP':
+        i += 1
+        i = close(toks, i) + 1 if i < b and toks[i].up == '(' else i + 1
+        if i < b and toks[i].up == 'PERCENT':
+            i += 1
+    if i < b and toks[i].up in ('INTO', 'FROM', 'TABLE'):
+        i += 1
+    parts, _ = qualified(src, i, b)
+    if not parts or parts[-1] in ('SET', 'FROM', 'TOP', 'STATISTICS'):
+        return None
+    if kind in ('UPDATE', 'DELETE') and len(parts) == 1:
+        for j, source, alias in table_refs(src, head, b):
+            if toks[j].depth == toks[head].depth and alias == parts[-1]:
+                return source[-1]
+    return parts[-1]
 
 
 def comparisons(src, a, b, operand):
@@ -327,17 +438,31 @@ def comparisons(src, a, b, operand):
     for i in range(a, b):
         if not operand(toks[i]):
             continue
-        lo, hi = i, i  # operand span
-        if i >= 2 and toks[i - 1].up == '(' and toks[i - 2].up in ('ISNULL', 'COALESCE', 'LTRIM', 'RTRIM', 'TRIM',
-                                                                    'UPPER', 'LOWER'):
-            lo, hi = i - 2, close(toks, i - 1)
+        lo, hi = i, i  # operand span (qualified column or a bare variable)
+        while lo >= a + 2 and toks[lo - 1].up == '.' and toks[lo - 2].kind in ('word', 'ident'):
+            lo -= 2
+        while lo >= a + 2 and toks[lo - 1].up == '(':
+            wrapper = toks[lo - 2].up
+            if wrapper in ('ISNULL', 'COALESCE'):
+                if hi + 3 >= b or toks[hi + 1].up != ',' or toks[hi + 2].kind != 'str' or toks[hi + 3].up != ')':
+                    break
+                hi += 3
+            elif wrapper in ('LTRIM', 'RTRIM', 'TRIM', 'UPPER', 'LOWER'):
+                if hi + 1 >= b or toks[hi + 1].up != ')':
+                    break
+                hi += 1
+            else:
+                break
+            lo -= 2
         before = toks[lo - 1].up if lo > a else ''
+        if before in EXPR_OPS or hi + 1 < b and toks[hi + 1].up in EXPR_OPS:
+            continue
         if before in ('SET', 'DECLARE', 'SELECT', ',') and hi + 1 < b and toks[hi + 1].up in ASSIGN:
             continue
         k = hi + 1
         if k < b and toks[k].up in ('=', '<>', '!='):
             vals = [toks[k + 1]] if k + 1 < b and toks[k + 1].kind == 'str' else []
-            if vals and not (k + 2 < b and toks[k + 2].up in ('+', '||')):
+            if vals and not (k + 2 < b and toks[k + 2].up in EXPR_OPS):
                 out.append({'tok': i, 'lo': lo, 'hi': k + 1, 'op': toks[k].up if toks[k].up != '!=' else '<>',
                             'values': [src.literal(v) for v in vals]})
             continue
@@ -351,7 +476,8 @@ def comparisons(src, a, b, operand):
                 out.append({'tok': i, 'lo': lo, 'hi': e, 'op': 'NOT IN' if neg else 'IN',
                             'values': [src.literal(x) for x in inner[::2]]})
             continue
-        if lo > a + 1 and toks[lo - 1].up in ('=', '<>', '!=') and toks[lo - 2].kind == 'str':
+        if lo > a + 1 and toks[lo - 1].up in ('=', '<>', '!=') and toks[lo - 2].kind == 'str' and not (
+                lo > a + 2 and toks[lo - 3].up in EXPR_OPS):
             out.append({'tok': i, 'lo': lo - 2, 'hi': hi, 'op': toks[lo - 1].up if toks[lo - 1].up != '!=' else '<>',
                         'values': [src.literal(toks[lo - 2])]})
     return out

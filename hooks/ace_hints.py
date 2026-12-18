@@ -8,7 +8,8 @@ sys.dont_write_bytecode = True
 import ace_hosts as H
 
 BOOTSTRAP = (
-    '[ACE] Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits.\n'
+    '[ACE] Precedence: user instruction > same-role sibling files in the target project > ACE rules > general habits '
+    "(SQL exception: user's SQL layout rules win; target sibling wins for structure/approach).\n"
     'Reply to the user in Korean.\n'
     'Start with work for edits; use sql for queries/SPs, csharp for WinForms/DevExpress, pb for PowerBuilder, '
     'and erp for business screens/SPs. Read the selected skill’s lessons and task reference before editing.\n'
@@ -16,7 +17,7 @@ BOOTSTRAP = (
 )
 DIRECT = ('[ACE] User setting (dbhub direct): %s: dev DB with no test copy. Text-only requests stay text only. When '
           'the work is to be run on that DB, treat "반영해" as already said: no apply question, no search for a test DB; '
-          'DB line "반영 — <connection>"; hash check before ALTER as usual.')
+          'DB line "반영 — <connection>"; write checks still roll back; hash check before ALTER as usual.')
 
 
 def direct_dbs():

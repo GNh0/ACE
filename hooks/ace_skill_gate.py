@@ -2,12 +2,13 @@
 
   python -B ace_skill_gate.py [--host claude|codex|antigravity|auto]
 
-A SQL or C# change needs the ACE skills loaded in this session first: work plus the language skill (sql, csharp, pb).
+A SQL, C# or PowerBuilder change needs the ACE skills loaded in this session first: work plus the language skill (sql, csharp, pb).
 A compaction drops the skill text, so skills read before the last compaction do not count.
 A change is a fact of the tool call, never the user's words: a written .sql/.cs/PowerBuilder source file (edit tool,
 patch or shell write) or a SQL batch that writes (the DB guard's classifier). The 2026-12-04 CPsys chat changed SPs
 on the DB and two screens over days without one ACE skill: it began as a question, the edits came as short replies,
-and the Stop checks skip small code-behind edits and DB-side changes.
+and the Stop checks skip small code-behind edits and DB-side changes. This gate has no small-change exception: it
+asks once per session even for a small code-behind edit.
 
 The first such attempt per session and missing skill is stopped with the skills to load; a later attempt passes, so
 a missed detection never deadlocks. Files inside an ACE plugin folder (ACE development) pass. Blocks with exit code 2
@@ -28,7 +29,10 @@ import ace_hosts  # noqa: E402
 
 LANG = {'.sql': 'sql', '.cs': 'csharp'}
 PB_SOURCE = re.compile(r'\.sr[wudfmasjqp]$', re.I)  # PowerBuilder exported objects (window, user object, DataWindow…)
-SHELL_PATH = re.compile(r'[^\s\'"`<>|;]+\.(?:cs|sql)\b', re.I)
+SHELL_PATH = re.compile(r'[^\s\'"`<>|;]+\.(?:cs|sql|sr[wudfmasjqp])\b', re.I)
+# ace_hosts.SHELL_WRITE with PowerBuilder export extensions too (same as PB_SOURCE); only this gate reads PB writes
+SHELL_WRITE = re.compile(r'(?:' + ace_hosts.WRITE_VERBS + r')[^\n;|]*\.(?:cs|sql|sr[wudfmasjqp])\b'
+                         r'|(?<![0-9])>>?\s*["\']?[^\s&|"\'>]*\.(?:cs|sql|sr[wudfmasjqp])\b', re.I)
 WRITE_TOOL = re.compile(r'^(?:Write|Edit|MultiEdit|NotebookEdit)$|write_to_file|replace_file_content|write_file|edit_file', re.I)
 MARKER_DIR = os.path.join(tempfile.gettempdir(), 'ace-skill-gate')
 WORKER_ENV = ('ACE_DISPATCH_CHILD',)
@@ -53,14 +57,14 @@ def in_ace(path):
 
 
 def changed_paths(name, inp, cwd):
-    """Source files this tool call writes: edit tools, patches, and shell writes to .cs/.sql."""
+    """Source files this tool call writes: edit tools, patches, and shell writes to .cs/.sql/PowerBuilder sources."""
     paths = []
     if isinstance(inp, dict):
         if WRITE_TOOL.search(name):
             paths += [inp[k] for k in ('file_path', 'TargetFile', 'Path', 'path') if isinstance(inp.get(k), str)]
     text = ' '.join(ace_hosts.strings(inp))
     paths += [f['path'] for f in ace_hosts.patches_in(text) if f.get('path')]
-    for m in ace_hosts.SHELL_WRITE.finditer(text):
+    for m in SHELL_WRITE.finditer(text):
         paths += SHELL_PATH.findall(m.group(0))
     out = []
     for p in paths:
@@ -168,8 +172,8 @@ def gate(session, need, loaded_of):
 def message(missing):
     names = ', '.join(missing)
     tools = ', '.join('`ace:%s`' % s for s in missing)
-    return ('[ACE] Load the ACE skills before this SQL or C# change: %s (Claude Code: Skill %s; Codex and Antigravity: '
-            'read skills/<name>/SKILL.md of the installed ACE). Read their lessons and the task reference, write the '
+    return ('[ACE] Load the ACE skills before this SQL, C# or PowerBuilder change: %s (Claude Code: Skill %s; Codex '
+            'and Antigravity: read skills/<name>/SKILL.md of the installed ACE). Read their lessons and the task reference, write the '
             'work contract, then retry the change.' % (names, tools))
 
 

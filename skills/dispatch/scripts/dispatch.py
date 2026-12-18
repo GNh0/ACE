@@ -836,10 +836,14 @@ def check_orca_launch(data):
 
 
 def _norm_orca_sid(sid):
-    """Normalize Orca session id by stripping an optional `orca_session_id:` prefix."""
+    """Normalize an Orca session id: `orca_session_id:<id>` and the chat handle
+    `structured-agent-session-<id>` (what `orca agent launch` returns) both name `<id>`,
+    which is what `orca agent read` reports as orcaSessionId."""
     s = str(sid or '').strip()
     if s.startswith('orca_session_id:'):
         s = s[len('orca_session_id:'):].strip()
+    if s.startswith('structured-agent-session-'):
+        s = s[len('structured-agent-session-'):]
     return s
 
 

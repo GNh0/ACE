@@ -378,6 +378,26 @@ class SmallChangeAndSkillTests(Base):
                 {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'p1', 'content': 'ok'}]}}]
         self.assertIn('work', hosts.claude_turn(rows, {'cwd': str(ROOT)}).skills)
 
+    def test_review_skill_read_and_dispatch_runs_count_for_the_review(self):
+        installed = 'Get-Content C:/Users/u/.codex/plugins/cache/labs/ace/7.3.0/skills/review/SKILL.md'
+        self.assertEqual(hosts.skills_in(installed), {'review'})
+        self.assertEqual(hosts.skills_in('Get-Content skills/review/SKILL.md', str(ROOT)), {'review'})
+        for command in ('python -B C:/ace/skills/dispatch/scripts/dispatch.py run plan.json',
+                        'python -B "C:/ace/skills/dispatch/scripts/dispatch.py" orca-launch out p1',
+                        'orca orchestration worker-start --task t1'):
+            with self.subTest(command=command):
+                turn = hosts.Turn()
+                turn.add_tool('exec_command', command, True)
+                self.assertTrue(turn.delegated)
+                failed = hosts.Turn()
+                failed.add_tool('exec_command', command, False)
+                self.assertFalse(failed.delegated)
+        for command in ('python -B dispatch.py usage', 'python -B dispatch.py collect out p1', 'orca worktree list'):
+            with self.subTest(command=command):
+                turn = hosts.Turn()
+                turn.add_tool('shell', command, True)
+                self.assertFalse(turn.delegated)
+
 
 class DesignerTests(Base):
     FIXTURE = ROOT / 'comply' / 'scenarios' / 'cs-qr-width-kept' / 'XF520100.Designer.cs'
@@ -465,6 +485,18 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(self.stop_turn([call]).db_runs, [{'query': query, 'ok': None}])
         failed = self.stop_turn([{**call, 'result': 'Msg 2812, Level 16 Could not find stored procedure'}])
         self.assertEqual(failed.db_runs[-1]['ok'], False)
+
+    def test_dispatch_run_and_review_read_reach_the_stop(self):
+        self.assertFalse(self.stop_turn([]).delegated)
+        self.base['lastUserInput'] = '리뷰 맡겨'
+        run = {'toolCall': {'id': 't1', 'name': 'run_command', 'args': {
+            'CommandLine': 'python -B C:/ace/skills/dispatch/scripts/dispatch.py run plan.json'}},
+            'result': 'exit code 0'}
+        review = {'toolCall': {'id': 't2', 'name': 'view_file', 'args': {
+            'Path': 'C:/Users/u/.gemini/plugins/ace/skills/review/SKILL.md'}}, 'result': 'text'}
+        turn = self.stop_turn([run, review])
+        self.assertTrue(turn.delegated)
+        self.assertIn('review', turn.skills)
 
     def test_subagent_marker_reaches_the_turn(self):
         self.assertFalse(self.stop_turn([]).subagent)

@@ -244,7 +244,7 @@ class SourceToolTests(unittest.TestCase):
                          (18, 'SaveTrn', 'Save', []))
         self.assertEqual([(p['name'], p['value'], p['direction']) for p in save['params']][0], ('@WORKTYPE', '"DELETE"', 'input'))
         self.assertEqual(save['params'][-1], {'name': '@OUTPUT', 'value': None, 'direction': 'output', 'line': 17})
-        self.assertEqual(save['params'][3]['null'], 'may_be_null')
+        self.assertEqual(save['params'][3]['null'], 'explicit')  # `= null` ran last and nothing else changes it
         self.assertEqual(save['params'][4]['xml'], {'builder': 'TableToXml', 'builder_line': 16, 'table_var': 'dtLine',
                                                     'states': ['Added', 'Modified'], 'table_name': 'XX311T',
                                                     'table_name_line': 15, 'table_name_scope': 'method'})
@@ -324,7 +324,7 @@ class SourceToolTests(unittest.TestCase):
         self.assertEqual(rows['2, 3']['status'], 'mismatch')
         self.assertIn(('@ITEMNM', 'sent but not declared by the procedure'), issues)
         self.assertIn(('@MEMO', 'declared without default, not sent'), issues)
-        self.assertIn(('@XML_HEAD', 'value may be null'), issues)
+        self.assertIn(('@XML_HEAD', 'value null: ADO.NET does not send it and the procedure has no default'), issues)
         self.assertEqual(rows['4']['status'], 'mismatch')  # DELETE is rejected by NOT IN ('NEW', 'EDIT')
         self.assertEqual((rows['5']['status'], rows['5']['details'][0]['issue']), ('mismatch', 'case differs'))
         self.assertEqual(rows['6']['status'], 'match')

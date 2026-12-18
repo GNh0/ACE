@@ -26,7 +26,10 @@ import ace_hints  # noqa: E402
 
 STATE_DIR = os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'state')
 MAX_AGE = datetime.timedelta(days=3)
-HASH = re.compile(r'\\*"H\\*"\s*:\s*\\*"([0-9A-F]{16})')
+# The definition hash in a SQL result: an `H` or `DBHASH` column (sql verify-report.md), 16-64 hex digits.
+HASH = re.compile(r'\\*"(?:H|DBHASH)\\*"\s*:\s*\\*"([0-9A-Fa-f]{16,64})(?![0-9A-Fa-f])')
+# The procedure the hash query reads: OBJECT_ID('…') or the canonical `WHERE A.NAME = '…'`.
+HASH_OBJECT = re.compile(r"OBJECT_ID\s*\(\s*N?'([^']+)'|\bNAME\s*=\s*N?'([^']+)'", re.I)
 
 
 def key_of(cwd):
@@ -74,10 +77,10 @@ def build(records, cwd):
             q = ' '.join(ace_hosts.strings(inp))
             procs += sorted(ace_apply_gate.targets(q))
             if re.search(r'HASHBYTES', q, re.I):
-                objs = re.findall(r"OBJECT_ID\s*\(\s*N?'([^']+)'", q, re.I)
+                objs = [a or b for a, b in HASH_OBJECT.findall(q)]
                 hs = HASH.findall(res.get(tid, ''))
                 if objs and hs:
-                    hashes.append('%s = %s' % (objs[0], hs[-1]))
+                    hashes.append('%s = %s' % (objs[0], hs[-1].upper()))
     return render(cwd, users, files, procs, hashes)
 
 

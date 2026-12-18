@@ -48,6 +48,28 @@ def worst(statuses):
     return 'mismatch' if 'mismatch' in statuses else 'check' if 'check' in statuses else 'match'
 
 
+def through_wrapper(c):
+    return any(u['issue'].startswith('the call goes through') for u in c['unresolved_args'])
+
+
+def doubt(c, p=None):
+    """Why the call or the parameter cannot settle a verdict (None when it can)."""
+    if c.get('preprocessor'):
+        return 'the call is inside #if %s' % c['preprocessor']
+    if through_wrapper(c):
+        return 'the call goes through a method of this file'
+    if p is not None:
+        if p.get('unsure'):
+            return p['unsure']
+        if p.get('conditional'):
+            return 'sent on some paths only'
+        if p.get('value_varies'):
+            return 'the value differs by path'
+        if p.get('direction_varies'):
+            return 'the direction differs by path'
+    return None
+
+
 def check_params(calls, sp):
     declared = {p['name']: p for p in sp['params']}
     details, st = [], []
@@ -71,9 +93,16 @@ def check_params(calls, sp):
             unread = True
             st.append('check')
             details.append({'call_line': c['line'], 'issue': 'the call is inside #if %s' % c['preprocessor']})
+        for ps in sent.values():
+            for p in ps:
+                if p.get('unsure'):
+                    st.append('check')
+                    details.append({'call_line': c['line'], 'param': p['name'], 'screen_line': p.get('line'),
+                                    'issue': 'the parameter may be changed where this tool cannot follow: %s'
+                                             % p['unsure']})
         for n, ps in sent.items():
             if n not in declared:
-                st.append('check' if c.get('preprocessor') else 'mismatch')
+                st.append('check' if c['unresolved_args'] or any(doubt(c, p) for p in ps) else 'mismatch')
                 details.append({'call_line': c['line'], 'param': n, 'screen_line': ps[0].get('line'),
                                 'issue': 'sent but not declared by the procedure' +
                                          (' (on some paths)' if all(p.get('conditional') for p in ps) else '')})
@@ -104,7 +133,7 @@ def check_params(calls, sp):
                 if d['default'] is not None or p['direction'] != 'input':
                     continue
                 if p.get('null') == 'explicit':
-                    st.append('check' if c.get('preprocessor') else 'mismatch')
+                    st.append('check' if doubt(c, p) or c['unresolved_args'] else 'mismatch')
                     details.append({'call_line': c['line'], 'param': n, 'screen_line': p.get('line'),
                                     'procedure_line': d['line'], 'issue': 'value null: ADO.NET does not send it and '
                                     'the procedure has no default'})
@@ -128,7 +157,13 @@ def check_worktype(calls, sp):
             accepted = set(g['accepts']) if accepted is None else accepted & set(g['accepts'])
     rejected = {v for g in top for v in g.get('rejects', [])}
     complex_guard = any(g.get('complex') for g in top) or soft_guard
-    branch = sorted({v.upper() for w in sp['worktype_checks'] for v in w['values'] if w['op'] in ('=', 'IN')})
+    # a branch handles a value when it is not nested and does not raise (an IF that raises rejects the value)
+    branch = sorted({v.upper() for w in sp['worktype_checks'] for v in w['values']
+                     if w['op'] in ('=', 'IN') and not w['nested'] and not w.get('raises')})
+    nested = {v.upper() for w in sp['worktype_checks'] for v in w['values']
+              if w['op'] in ('=', 'IN') and w['nested'] and not w.get('raises')}
+    norm = {n['line']: n['literals'] for n in sp.get('worktype_normalized', [])}
+    assigned = [x for x in sp.get('worktype_assigned') or [] if x not in norm]  # trimming/defaulting is followed
     det = [{'branches': branch, 'accepted_by_guard': sorted(accepted) if accepted is not None else None,
             'rejected_by_guard': sorted(rejected) or None,
             'guards': [{k: g[k] for k in g} for g in sp['worktype_guards']] or None}]
@@ -138,10 +173,15 @@ def check_worktype(calls, sp):
         for p in ps:
             v = (p.get('value') or '').strip()
             lit = re.fullmatch(r'"(\w*)"', v)
-            if p.get('value_varies') or c.get('preprocessor'):
+            if p.get('value_varies') or doubt(c, p):
                 st.append('check')
                 det.append({'call_line': c['line'], 'sent': [v] + (p.get('alternatives') or []),
-                            'issue': 'the value differs by path; match each to a branch'})
+                            'issue': '%s; match each value to a branch' % (doubt(c, p) or 'the value differs by path')})
+                continue
+            if assigned:
+                st.append('check')
+                det.append({'call_line': c['line'], 'sent': v, 'procedure_lines': assigned,
+                            'issue': 'the procedure assigns @WORKTYPE itself; the value the branches see may differ'})
                 continue
             if not lit:
                 st.append('check')
@@ -149,6 +189,12 @@ def check_worktype(calls, sp):
                             'the values it can take (edit-mode enum, select type) and match each to a branch'})
                 continue
             val = lit.group(1).upper()
+            touched = [ln for ln, lits in norm.items() if val in lits or lit.group(1) != val]
+            if touched:
+                st.append('check')
+                det.append({'call_line': c['line'], 'sent': lit.group(1), 'procedure_lines': touched,
+                            'issue': 'the procedure rewrites this value before the branches; read those lines'})
+                continue
             refused = (accepted is not None and val not in accepted) or val in rejected
             if refused and not complex_guard:
                 st.append('mismatch')
@@ -163,23 +209,14 @@ def check_worktype(calls, sp):
                 det.append({'call_line': c['line'], 'sent': lit.group(1), 'branch': True})
             else:
                 st.append('check')
-                det.append({'call_line': c['line'], 'sent': lit.group(1), 'issue': 'no branch names it; it runs the '
-                            'statements outside the branches'})
+                det.append({'call_line': c['line'], 'sent': lit.group(1), 'issue':
+                            'named only in a nested branch; read the conditions around it' if val in nested else
+                            'no branch names it; it runs the statements outside the branches'})
     return row(4, '@WORKTYPE', worst(st) if st else 'check', det)
 
 
-def gbn_values(procedure):
-    src = T.Source(SP.read_sql(procedure))
-    hd = T.header(src.toks)
-    vals = {}
-    for c in T.comparisons(src, hd['body'] if hd else 0, len(src.toks), lambda t: t.up == 'GBN'):
-        for v in c['values']:
-            vals.setdefault(v.upper(), src.line(src.toks[c['tok']].start))
-    return vals
-
-
-def check_xml(calls, sp, procedure):
-    gbn = gbn_values(procedure)
+def check_xml(calls, sp):
+    untied = sorted({v.upper() for g in sp.get('gbn_checks', []) if not g['nodes'] for v in g['values']})
     det5, st5, det6, st6 = [], [], [], []
     nodes = {}  # one XML parameter may feed several OPENXML nodes
     for x in sp['xml_sources']:
@@ -196,7 +233,25 @@ def check_xml(calls, sp, procedure):
                     continue
                 item = dict(base, builder_line=xml['builder_line'], table_var=xml['table_var'],
                             table_name=xml.get('table_name'), screen_line=xml.get('table_name_line'))
-                if x['node'] is None:
+                alts = xml.get('alternatives')
+                if alts and x['node'] is not None and not doubt(c, p):
+                    names = [z.get('table_name') for z in alts]
+                    settled = all(n is not None and z.get('table_name_scope') == 'method' and
+                                  not z.get('table_name_unsure') and not z.get('element_name_arg')
+                                  for n, z in zip(names, alts)) and 'unknown' not in xml.get('other_values', [])
+                    item = dict(base, table_names=[{'name': z.get('table_name'), 'screen_line': z.get('table_name_line'),
+                                                    'builder_line': z['builder_line']} for z in alts])
+                    others = nodes.get(x['param'].upper(), [])
+                    if settled and all(n == x['node'] for n in names):
+                        st5.append('match')
+                    elif settled and all(n != x['node'] and n not in others for n in names):
+                        st5.append('mismatch')
+                        item['issue'] = 'different name on every path that builds the XML'
+                    else:
+                        st5.append('check')
+                        item['issue'] = 'the XML is built on several paths; compare each TableName'
+                    det5.append(item)
+                elif x['node'] is None:
                     st5.append('check')
                     det5.append(dict(item, issue='OPENXML path is not a literal'))
                 elif xml.get('table_name') is None:
@@ -208,10 +263,9 @@ def check_xml(calls, sp, procedure):
                     same = xml['table_name'] == x['node']
                     other_node = not same and xml['table_name'] in nodes.get(x['param'].upper(), [])
                     why = ('set outside the method' if xml.get('table_name_scope') != 'method' else
-                           'set on some paths only' if xml.get('table_name_conditional') else
-                           'the builder also gets an element name "%s"' % xml['element_name_arg']
-                           if xml.get('element_name_arg') else '#if %s' % c['preprocessor'] if c.get('preprocessor')
-                           else None)
+                           xml.get('table_name_unsure') or xml.get('xml_unsure') or
+                           ('the builder also gets an element name "%s"' % xml['element_name_arg']
+                            if xml.get('element_name_arg') else doubt(c, p)))
                     if other_node:
                         item['issue'] = 'feeds another OPENXML node of the same parameter'
                         st5.append('check')
@@ -224,11 +278,20 @@ def check_xml(calls, sp, procedure):
                             item['issue'] = why
                     det5.append(item)
                 states = [STATES[s] for s in xml['states']]
-                det6.append({'call_line': c['line'], 'param': x['param'], 'builder_line': xml['builder_line'],
-                             'builder': xml['builder'], 'states_sent': states or '(builder default)',
-                             'procedure_reads_gbn': sorted(gbn) or None})
-                if not states or (gbn and any(s not in gbn for s in states)):
+                tied = [g for g in sp.get('gbn_checks', []) if x['node'] and x['node'] in g['nodes']]
+                read = sorted({v.upper() for g in tied if g.get('op', '=') in ('=', 'IN') for v in g['values']})
+                negated = sorted({v.upper() for g in tied if g.get('op', '=') not in ('=', 'IN') for v in g['values']})
+                d6 = {'call_line': c['line'], 'param': x['param'], 'node': x['node'],
+                      'builder_line': xml['builder_line'], 'builder': xml['builder'],
+                      'states_sent': states or '(builder default)', 'procedure_reads_gbn': read or None}
+                if untied:
+                    d6['gbn_not_tied_to_a_node'] = untied
+                if negated:
+                    d6['gbn_other_comparisons'] = negated
+                if not states or (read and any(s not in read for s in states)) or untied or negated or \
+                        xml.get('xml_unsure') or doubt(c, p):
                     st6.append('check')
+                det6.append(d6)
     det5 = [json.loads(d) for d in dict.fromkeys(json.dumps(d, sort_keys=True) for d in det5)]
     det6 = [json.loads(d) for d in dict.fromkeys(json.dumps(d, sort_keys=True) for d in det6)]
     return [row(5, 'XML TableName vs OPENXML node', worst(st5) if st5 else 'check', det5 or ['no XML parameter sent']),
@@ -299,8 +362,16 @@ def diff(screen, procedure, sources=()):
     code_outline, designer = outline['code'], outline.get('designer') or {}
     sp = SP.outline(procedure)
     calls = [c for c in code_outline['sp_calls'] if same_procedure(c['sp'], sp)]
+    for name in [] if calls else sp.get('other_procedures', []):  # the file holds several procedures
+        other = SP.outline(procedure, name=name)
+        found = [c for c in code_outline['sp_calls'] if same_procedure(c['sp'], other)]
+        if found:
+            sp, calls = other, found
+            break
     res = {'screen': code_outline['file'], 'procedure': sp['file'], 'sp': sp['name'],
            'calls': [{'line': c['line'], 'call': c['call'], 'in_method': c['in_method']} for c in calls]}
+    if sp.get('other_procedures'):
+        res['other_procedures_in_file'] = sp['other_procedures']
     if not calls:
         named = [o for o in code_outline['other_sp_names'] if same_procedure(o['text'], sp)]
         res['rows'] = [row(0, 'call', 'check', ['the screen never calls %s in a form this tool reads; search the '
@@ -317,7 +388,7 @@ def diff(screen, procedure, sources=()):
     if sp['worktype_checks'] or sp['worktype_guards']:
         rows.append(check_worktype(calls, sp))
     if sp['xml_sources']:
-        rows += check_xml(calls, sp, procedure)
+        rows += check_xml(calls, sp)
         rows.append(check_columns(sp, screen, designer, list(sources)))
     if any(p['output'] for p in sp['params']):
         rows.append(row(12, 'OUTPUT', 'check', [{
@@ -337,5 +408,5 @@ if __name__ == '__main__':
     if len(pos) != 2:
         print(__doc__)
         sys.exit(2)
-    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
     print(json.dumps(diff(pos[0], pos[1], srcs), ensure_ascii=False, indent=1))

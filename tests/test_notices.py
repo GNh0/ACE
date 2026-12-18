@@ -110,6 +110,35 @@ class NoticeTests(unittest.TestCase):
         with patch.object(ace_state, 'LESSONS_DIR', os.path.join(str(self.dir), 'missing')):
             self.assertEqual(ace_state.lessons_notice(), '')
 
+    def test_antigravity_session_start_has_the_lessons_notice(self):
+        import ace_ag_context
+        with tempfile.TemporaryDirectory() as folder, patch.object(ace_state, 'LESSONS_DIR', folder), \
+                patch.object(ace_state, 'STATE_DIR', folder):
+            (Path(folder) / 'sql.md').write_text('# SQL\n' + '## entry\n' * 11, encoding='utf-8')
+            self.assertIn('sql.md (11)', ace_ag_context.session_start({'cwd': folder})[0])
+            with patch.object(ag, 'work_folder', return_value=''):
+                self.assertIn('sql.md (11)', ace_ag_context.session_start({})[0])
+
+    def test_saved_hash_from_the_verify_report_query(self):
+        query = ("SELECT A.NAME\n     , CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', TRIM(CHAR(32) + CHAR(9) + CHAR(10)\n"
+                 "  FROM REPLACE(B.DEFINITION, CHAR(13), ''))), 2) AS DBHASH\nFROM SYS.OBJECTS A\n"
+                 "        INNER JOIN SYS.SQL_MODULES B\n                ON A.OBJECT_ID = B.OBJECT_ID\n"
+                 "WHERE A.NAME = 'sp_XX000100_SAVE';")
+        digest = 'ab12' * 16
+        records = [{'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                       {'type': 'tool_use', 'id': 't1', 'name': 'mcp__mssql_TEST_ERP__mssql_run_sql_query',
+                        'input': {'query': query}}]}},
+                   {'type': 'user', 'message': {'role': 'user', 'content': [
+                       {'type': 'tool_result', 'tool_use_id': 't1',
+                        'content': '[{"NAME":"sp_XX000100_SAVE","DBHASH":"%s"}]' % digest}]}}]
+        self.assertIn('- sp_XX000100_SAVE = %s' % digest.upper(), ace_state.build(records, 'C:/p'))
+        old = "SELECT LEFT(CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', OBJECT_DEFINITION(OBJECT_ID('SP_FIXTURE_SAVE'))), 2), 16) AS H"
+        records[0]['message']['content'][0]['input'] = {'query': old}
+        records[1]['message']['content'][0]['content'] = '[{"H":"0123456789ABCDEF"}]'
+        self.assertIn('- SP_FIXTURE_SAVE = 0123456789ABCDEF', ace_state.build(records, 'C:/p'))
+        records[1]['message']['content'][0]['content'] = '[{"H":"0123456789ABC"}]'  # too short: not a hash
+        self.assertIn('## Last observed SP definition hashes\n\n- None', ace_state.build(records, 'C:/p'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -91,7 +91,11 @@ def protected():
     keys = cfg.get('protected_db', []) if isinstance(cfg, dict) else None
     if not isinstance(keys, list) or any(not isinstance(k, str) or not k.strip() for k in keys):
         raise ValueError('protected_db must be a list of connection names')
-    return [k.strip() for k in keys]
+    # a key may be written as the MCP server name (mssql_<NAME>); the connection name is <NAME>
+    keys = [re.sub(r'^mssql_', '', k.strip(), flags=re.I) for k in keys]
+    if any(not k for k in keys):
+        raise ValueError('protected_db must be a list of connection names')
+    return keys
 
 
 def tokens(query, strict=True):
@@ -531,7 +535,8 @@ def confirmed(data, key):
     turns = conversation(data)
     if turns is None:  # no readable transcript: only Antigravity's own permission prompt ("ask") can approve
         return bool(data.get('_last_user'))
-    names = r'(?<![\w])' + re.escape(key).replace('_', r'[_ ]') + r'(?![A-Za-z0-9_])'  # its own name: one question opens one DB
+    # its own name, also as the MCP server name (mssql_<NAME>): one question opens one DB
+    names = r'(?<![\w])(?:mssql_)?' + re.escape(key).replace('_', r'[_ ]') + r'(?![A-Za-z0-9_])'
     users_seen = 0
     for i in range(len(turns) - 1, -1, -1):
         role, text = turns[i]

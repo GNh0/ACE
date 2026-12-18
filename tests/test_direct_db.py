@@ -56,6 +56,9 @@ class DirectDbTests(unittest.TestCase):
         self.assertIn('mssql_DEV_SALES', text)
         self.assertIn('Text-only requests stay text only', text)
         self.assertIn('hash check before ALTER', text)
+        self.assertIn('write checks still roll back', text)  # same as work/references/db-modes.md
+        self.assertIn("(SQL exception: user's SQL layout rules win; target sibling wins for structure/approach)",
+                      hints.BOOTSTRAP.splitlines()[0])  # same as work/SKILL.md
 
     def test_a_protected_db_never_becomes_direct(self):
         rc, out = self.run_cmd('direct', 'LIVE_SALES_2')  # another name for the protected database

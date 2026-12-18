@@ -16,7 +16,7 @@ The [DB modes](../../work/references/db-modes.md) decide; read the user's words 
 A protected DB (`protected_db`) is never used for test runs, only for an apply after its one question ([protected DB](../../dbhub/references/details.md#protected-db)). With no other DB to test on, write `실행 검증: 하지 않음 - 보호 DB` and the command the user can run.
 - During a rollback test the transaction locks target and numbering tables. Others use the same DB: keep it to one short batch and never leave a transaction open into the next call.
 - To run an SP not yet applied:
-  - In apply mode on that DB, ALTER it and then test.
+  - In apply mode on that DB, a new SP may be created there and then tested; an existing SP is compared first (`make_compare_test.py`, [verify-save](verify-save.md)) and ALTERed after the DIFFs are explained.
   - Otherwise create `CREATE PROCEDURE #sp_XX000100_SAVE` (session temp procedure). Do not create new permanent objects.
   - `CREATE PROCEDURE` must be the first statement of its batch, so create and run in separate calls. A temp procedure is visible only to its session: check both calls have the same `@@SPID`.
   - Inside a temp procedure `OBJECT_NAME(@@PROCID)` is NULL, so `SP_LOG_XML` logs an empty SP name. It is rolled back, so fine.

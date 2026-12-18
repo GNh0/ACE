@@ -20,10 +20,10 @@ Read [lessons](references/lessons.md) and the local `dbhub.md` record; for regis
 
 | Request | Command |
 | --- | --- |
-| Register DB ("등록할거야") | Reuse any values already given; if any required value or live/protection status is undecided, read [details](references/details.md) and ask once before `add`, then run `add` (and `protect <NAME>` if live) |
+| Register DB ("등록할거야") | Ask how and the role in one question per [registering](references/details.md#registering-a-db), then `add`, and `protect <NAME>` / `direct <NAME>` per the answer |
 | List ("뭐 붙어 있어?") | `list` (enabled, protected or direct, server/DB, user, options; no passwords) |
 | Edit ("비번 바뀌었어", "주소 바뀜") | `set NAME` (`--password-prompt` / `--server` / `--port` / `--database` / `--user` / `--encrypt on\|off` / `--trust-cert on\|off` / `--legacy-tls on\|off`) |
-| Rename ("이름 바꿔줘") | `rename OLD NEW` (updates `protected_db`; note Codex old-name approvals drop) |
+| Rename ("이름 바꿔줘") | `rename OLD NEW` (updates `protected_db` and `direct_db`; note Codex old-name approvals drop) |
 | Toggle ("잠깐 빼줘/다시 넣어") | `disable NAME …` / `enable NAME …` |
 | Live-DB guard ("운영 DB로 막아줘") | `protect NAME …` / `unprotect NAME …` (confirm before `unprotect`) |
 | Dev DB applied directly in every chat ("여긴 본DB에 바로 해도 돼", "개발 DB라 바로 넣어") | `direct NAME …` / `undirect NAME …` (refused for a protected DB; `protect` clears it; suggest `undirect` or `protect` when the project goes live) |
@@ -32,7 +32,7 @@ Read [lessons](references/lessons.md) and the local `dbhub.md` record; for regis
 | After manual `connections.json` edit | `sync [--dry]` |
 | Hub lifecycle | `start` / `stop` / `restart` (`http://127.0.0.1:<port>/status`) |
 
-4. After `install`, `add`, `remove`, or `sync`, tell the user to restart open Claude/Codex/Antigravity sessions and refer to the connection as `mssql_<NAME>`.
+4. After `install`, `add`, `remove`, or `sync`, tell the user to restart open Claude/Codex/Antigravity sessions and refer to the connection as `mssql_<NAME>` (the tool name); an apply question names the connection (`<NAME>에 적용할까요?`).
 
 ## Rules
 

@@ -65,7 +65,7 @@ WHERE T.ORGDIV = @ORGDIV
 - Base table columns (`T.QTY`, `B.QTY`) cannot be renamed, so the comment says which table's quantity they are; derived columns say it by name.
 - (checked) If `QTY` appears twice in one comparison, rename the derived column.
 - The comment has the **same indentation** as its condition, directly above it, never at the line end.
-- A check block has the "pass condition" (`<=`) above the block and the "error condition" (`>`) on the deciding line, e.g. `-- 입고키별 이번 발주수량 + 기존 누적불출수량 <= 입고수량` above `IF EXISTS` and `-- 이번 발주수량 + 기존 누적불출수량 > 입고수량` above `WHERE A.PURQTY + ISNULL(C.OUTQTY, 0) > B.QTY`.
+- A check block has the "pass condition" (`<=`) above the block and the "error condition" (`>`) on the deciding line, e.g. `-- 입고키별 이번 발주수량 + 기존 누적불출수량 <= 입고수량` above `IF EXISTS` and `-- 이번 발주수량 + 기존 누적불출수량 > 입고수량` above `WHERE A.PURQTY + ISNULL(C.OUTQTY, 0) > ISNULL(B.QTY, 0)`.
 - No comment on simple key conditions (`A.ORGDIV = @ORGDIV`, JOIN key equality); only on comparisons, calculations and exclusions whose meaning is not obvious.
 - In a multi-statement SAVE, put a one-line comment at each major step (`-- 발주 상세: 선택한 입고 LOT 행마다 1행`).
 - Do not delete or rewrite existing comments. If you change a condition, update its comment.
