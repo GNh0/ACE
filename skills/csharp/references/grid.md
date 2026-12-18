@@ -1,18 +1,13 @@
 # Grids
 
-New grids: the `generateDevExpressXml` output of the user's `DataWindowToXml.html` (2026-09-08) plus the footer and repository habits below; no options from other screens or DevExpress samples. Existing screens: keep user edits, change only what is required. Not for reports. (c) = `check_designer.py`.
+New grids: only these blocks (the user's `DataWindowToXml.html` output) and the rules below; no options from other screens or DevExpress samples. Existing grids keep user edits. Not for reports.
 
 ## Names
-
-User screens (PROJECT_A 92 grids, PROJECT_B_1 224):
-
-- (c) `grd<X>`/`gvw<X>` share the suffix (100% in PROJECT_A); columns are `col<X>_<FIELD>` (1,544 of 1,737). Membership comes from `Columns.AddRange`, not the prefix.
-- `<X>`: the list is **`List`**, its detail **`Detail`** (12 of 37 PROJECT_A screens use only these). Table-based screens use the table (`grdXX110T`/`colXX110T_PURNUM`; XS100500, XM200100, XP200600: 30 grids). Other grids take the reference screen's role word (`grdBad`, `grdLOT`, `grdItem`).
-- (c) A one-grid screen named otherwise (`grdMaterial`) fails; an unknown role word in a multi-grid screen is `[확인]`.
-- Repositories: `rpsSpin<FIELD>`, `rpscbo<FIELD>`, `rpsbtn<FIELD>`, `rpschk<FIELD>`; when the same kind is kept separately per grid, the grid's role goes after the kind (`rpsSpinListQTY`, `rpsSpinDetailQTY`, `rpscboListQTYUNIT`; PROJECT_B: 70 of 71; user 2026-11-24).
+- `grd<X>`/`gvw<X>` share the suffix; new columns `col<X>_<FIELD>`; membership by `Columns.AddRange`, not prefix. Enf `c`.
+- `<X>`: list `List`, its detail `Detail`; table screens the table (`grdXX110T`, `colXX110T_PURNUM`); else the reference's role word (`grdBad`, `grdLOT`). Other suffixes (none in the solution, sibling, original, profile roles): `c` on a one-grid screen, else `?`.
+- Repositories `rpsSpin`/`rpscbo`/`rpsbtn`/`rpschk<FIELD>`; per-grid copies add the role after the kind (`rpsSpinListQTY`, `rpscboListQTYUNIT`). Enf `c`.
 
 ## Grid and view block
-
 ```csharp
 this.grd<X>.Dock = System.Windows.Forms.DockStyle.Fill;
 this.grd<X>.EmbeddedNavigator.Appearance.Font = new System.Drawing.Font("Pretendard GOV Variable", 10F);
@@ -43,12 +38,9 @@ this.gvw<X>.OptionsView.ShowFooter = true;
 this.gvw<X>.OptionsView.ShowGroupPanel = false;
 ```
 
-- `ShowGroupPanel = false` is on every view; the other `OptionsView` lines on 64-86%, always these values. (c) `ShowFooter = true` on new views that have a summary (a footer with nothing in it is not checked).
-- Check-box multi-select lists add `OptionsSelection.MultiSelect = true` and `MultiSelectMode = CheckBoxRowSelect` (30% of views).
-- Other Load Layout values stay at HTML defaults (`ShowViewCaption = false`, `FocusRectStyle = CellFocus`, live scrolling); XML `gridView1` becomes `gvw<X>`.
+`ShowFooter = true` is required when the view has a summary (`c`), optional otherwise. Check-box multi-select adds `OptionsSelection.MultiSelect = true`, `MultiSelectMode = CheckBoxRowSelect`. Other values stay at generator defaults (`ShowViewCaption = false`, `FocusRectStyle = CellFocus`, live scrolling); `gridView1` becomes `gvw<X>`.
 
 ## Column block
-
 ```csharp
 this.col<X>_<FIELD>.AppearanceCell.Options.UseFont = true;
 this.col<X>_<FIELD>.AppearanceHeader.Options.UseFont = true;
@@ -64,19 +56,27 @@ this.col<X>_<FIELD>.Visible = true;
 this.col<X>_<FIELD>.VisibleIndex = <N>;
 ```
 
-- (c) Appearance: only these five lines. **No column `Font`** (inherits the grid's; HTML `Tahoma, 9pt` lives only in layout XML). No cell `TextOptions` by default. Exception (user, 2026-11-24): short, nearly fixed lookup values (code names, YN, kinds) are centred with `AppearanceCell.TextOptions.HAlignment = Center`. Amounts and quantities use the spin repository and its own alignment; never set Far/right alignment yourself. Headers centred both ways, `TreeListColumn` too.
-- Columns in source order with its captions, FieldName, widths, visibility.
-- Editing: display only (72%) = `AllowEdit = false` + `ReadOnly = true`; button works but value locked = only `ReadOnly = true`; editable = neither line (not `true`/`false`). Decide by repository type, events and request, not button name. Never view-wide `OptionsBehavior.Editable`/`ReadOnly` for column rules.
+| Case | Write | Not | Enf |
+| --- | --- | --- | --- |
+| Appearance | the five lines above (`TreeListColumn`: two header alignments) | column `Font` | c |
+| Cell alignment | none; short fixed lookups (code names, YN, kinds) `AppearanceCell.TextOptions.HAlignment = Center` | Far/right by hand (amounts use the spin's) | |
+| Columns | source order, captions, `FieldName`, widths, visibility | | |
+| Editing | display only: `AllowEdit = false` + `ReadOnly = true`; button works, value locked: `ReadOnly = true`; editable: neither line | view-wide `OptionsBehavior.Editable`/`ReadOnly` | |
+
+Decide editing by repository type, events, request; not a button's name.
 
 ## Repository editors
+| Case | Write | Not | Enf |
+| --- | --- | --- | --- |
+| `…QTY`, `…AMT`, `…UNP`, `…WGT` | `ColumnEdit = this.rpsSpin<FIELD>` (one may serve several) | | c |
+| `HH:mm` string | text; decide by returned type | spin by name | |
+| Code shown as name: `…UNIT`/`…ACNT`/`…STS` (c), `…DIV`/`…EMP`/`…MAN` (?) | `rpscbo<FIELD>`, bound in Load: `code.Bind("BA015", rpscboQTYUNIT)` / `BindByOrg` | | c, ? |
+| Each repository | declared, constructed, in `RepositoryItems.AddRange`, a `ColumnEdit` | | c |
+| Formats | only when requested behaviour needs them, with the reason; keep a DateEdit's required mask | default `DisplayFormat`, `FormatType`/`FormatString`, `Mask.EditMask` (`N0`/`N2`); `yyyy-MM-dd` for a date | |
+| Spin connection doubted | check declaration, construction, registration, `ColumnEdit`, regeneration, value types; trailing zeros prove nothing | adding formats or masks | |
+| Mask removed | compare scope with the control's and init helper's defaults | automatic `DisplayFormat`/`EditFormat` | |
 
-For a shared editor change, find every `ColumnEdit` using it on the requested screen. Trace each `FieldName` through every supplying SP mode to its stored value. Account for all occurrences, not just the first grid. Change only the requested lookup source.
-
-Default on every new grid:
-
-- (c) Numeric columns (`…QTY`, `…AMT`, `…UNP`, `…WGT`: 879 of 885) get `ColumnEdit = this.rpsSpin<FIELD>`; one `rpsSpinQTY` may serve several columns. A `HH:mm` time string stays text: decide by returned type.
-- (c) Code columns shown as names (`…UNIT`, `…ACNT`, `…STS`: 161 of 175; `…DIV`/`…EMP`/`…MAN` 70-77% → `[확인]`) get `rpscbo<FIELD>`, bound in Load: `code.Bind("BA015", rpscboQTYUNIT)` / `BindByOrg`.
-- (c) Four places each: declaration, construction, the grid's `RepositoryItems.AddRange`, a column's `ColumnEdit`.
+Excluded display properties stay out even when easier; another project's helper is no reason.
 
 ```csharp
 this.rpsSpinQTY.AutoHeight = false;
@@ -85,28 +85,27 @@ new DevExpress.XtraEditors.Controls.EditorButton(DevExpress.XtraEditors.Controls
 this.rpsSpinQTY.Name = "rpsSpinQTY";
 ```
 
-- `rpscbo…` adds `NullText = ""`. `rpschk…`: `AutoHeight`, `Name`, `NullStyle = Unchecked`, `ValueChecked = "Y"`, `ValueUnchecked = "N"`, no buttons. `rpsbtn…`: its button; handler `ButtonClick`. Cell combos: `RepositoryItemLookUpEdit` (693) over `uxrpsLookUpEdit` (44), as the screen has.
-- **No `DisplayFormat`, `FormatType`/`FormatString`, `Mask.EditMask` (`N0`/`N2`) by default** (11 of 278 user spin repositories). A date column doesn't justify `yyyy-MM-dd`; don't strip a DateEdit's required mask. Formats only when the requested behaviour needs them, with the reason.
+- `rpscbo` adds `NullText = ""`; `rpschk`: `AutoHeight`, `Name`, `NullStyle = Unchecked`, `ValueChecked = "Y"`, `ValueUnchecked = "N"`, no buttons; `rpsbtn`: its button, `ButtonClick`. Cell combos `RepositoryItemLookUpEdit`, `uxrpsLookUpEdit` where the screen uses it.
+- Shared editor: every `ColumnEdit` using it, every grid; trace each `FieldName` through every SP mode to the stored value; change only the requested lookup source.
 
-## Column order and buttons
-
-Match the requested placement by `VisibleIndex`, shifting later columns to avoid ties. Report index, name and caption in order. Compare repositories, `ShowButtonMode` and edit options with the matching grid. Verify the actual result contains any field controlling button visibility; a missing field can hide every button.
-
-## Selection and shortcuts
-
-Verify which selectors are visible. For checked selection use `GetSelectedRows()`, not the focused row or a hidden field. Compare selected values with the first row in the existing loop. Keep a single-choice popup when that is the source of the value.
-
-Check sibling Designer options before adding handlers. For persistent checks look for `ResetSelectionClickOutsideCheckboxSelector = false` and `UseIndicatorForSelection = false` in the target version. If no option fits, say why before adding events. Trace `KeyDown`, `ProcessCmdKey`, grid and base-form mappings; share the existing cell or row method between shortcut and menu. Preserve raw versus formatted copy behavior.
+## Order, selection, shortcuts
+- `VisibleIndex` placement, later columns shifted, no ties; report index, name, caption. Match repositories, `ShowButtonMode`, edit options of the matching grid. Keep any field that controls button visibility in the result.
+- Checked selection: visible selectors, `GetSelectedRows()` (not focused row, not a hidden field); compare with the first row of the existing loop; keep a single-choice popup that supplies the value.
+- Sibling Designer options before handlers; persistent checks: `ResetSelectionClickOutsideCheckboxSelector = false`, `UseIndicatorForSelection = false` if the version has them; else say why before adding events.
+- Trace `KeyDown`, `ProcessCmdKey`, grid and base-form mappings; shortcut and menu share one method; keep raw vs formatted copy.
 
 ## Footer
-
-- **Add a row count (`Count`) only on record/document grids when the same-role sibling grid has one.** Leave it out when there is no same-role sibling grid that has one, when the same-role sibling grid has none, or when rows are aggregates: statistics / status / summary queries (통계·현황·집계: totals by period, by item, monthly trends), one-row summaries, pivot-like grids. Decide per grid, don't add by habit.
-- (c) When there is one, it sits on the **first column that cannot be edited** (lowest `VisibleIndex` among visible columns with `OptionsColumn.AllowEdit = false` / `ReadOnly = true`, or the first visible column when the whole view has `OptionsBehavior.Editable = false`), usually the document number (작업지시번호). Never an editable column such as an item code the user types, never a check-box column. Its text ends in `건`, never `개`; the format is the reference's (`{0:#,##0}건` when there is none):
+| Case | Write | Not | Enf |
+| --- | --- | --- | --- |
+| The same-role sibling grid has one (or the original grid) | Count | none | c |
+| No same-role grid with one; aggregate rows (statistics, status, summary, one-row, pivot-like) | none (ignore the `?`) | Count by habit | ? |
+| Count column | first non-editable: lowest `VisibleIndex` among visible `AllowEdit = false`/`ReadOnly = true`, or first visible if the view is read-only | editable (typed item code), check-box | c |
+| Count text | ends `건`; reference format, else `{0:#,##0}건` | `개` | c |
+| QTY, AMT | `Sum` as sibling: `"{0:#,##0.##}"`/`"{0:#,##0}"`; unit prices none | | ? |
 
 ```csharp
 this.col<X>_<FIELD>.Summary.AddRange(new DevExpress.XtraGrid.GridSummaryItem[] {
 new DevExpress.XtraGrid.GridColumnSummaryItem(DevExpress.Data.SummaryItemType.Count, "<FIELD>", "{0:#,##0}건")});
 ```
 
-  Checker: missing → `[실패]` if a same-role `--sibling` (or `--original`) grid has one, else `[확인]` (ignore it for statistics/aggregate grids or when no same-role sibling grid has Count); a count added on another column or without `건` → `[실패]`.
-- Quantities/amounts usually `Sum` (QTY 69%, AMT 85%): `"{0:#,##0.##}"` / `"{0:#,##0}"`, as the sibling; unit prices none. Summary formats never justify column formats ([coding-style.md](coding-style.md#numeric-display-formats)).
+Summary formats never justify column formats.

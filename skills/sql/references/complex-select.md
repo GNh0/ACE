@@ -1,11 +1,8 @@
 # Complex SELECT
 
-Shapes for structurally complex queries such as BOM expansion and monthly pivots, taken from the user's real SPs (BOM reverse expansion, process defect rate); names are fictional. Stock ledger / stock queries are not here yet (no reference SP received).
+First write what one result row is (item? item × month?) and check every derived table keeps that unit; one that multiplies rows breaks all later totals.
 
-The more complex the query, the more you must first write **what one result row is** (one item? item × month? document × process?) and check each derived table keeps that unit. One derived table that multiplies rows breaks every later total.
-
-## BOM expansion / reverse expansion
-
+## BOM expansion
 ```sql
 SELECT B.PARENTID
      , B.ID
@@ -30,17 +27,12 @@ FROM (
                      ON B.ITEMCD = C.ITEMCD
 ORDER BY B.PARENTID, B.SORTKEY;
 ```
-
-- For hierarchy expansion do not write a new recursive CTE; `CROSS APPLY` the project's **existing table function** (`ITEMBOMTREE` …). Check its real return columns and sort key in its definition.
-- **Latest revision only**: JOIN a derived table grouping the revision table by item with `MAX(RVNO)`. Without it, children of old revisions appear.
-- Reverse expansion (child → parent): first build the list of parents having the start item as child (derived A), then expand those parents.
-- Results bound to a tree grid return parent key, own key and sort key (`PARENTID`, `ID`, `SORTKEY`) unchanged; the screen's TreeList uses these names.
-- Required quantity is the unit quantity multiplied per level. Check whether the function returns cumulative or per-level quantity; avoid multiplying twice.
+- `CROSS APPLY` the existing table function; check its return columns and sort key in its definition. A tree grid gets `PARENTID`, `ID`, `SORTKEY` unchanged.
+- Latest revision: join the revision table grouped by item with `MAX(RVNO)`, else old children appear.
+- Reverse expansion: parents having the start item as child (derived `A`), then expand them.
+- Required quantity: check if the function returns cumulative or per-level quantity; never multiply twice.
 
 ## Monthly pivot
-
-Rows are kinds (production qty, defect qty, defect rate); columns are months (01–12, TOTAL).
-
 ```sql
 SELECT P.GBCD
      , P.GBNM
@@ -59,24 +51,17 @@ FROM (
                                     , SUM(T.BADQTY) AS BADQTY
                                     , SUM(T.PRODQTY) AS PRODQTY
                                FROM (
-                                     SELECT SUBSTRING(T.RECDT, 5, 2) AS MON
-                                          , SUM(T.BADQTY) AS BADQTY
-                                          , 0 AS PRODQTY
-                                     FROM BAD_RESULT T
-                                     WHERE T.ORGDIV = @ORGDIV
-                                     GROUP BY SUBSTRING(T.RECDT, 5, 2)
-
-                                     UNION ALL
-
-                                     -- PROD_RESULT by month the same way: 0 AS BADQTY, SUM(T.QTY) AS PRODQTY
+                                     -- step 1: BAD_RESULT and PROD_RESULT monthly sums, UNION ALL:
+                                     -- SUBSTRING(T.RECDT, 5, 2) AS MON, BADQTY, PRODQTY (0 for the other)
                                     ) T
                                GROUP BY ROLLUP(T.MON)
                               ) A1
                               ON A.MON = A1.MON
               CROSS APPLY (
-                           VALUES ('A', '생산수량', A1.PRODQTY)
-                                , ('B', '불량수량', A1.BADQTY)
-                                , ('C', '불량율(%)', CONVERT(NUMERIC(18, 1), A1.BADQTY / NULLIF(A1.PRODQTY, 0) * 100.0))
+                           VALUES ('A', '생산수량', ISNULL(A1.PRODQTY, 0))
+                                , ('B', '불량수량', ISNULL(A1.BADQTY, 0))
+                                , ('C', '불량율(%)', CONVERT(NUMERIC(18, 1), ISNULL(A1.BADQTY, 0)
+                                                                         / NULLIF(ISNULL(A1.PRODQTY, 0), 0) * 100.0))
                           ) A2(GBCD, GBNM, VAL)
      ) A
 PIVOT (
@@ -85,26 +70,12 @@ PIVOT (
       ) P
 ORDER BY P.GBCD;
 ```
+Sources are UNION ALLed, never JOINed (rows multiply); `ROLLUP` adds the total row; the month list keeps empty months; `GBCD` sorts kinds; outer names match the screen FieldName.
+- Divide totals by totals: the TOTAL rate (total defects / total production) is recomputed on the ROLLUP row, never a sum or average of monthly rates.
+- A chart gets the pre-PIVOT shape (kind, month, value) as a second result set in the branch, in read order. Fixed months: static PIVOT; dynamic SQL only for run-time columns, with the reason.
 
-Read from inside out:
-
-1. **UNION ALL per-source monthly totals**: values from different sources (defects, production) get the same column layout, with 0 for the other source's column. Do not JOIN the sources (rows multiply).
-2. **`GROUP BY ROLLUP`** makes the total row; `GROUPING()` turns its month into `'TOTAL'`.
-3. **Month list as a `VALUES` derived table** `A(MON)`, LEFT OUTER JOIN the totals, so months without data still get columns.
-4. **`CROSS APPLY (VALUES …)`** spreads one month into several rows (production, defects, rate). The kind code (`GBCD`) is the sort key.
-5. **PIVOT** `MAX(VAL) FOR MON IN (…)`. The outer SELECT names columns for the screen FieldName (`P.[01] AS MON01`).
-
-Keep in mind:
-
-- **Divide totals by totals.** The TOTAL defect rate is `total defects / total production`, not a sum or average of monthly rates. This structure recomputes it on the ROLLUP row, so it is right.
-- Guard the denominator with `NULLIF(…, 0)`. Replace a NULL result with 0 only on user request.
-- If a chart needs a separate result, return the pre-PIVOT shape (kind, month, value) as a second result set in the same branch, in the order the screen reads.
-- With a fixed 12 months use static PIVOT. Dynamic SQL only when columns are decided at run time, and say why.
-
-## Search condition arguments
-
-A query taking the screen's search-type combo (`@TYPE`) and search text (`@TEXT`) returns everything when the condition is empty.
-
+## Search arguments
+Search-type combo `@TYPE` and text `@TEXT` (passed last) return everything when either is empty:
 ```sql
 WHERE A.ORGDIV = @ORGDIV
   AND ((ISNULL(@TYPE, '') = '' OR ISNULL(@TEXT, '') = '' AND 1 = 1)
@@ -112,12 +83,9 @@ WHERE A.ORGDIV = @ORGDIV
                                             OR ISNULL(B.ITEMNM, '') LIKE '%' + ISNULL(@TEXT, '') + '%'))
        OR (ISNULL(@TYPE, '') = 'INSIZ' AND ISNULL(F.CNT, 0) >= 1))
 ```
-
-Match `@TYPE` values to the combo's real codes (`cboSelectType.MainCode` = the screen ID in MS011T); the screen passes `@TYPE`/`@TEXT` last. This is the PROJECT_B form (25 of 34 SELECT SPs): both the column and `@TEXT` wrapped in ISNULL.
-
-- Searching detail rows from a header list: a derived table filters the detail table by `@TYPE`/`@TEXT`, groups by the header key with `COUNT(T.ORGDIV) AS CNT`, LEFT OUTER JOINs on the header key, and the combo tests `ISNULL(F.CNT, 0) >= 1` (XD000700, XS100100, XS200100, XS800100). This replaces `EXISTS`.
-- Optional prefix filters: `AND A.X LIKE ISNULL(@X, '') + '%'` (30 uses in 11 SPs); not `@X = '' OR A.X = @X`.
-- Date-type switch: `AND ((@DTGB = 'A' AND A.ORDDT BETWEEN @FRDT AND @TODT) OR (@DTGB = 'B' AND A.DLVDT BETWEEN @FRDT AND @TODT))` (9 SPs); the screen fills `cboDTGB` with CODE/NAME rows.
-- Display dates: `TRY_CONVERT(DATE, NULLIF(A.X, ''), 112) AS X` (every SELECT created after 2026-06-15; older `CONVERT(DATE, A.X)`).
-- Attachments: a SY905T derived table grouped by DATNUM giving `COUNT(T.DATNUM) AS ATTCNT` (and `STRING_AGG(T.REALNM, ', ')` for names).
+- `@TYPE` = the combo's real codes (`cboSelectType.MainCode` = screen ID in `MS011T`); column and `@TEXT` both in ISNULL.
+- Detail search from a header list: derived `F` = detail filtered by `@TYPE`/`@TEXT`, `COUNT(T.ORGDIV) AS CNT` per header key, LEFT OUTER JOINed (replaces `EXISTS`).
+- Optional prefix: `AND A.X LIKE ISNULL(@X, '') + '%'`, not `@X = '' OR A.X = @X`.
+- Date-type switch: `AND ((@DTGB = 'A' AND A.ORDDT BETWEEN @FRDT AND @TODT) OR (@DTGB = 'B' AND A.DLVDT BETWEEN @FRDT AND @TODT))`; `cboDTGB` gets CODE/NAME rows.
+- Attachments: `SY905T` grouped by `DATNUM`, `COUNT(T.DATNUM) AS ATTCNT` (`STRING_AGG(T.REALNM, ', ')` for names).
 - Done marks: `(CASE WHEN ISNULL(G.INDT, '') <> '' THEN '○' ELSE '' END) AS PRODFINYN`.

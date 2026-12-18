@@ -1,35 +1,26 @@
-# SAVE fixed rules and validation
+# SAVE SPs
 
-Examples are fictional contracts. Take real keys, types, state letters and XML paths from the target original and a working SAVE with the same role. Full skeleton: [sp-save.md](../../erp/references/sp-save.md).
+Framework skeleton, save calls, numbering SP: [erp sp-save](../../erp/references/sp-save.md). Mode names come from caller and profile; here modes `NEW`/`EDIT`/`DELETE`, row states (`GBN`) `NEW`/`MOD`/`DEL`/`UNC`.
 
-## SAVE fixed rules
+## Fixed rules
+Your SAVE lines follow them, asked or not; original lines follow the task type (logic). A reference SP's form is no excuse.
 
-Apply these to every line you write in a SAVE, even if the user did not mention them. Original lines follow the [task-type table](../../work/SKILL.md#scope): a new SAVE or a rewrite fixes them all; a targeted change lists them under `범위 밖 위반`; a format-only object lists them too (lock hints included: they are logic). `check_sql.py` checks most of this table.
+| Case | Write | Not | Enf |
+| --- | --- | --- | --- |
+| Modes | [skeleton](#branch-skeleton): `IF`/`ELSE IF` per mode | `IF … 'DELETE' … RETURN END` then unconditioned modes; a mode condition repeated per step | |
+| Transaction | caller owns it (`trn`): none; caller has none (`plain`): keep the SP's `BEGIN TRAN`/`COMMIT`/`CATCH` rollback | crossed | c (`unknown`: ?) |
+| Checks | `IF [NOT] EXISTS` before the first write ([checks](#checks)) | `@NEWCOUNT`, `@@ROWCOUNT`, `IF @CNT > 0`, recounts after writing | c |
+| Sequence | in the INSERT: `ISNULL(C.MAXSEQ, 0) + ROW_NUMBER() OVER (ORDER BY <unique staging key>)`, `C` = LEFT OUTER JOINed `MAX(T.SEQ) AS MAXSEQ` per parent key | `SELECT @LASTSEQ = MAX(…)`; sequence UPDATEd into staging; `CROSS JOIN` MAX | c |
+| Loops | set-based ([allocation](save-stock.md#allocation-insert)); only a per-row call of the common numbering SP may loop | WHILE, cursor, `SELECT TOP 1 @var` | c (? for that call) |
+| Shared work | detail INSERT, allocation, checks once after the mode parts | copies in NEW and EDIT | |
+| Generated keys | JOIN written rows by business key | `OUTPUT INSERTED … INTO @t` | c |
+| Variables | only `@DOC_ID` (XML handle), `@NEWSEQ`/`@OUTSEQ` (numbering outputs), a numbering base date (EXEC takes no expressions), a document number made in NEW; the rest in place or JOINed from `@TMP_HEADER`/target rows | assigned once and read once, never read, copied from the header | |
+| Intermediate results | JOIN/derived tables in the final write | `INSERT INTO @T`/`#T` not from OPENXML | c |
+| Output, audit | `SET @OUTPUT = …`; `MODIP = @USERIP` | debug or preview `SELECT`; `MODIP = @USERID` | c |
+| Numbering table | via the common numbering SP | direct writes to the profile's `number_table` | c (with profile) |
+| Errors | business `RAISERROR('…', 16, 1)` + `RETURN` in its branch; `16, 9` only for closing | | |
 
-| Forbidden | Instead |
-| --- | --- |
-| Lock hints (including ones in the original or reference SP) | Read without hints. [Lock hints](#lock-hints) |
-| `IF @WORKTYPE = 'DELETE' BEGIN … RETURN END` followed by the other modes without a condition | The IF/ELSE IF branches below |
-| Transaction code in the SP (`BEGIN TRAN`, `COMMIT`, `ROLLBACK`, `TRY/CATCH`, `THROW`, `XACT_ABORT`, `@STARTTRANCOUNT`) | Decide from the caller first. [save-call.md](../../erp/references/save-call.md#transactions) |
-| Count variables (`@NEWCOUNT`…), `IF @@ROWCOUNT <> @var`, `IF @CNT > 0` | `IF EXISTS` / `IF NOT EXISTS` before writing (full key, LEFT OUTER JOIN … `ISNULL(B.KEY, '') = ''`, duplicate key GROUP BY HAVING) |
-| `SELECT @LASTSEQ = ISNULL(MAX(…), 0)` then `@LASTSEQ + RN`, or UPDATE a sequence into staging first | Inside the INSERT: `ISNULL(C.SEQ, 0) + ROW_NUMBER() OVER (…)` with a derived MAX JOIN. Later steps JOIN the written rows by business key |
-| WHILE/cursor around writes, one row at a time (nested loops, `SELECT TOP 1 @var`, several loop variables) | JOIN/derived tables (running-total comparison) in one statement: [Allocation INSERT](save-stock.md#allocation-insert). Loop only when it cannot be set-based, and say why. Exception: when the common numbering SP must be called per row, only that call loops; writes stay set-based outside ([common-sp.md](../../erp/references/common-sp.md#sp_new_key)) |
-| Copying the same detail INSERT / allocation / post-check into both NEW and EDIT | Once, after the mode-specific parts inside `ELSE IF @WORKTYPE IN ('NEW', 'EDIT')` |
-| `OUTPUT INSERTED.… INTO @table` to collect keys and re-read | JOIN the written rows by business key |
-| Variables assigned once and read once, never read, or copied from the header table variable | Write the expression in place, or JOIN the table variable / target rows |
-| Storing intermediate results in a table variable / temp table and reading them back | JOIN/derived tables inside the final INSERT/UPDATE/DELETE. Table variables are only for XML parsing (`FROM OPENXML`) |
-
-Keep only the `@variables` T-SQL requires:
-
-| Kept variable | Why |
-| --- | --- |
-| `@DOC_ID` | OUTPUT handle of `SP_XML_PREPAREDOCUMENT` |
-| `@NEWSEQ`, `@OUTSEQ` | OUTPUT arguments of the numbering SP |
-| numbering base date such as `@PURDT` | EXEC arguments cannot be expressions or subqueries |
-| document number such as `@PURNUM` | Created in NEW and used by several statements |
-
-SAVEs written by the user outside the Codex output folder (`@REQNUM`/`@REQDT`/`@NEWSEQ` of `sp_XM000100_SAVE`, `@QCNUM` of `sp_XQ100100_SAVE`) are in this scope. Read other header values by JOINing `@TMP_HEADER`.
-
+## Branch skeleton
 ```sql
 IF @WORKTYPE = 'DELETE'
 BEGIN
@@ -52,53 +43,38 @@ BEGIN
 END
 ```
 
-A failed check ends inside its branch with `RAISERROR … RETURN` (`SaveTrn` rolls back). Do not recount rows after writing. Do not repeat the same mode condition for preparation, checks and writes. The same form in a reference SP is no reason to keep it.
-
-## Lock hints
-
-Never use lock hints (`UPDLOCK`, `HOLDLOCK`, …) and never copy one from a reference SP. In the original they are logic (they change the rows read or the locking of concurrent saves): a rewrite removes them; a format-only object keeps them and lists where; a targeted change writes none in its own lines and lists the rest. Keep one only if the user asked for it in this task.
+## Checks
+- All checks run before the first write; a post-save total = existing rows this save leaves unchanged + staging rows.
+- No unrequested validation (duplicate selection, unregistered item), also not to protect sequence pairs or JOINs: make the write work without it (number by staging `SEQ`) and propose it with the reason. Only checks the operation needs, with its full keys, units, transaction behaviour; none inferred from examples. `--original` flags new messages `[확인] Potentially unrequested validation`.
+- Keep a valid `IF EXISTS` ([form](style.md#joins)): it owns control flow, JOINs supply related rows. Quantity limits: [save-stock](save-stock.md#edited-quantity-check).
 
 ## Operation ownership
+Work only NEW (or a rename) needs: in that branch, in execution order. Same result or release in two modes: once, where they share the data dependency. Shared XML preprocessing and checks an existing caller needs stay in scope.
 
-| Work | Where |
-| --- | --- |
-| Checks / header / detail writes needed only by NEW | In the NEW branch, in execution order |
-| Changes needed only by a rename | Inside that branch |
-| Two modes return the same result or do the same release | Once, at the shared place with the same data dependency |
-
-Keep the shared XML preprocessing and checks an existing caller needs in their scope. When you change a check, compare with the validation examples below.
-
-## Unrequested validation
-
-Do not add validation the user did not ask for (`IF EXISTS … RAISERROR`), including "duplicate selection" or "unregistered item" checks meant to keep sequence pairs or JOINs safe. Write it so it works without them (e.g. number by the staging `SEQ`). If one seems needed, do not add it; propose it in the answer with the reason. Do not infer new business validation from an example: write only the checks the real operation needs, with its full keys, units and transaction behavior.
-
-## Validation: missing related row
-
-Do not remove a valid IF EXISTS check because SELECT/WHERE subqueries are disfavored. IF EXISTS owns the control-flow check; JOIN supplies the related rows. (PRODUCT_MASTER.PRODUCT_CODE is unique, non-null.)
-
+## EDIT by row state
+- `DEL` deletes, only `MOD` UPDATEs (every target table, paired one too), only `NEW` INSERTs and is numbered; never delete all details and re-insert, even if the SP did.
+- `UNC` rows change only by the header-copy UPDATE: copied header values (date, customer, currency, rate) get their own UPDATE, only on rows where one differs (`ISNULL(A.INDT, '') <> ISNULL(B.INDT, '') OR …`), with modifier columns.
+- Numbering `EXEC` only in NEW or with `NEW` rows; keep the range (real parent key) and order; an XML row index is never a permanent key.
+- Paired rows in two tables: with a unique staging sort key (XML `SEQ`, staging `IDENTITY`) both INSERTs use `MAX + ROW_NUMBER() OVER (ORDER BY <that key>)`; without one the second INSERT reads the rows the first wrote, by business key. Never order by a non-unique expression.
+- A saved detail row and a DETAIL query row are one unit: query → save unchanged → query keeps quantity and amount; a merge keeping one of several values (`MAX(unit price)`) means a wrong unit.
+- Parse the XML once, in its scope, only needed columns; use parsed rows directly. Release the handle on normal and error paths, clearing it after the normal release.
+- Deleting several documents: check deletion is allowed, details first, then headers by the same full selected key set. Test 2 selected, 1 unselected, the same number in another company.
+`NEW` rows: `INSERT … SELECT … FROM @TMP_CONTACT A WHERE A.CHANGE_STATE = 'NEW'`; `DEL` rows: `DELETE A` joined like the UPDATE, `B.CHANGE_STATE = 'DEL'`.
 ```sql
-IF EXISTS (
-           SELECT 1
-           FROM @TMP_DETAIL A
-                   LEFT OUTER JOIN PRODUCT_MASTER B
-                                ON A.PRODUCT_CODE = B.PRODUCT_CODE
-           WHERE ISNULL(B.PRODUCT_CODE, '') = ''
-             AND A.CHANGE_STATE <> 'DEL'
-          )
-BEGIN
-    RAISERROR('An input product is not registered.', 16, 1)
-    RETURN;
-END
+UPDATE A
+SET A.CONTACT_NAME = B.CONTACT_NAME
+  , A.MODDT = GETDATE()
+  , A.MODEMPNO = @USERID
+  , A.MODIP = @USERIP
+FROM CONTACTS A
+        INNER JOIN @TMP_CONTACT B
+                ON A.CONTACT_ID = B.CONTACT_ID
+WHERE A.COMPANY_ID = @COMPANY_ID
+  AND A.CUSTOMER_ID = @CUSTOMER_ID
+  AND B.CHANGE_STATE = 'MOD'
 ```
 
-Quantity-limit checks: [save-stock.md](save-stock.md#validation-edited-quantity-proposal).
-
 ## Caller contract
-
-- Match the caller's mode strings, Added/Modified/Deleted row selection, XML TableName with the SAVE branches and XML path (`/ROOT/<TableName>`).
-- Keep the full selected master key set through UPDATE/DELETE. Distinguish deleting a detail while editing, deleting a saved document, per-row printing and save batches.
-- JOIN composite keys on all component columns. Keep key parsing where it was.
-- Number within the real parent-key range. Detail sequences: derived MAX + ROW_NUMBER inside the INSERT.
-- Compare quantities on the full link key and the same unit. In EDIT do not count the document's own quantity twice.
-- A request to comment out an integration keeps the original body and only stops it from running.
-- Return a mode's result sets in one branch, in the order the caller reads them.
+- Match the caller's mode strings, Added/Modified/Deleted selection and `TableName` with the branches and path `/ROOT/<TableName>`.
+- Keep the full selected master key set through UPDATE/DELETE; tell apart deleting a detail while editing, deleting a saved document, per-row printing, save batches.
+- JOIN composite keys on all columns; key parsing stays where it was. Compare quantities on the full link key in one unit; in EDIT never count the document's own quantity twice.
