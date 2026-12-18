@@ -3,7 +3,7 @@
 Only MCP `mssql_*` tools and `sqlcmd` / `osql` / `Invoke-Sqlcmd` in a shell are DB calls. Unprotected DBs are left to the model.
 With `protected_db` set, a call to a protected DB (MCP alias, or sqlcmd -S/-d matched against the dbhub registry) passes
 when it only reads (no INTO, EXEC only of sp_help* and definition reads). A write passes once the agent has asked about
-that DB ("<DB>에 적용할까요?") and a real root-session user turn follows; whether that answer agrees is the model's
+that DB ("<connection>에 적용할까요?") and a real root-session user turn follows; whether that answer agrees is the model's
 judgment, never a keyword list. An UPDATE/DELETE with no WHERE at all is blocked; every row is written `WHERE 1 = 1`.
 """
 import json

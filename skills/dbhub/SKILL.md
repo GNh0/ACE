@@ -37,6 +37,6 @@ Read [lessons](references/lessons.md) and the local `dbhub.md` record; for regis
 
 - Never print, log, or commit a password (`connections.json` stays in the runtime folder only).
 - `NAME`: letters, digits, `_`. Keep existing user names (without `mssql_` prefix).
-- On a protected DB only reads run directly; a write follows [protected DB](references/details.md#protected-db) (ask "<DB>에 적용할까요?" once, run when the answer agrees).
+- On a protected DB only reads run directly; a write follows [protected DB](references/details.md#protected-db) (ask "<connection>에 적용할까요?" once, run when the answer agrees).
 - Adding a connection: ask how (from the program's own settings, or values the user gives you) and whether to protect it, in one question; protect only on a yes ([registering](references/details.md#registering-a-db)).
 - Never hand-edit `mssql_*` entries in client configs; use `sync`. Rollback: restore files from `backup` and run `stop`.

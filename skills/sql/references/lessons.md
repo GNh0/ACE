@@ -132,4 +132,4 @@ Matching entries override rules, except what to change per task type: that is al
 
 ### Approval is the meaning of the answer, not its words (2026-12-07, ACE guard)
 - Mistake: the protected-DB guard approved writes from keyword lists of the user's reply ("네", "ㅇㅇ", "적용해", negation and "전체/모두" lists), so ordinary answers were refused or misread. User: "이런 키워드를 하드코딩해가지고 반영하는쪽에 구분을 하면 장난치냐??", "그냥 승인하는 뉘앙스의 응답이면 되는거지".
-- Rule: ask "<DB>에 적용할까요?" with the DB, statement and keys; whether the answer agrees is your judgment, in any words. Hooks check only facts: you asked about that DB, a real user turn followed, and an UPDATE/DELETE has a WHERE (`WHERE 1 = 1` for every row). [protected DB](../../dbhub/references/details.md#protected-db)
+- Rule: ask "<connection>에 적용할까요?" with the DB, statement and keys; whether the answer agrees is your judgment, in any words. Hooks check only facts: you asked about that DB, a real user turn followed, and an UPDATE/DELETE has a WHERE (`WHERE 1 = 1` for every row). [protected DB](../../dbhub/references/details.md#protected-db)

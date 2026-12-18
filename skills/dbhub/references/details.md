@@ -37,7 +37,10 @@ This section is the one home of the protected-DB rule; other skills link here. `
 `protected_db` (an MCP alias, or `sqlcmd -S/-d` matched against `connections.json`), reads run without asking:
 `SELECT` without `INTO`, functions and catalog views included, and definition reads (`sp_help*`, `OBJECT_DEFINITION`).
 Everything else, `EXEC` of a SELECT procedure included, runs after one confirmation: show the user the DB, the
-exact statements and the affected keys, and ask "<DB>에 적용할까요?" once. The hook checks only that you asked about
+exact statements and the affected keys, and ask "<connection>에 적용할까요?" once. `<connection>` is the name of the
+connection you will call (the MCP server name without `mssql_`, e.g. `CLOUD_SALES` for `mssql_CLOUD_SALES`), not the
+database name: two connections can hold databases of the same name, so the hook matches only the connection name.
+Show the server and database next to it. The hook checks only that you asked about
 that DB and that the user answered after it; whether the answer agrees is your judgment of what the user meant, in any
 words; an apply request in the first message still gets the question. Never ask again for the same work; when the user
 later says to stop, stop. An `UPDATE`/`DELETE` with no

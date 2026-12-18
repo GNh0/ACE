@@ -6,7 +6,7 @@ description: Use before writing, changing, cleaning up or reviewing a SQL Server
 # SQL
 
 Follow [work](../work/SKILL.md) (contract, [task types](../work/SKILL.md#scope), [DB modes](../work/references/db-modes.md), finish, lessons). Framework projects (the base library, base forms and projects named in the local [profile](../erp/references/profile.md)): also [erp](../erp/SKILL.md), except format-only objects. Open only the table's references, one at a time.
-- On a protected DB only reads run directly; a write or `EXEC` follows [protected DB](../dbhub/references/details.md#protected-db) (ask "<DB>에 적용할까요?" once, run when the answer agrees).
+- On a protected DB only reads run directly; a write or `EXEC` follows [protected DB](../dbhub/references/details.md#protected-db) (ask "<connection>에 적용할까요?" once, run when the answer agrees).
 
 ## Start
 1. Read [lessons](references/lessons.md) and the local `sql.md` record.
