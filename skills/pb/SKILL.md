@@ -1,41 +1,31 @@
 ---
 name: pb
-description: PowerBuilder PBLs, DataWindows, PowerScript events, and migration to WinForms/DevExpress and SQL Server. Use before analyzing a PBL or DataWindow, exporting PBLs, or migrating PB screens ("PBL 분석", "데이터윈도우", "C# 이관", "PBL 내보내기"). Not for C#-only or SQL-only tasks with no PowerBuilder source.
+description: Use before analyzing PowerBuilder source (PBLs, DataWindows, PowerScript events), exporting or searching PBLs, or migrating a PowerBuilder screen to WinForms/DevExpress and SQL Server. Not for C#-only or SQL-only tasks with no PowerBuilder source.
 ---
 
 # PB analysis and migration
 
-Follow [work](../work/SKILL.md). Open only the reference row below that matches the task, one file per read.
+Follow [work](../work/SKILL.md). Open only the row that matches the task.
 
-## Start
-
-1. Read [lessons](references/lessons.md) and the local `pb.md` record.
-2. Read the exact PBL/object, ancestor classes, linked DataWindows, real events, SQL, and report links first. Speak only within exported/read files; never claim to have analyzed unread PBLs.
-3. Target code skills: [csharp](../csharp/SKILL.md) for C#, [sql](../sql/SKILL.md) for SQL, and [erp](../erp/SKILL.md) for framework-based targets. Behavior/layout comes from PB; writing style comes from target-project siblings.
-
-| Condition | Read |
+| Task | Read |
 | --- | --- |
-| Reading, exporting or searching PBL source (`ace` MCP server, `pb_*` tools) | [orca](references/orca.md) |
-| DataWindow/screen mapping or building a C# grid from a DW | [datawindow](references/datawindow.md) |
-| SELECT/SAVE and C# call migration | [migration](references/migration.md) |
-| Source↔result mapping (analysis or migration) | [verify](references/verify.md) |
+| Reading, exporting or searching PBL source (`ace` MCP `pb_*` tools) | [pbl-source](references/pbl-source.md) |
+| DataWindow or screen mapping; a C# grid built from a DataWindow | [datawindow](references/datawindow.md) |
+| SELECT/SAVE and C# call migration; finding SQL in PB source | [migration](references/migration.md) |
+| Source ↔ result mapping (analysis or migration) | [verify](references/verify.md) |
 
-## Always-keep rules
-
-- Keep raw composite-key columns; build display keys separately; never hardcode component count or names. [datawindow](references/datawindow.md#datawindow-and-screen-mapping)
-- Trace input, query, edit protection, save, and output in real source; compare source and target. [migration](references/migration.md#result-check)
-- A simple SELECT extraction needs no migration plan document or C# generation. [migration](references/migration.md#result-check)
-- Prefer target-project UserControls and their init defaults; add no PB properties or unrequested DevExpress options.
+- Read the exact PBL and object, its ancestors, linked DataWindows, real events, SQL and report links first. Speak only about files you exported or read; never claim to have analyzed an unread PBL.
+- Target code follows [csharp](../csharp/SKILL.md), [sql](../sql/SKILL.md), and [erp](../erp/SKILL.md) on framework projects. Behaviour and layout come from PB, writing style from target-project siblings. Prefer the target's UserControls and their init defaults; add no PB property or DevExpress option nobody asked for.
+- A simple SELECT extraction needs no migration plan document and no C# generation.
 
 ## Self-check
-
-1. **Source↔result mapping**: map each changed event, DW, SQL, and field with `source (PB file:line)` and `result (file:line)` (or link target for analysis-only), marking missing items `미확인`. [verify](references/verify.md)
-2. **Rules**: run csharp/sql self-checks and checkers yourself when C#/SQL changed; include the csharp contract table for new/changed C#.
-3. **Scenario table**:
+1. Source ↔ result mapping per [verify](references/verify.md) for each changed event, DataWindow, SQL and field.
+2. C# or SQL changed: run the csharp and sql self-checks and checkers yourself; new or changed C# also gets the csharp SP contract table.
+3. Scenario table; report what ran, what was only compared statically and what is unverified separately:
 
 | Kind | Cases | Evidence |
 | --- | --- | --- |
-| Normal | Rows/states PB queried or saved behave the same in C#/SP | 실행 / 정적 대조 / 미확인 |
-| Exclusion/edge | Protected/excluded rows, NULL retrieve args, empty result, partial composite-key mismatch, deleted rows | 실행 / 정적 대조 / 미확인 |
+| Normal | Rows and states PB queried or saved behave the same in C#/SP | 실행 / 정적 대조 / 미확인 |
+| Exclusion, edge | Protected or excluded rows, NULL retrieve arguments, empty result, partial composite-key mismatch, deleted rows | 실행 / 정적 대조 / 미확인 |
 
-Separate statically checked scope, runtime results, and unverified screen/DB behavior. The `pb_*` tool cache cleans itself; delete other temp export folders you made.
+Delete temp export folders you made (the `pb_*` cache cleans itself).

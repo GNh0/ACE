@@ -1,87 +1,58 @@
-# Execution verification (EDD)
+# Verification
 
-Filling the scenario table is not verification. SAVE SPs with perfect static review have still failed when actually run. **Running is the default whenever the DB mode allows it; static review is only for when it does not.**
+A filled scenario table is not verification. Run whenever the DB mode allows; review statically only when it does not.
 
-## 1. Is it safe to run
+## What each DB mode runs
+Modes: [db-modes](../../work/references/db-modes.md). First confirm connection, keys, transaction, changed/excluded rows. Text only: no run, cells `정적 대조`, `실행 검증: 하지 않음 - 텍스트만 요청`. Rollback test: reads or one fully rolled-back batch on a non-protected DB. Keep test data: the same, committed; report DB and keys left. Apply: only the named objects or rows on the named connection, then the [applied check](#applied-check-hash).
 
-The [DB modes](../../work/references/db-modes.md) decide; read the user's words against that table before the first call:
-
-| Mode | Verification here |
-| --- | --- |
-| text only | No run on any DB. Static review only; scenario cells `정적 대조`, and the report line `실행 검증: 하지 않음 - 텍스트만 요청` |
-| test with rollback (default) | Read queries, or one batch inside a transaction that is fully rolled back, on a non-protected DB. Leave no data |
-| keep test data | As above, but commit; report the DB and the keys left |
-| apply | Only the named objects/rows on the named DB; then the [applied check](verify-report.md#applied-check-hash) |
-
-A protected DB (`protected_db`) is never used for test runs, only for an apply after its one question ([protected DB](../../dbhub/references/details.md#protected-db)). With no other DB to test on, write `실행 검증: 하지 않음 - 보호 DB` and the command the user can run.
-- During a rollback test the transaction locks target and numbering tables. Others use the same DB: keep it to one short batch and never leave a transaction open into the next call.
-- To run an SP not yet applied:
-  - In apply mode on that DB, a new SP may be created there and then tested; an existing SP is compared first (`make_compare_test.py`, [verify-save](verify-save.md)) and ALTERed after the DIFFs are explained.
-  - Otherwise create `CREATE PROCEDURE #sp_XX000100_SAVE` (session temp procedure). Do not create new permanent objects.
-  - `CREATE PROCEDURE` must be the first statement of its batch, so create and run in separate calls. A temp procedure is visible only to its session: check both calls have the same `@@SPID`.
-  - Inside a temp procedure `OBJECT_NAME(@@PROCID)` is NULL, so `SP_LOG_XML` logs an empty SP name. It is rolled back, so fine.
-- For a new SELECT branch, do not apply; run the branch's SELECT ad hoc with variable declarations.
+- Never test on a protected DB (apply only, after its question); no other DB: `실행 검증: 하지 않음 - 보호 DB` and a command for the user.
+- Rollback tests lock target and numbering tables: one short batch, no transaction open across calls.
+- SP not yet applied: apply mode creates a new SP there and tests it; an existing one is compared first ([verify-save](verify-save.md#shape)) and ALTERed after the DIFFs are explained. Otherwise a session temp procedure (`CREATE PROCEDURE #sp_XX000100_SAVE`), no permanent object; create and run in separate calls (CREATE starts its batch) with the same `@@SPID`; its `OBJECT_NAME(@@PROCID)` is NULL (empty name in the log).
+- New SELECT branch: run it ad hoc with declared variables, unapplied.
 
 ## Before replacing a procedure
+Save the current definition to a task file, even for a test; right before applying reread and compare, keep intervening edits, recheck the merge, stop on conflict. Text replacements: detect CR by `CHARINDEX(NCHAR(13), @SQL COLLATE Latin1_General_BIN)`, handle LF-only text, verify old match and new text in place. Keep the header comment in the `ALTER` batch.
 
-Save the current definition to a task file even on test. Immediately before applying, read it again and compare with the baseline; preserve intervening edits and recheck the merged result. Stop if changes conflict. For text replacements detect CR with `CHARINDEX(NCHAR(13), @SQL COLLATE Latin1_General_BIN)`, handle LF-only text too, and verify the old match and new text at the intended location. Keep the header comment in the same batch as `ALTER`.
-
-## 2. SELECT SP comparison
-
-Run the original and the new query **with the same arguments on the same data in one test DB** and compare count and content for each `@WORKTYPE` branch. If already replaced, use the saved original as a session-local procedure there and dispose of it after comparison. Compare rows independently of order and check duplicate counts per row when duplicates are possible.
-
-- Choose arguments that return rows in real data. **Never call two 0-row results equal**; change arguments.
-- Compare content with `EXCEPT` in both directions; one direction misses extra new rows.
-- `ORDER BY` is not caught by result comparison; compare the statements.
-- Receive the original with `INSERT INTO @OLD EXEC original_sp …`. Run the new branch's SELECT as `INSERT INTO @NEW SELECT …`.
-- Get table variable columns/types by passing the branch SELECT to `SYS.DM_EXEC_DESCRIBE_FIRST_RESULT_SET`. Passing the whole SP (`…_FOR_OBJECT`) fails because branches differ.
-- If the original uses `INSERT … EXEC` internally or one branch returns several result sets, `INSERT … EXEC` cannot receive it; run the original branch ad hoc too.
-
+## SELECT comparison
+Same arguments and data, one test DB, per branch count and content. Already replaced: the saved original as a session temp procedure, dropped after.
+- Arguments must return rows (two empty results are never equal). `EXCEPT` both ways, order-free; check duplicate counts when possible; compare `ORDER BY` in the statements.
+- `INSERT INTO @OLD EXEC <SP> …`; the new branch SELECT unchanged, no ORDER BY, `INSERT INTO @NEW SELECT …`; columns from `SYS.DM_EXEC_DESCRIBE_FIRST_RESULT_SET(@SQL, N'<parameters>', 0)` (`COLUMN_ORDINAL, NAME, SYSTEM_TYPE_NAME`) on the branch SELECT, not the SP. An original using `INSERT … EXEC` itself or with several sets per branch: run its branch ad hoc too. Test batch:
 ```sql
-SELECT COLUMN_ORDINAL
-     , NAME
-     , SYSTEM_TYPE_NAME
-FROM SYS.DM_EXEC_DESCRIBE_FIRST_RESULT_SET(@SQL, N'@ORGDIV VARCHAR(2), @FRDT VARCHAR(8), @TODT VARCHAR(8)', 0)
-ORDER BY COLUMN_ORDINAL;
-```
-
-Comparison frame:
-
-```sql
-SET NOCOUNT ON;
-
-DECLARE @ORGDIV VARCHAR(2) = '01';
-DECLARE @FRDT   VARCHAR(8) = '20261101';
-DECLARE @TODT   VARCHAR(8) = '20261130';
-
-DECLARE @OLD TABLE
-(
-      DOCNUM  VARCHAR(20)
-    , QTY     NUMERIC(38, 4)
-);
-
-DECLARE @NEW TABLE ( … same columns … );
-
-INSERT INTO @OLD
-EXEC SP_XX000100_SELECT @WORKTYPE = 'LIST', @ORGDIV = @ORGDIV, @FRDT = @FRDT, @TODT = @TODT;
-
--- paste the new LIST branch SELECT unchanged (leave out ORDER BY, compare it separately)
-INSERT INTO @NEW
-SELECT …;
-
-SELECT 'LIST' AS WORKTYPE
-     , (SELECT COUNT(*) FROM @OLD) AS OLDCNT
-     , (SELECT COUNT(*) FROM @NEW) AS NEWCNT
+SELECT (SELECT COUNT(*) FROM @OLD) AS OLDCNT, (SELECT COUNT(*) FROM @NEW) AS NEWCNT
      , (SELECT COUNT(*) FROM (SELECT * FROM @OLD EXCEPT SELECT * FROM @NEW) T) AS OLDONLY
      , (SELECT COUNT(*) FROM (SELECT * FROM @NEW EXCEPT SELECT * FROM @OLD) T) AS NEWONLY;
 ```
+Equal: `OLDCNT = NEWCNT > 0`, `OLDONLY = NEWONLY = 0`; else show the `EXCEPT` rows.
 
-Equal when `OLDCNT = NEWCNT > 0` and `OLDONLY = NEWONLY = 0`. Otherwise show the `EXCEPT` rows to see which column differs.
+## Applied check (hash)
+Finish the approved scope (no stopping at test when a compatible apply is approved); keep apply and slow comparisons apart. Then reread `sys.sql_modules` per target, verify the changed block, report its place and `sys.objects.modify_date`; a queued batch is not applied. Compare dependent screens' test and live definitions where allowed; lead with unapplied or unverified dependencies.
 
-## 3. SAVE SP: rollback test
+Prove by hash that the DB definition equals the file: the file's first `ALTER PROC` becomes `CREATE PROC` (SQL Server stores CREATE); both sides drop CR and trim spaces, tabs, LF; hash the file as UTF-16LE like `HASHBYTES` on `NVARCHAR` (BOM dropped).
+```sql
+SELECT A.NAME
+     , CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', TRIM(CHAR(32) + CHAR(9) + CHAR(10)
+                                                       FROM REPLACE(B.DEFINITION, CHAR(13), ''))), 2) AS DBHASH
+FROM SYS.OBJECTS A
+        INNER JOIN SYS.SQL_MODULES B
+                ON A.OBJECT_ID = B.OBJECT_ID
+WHERE A.NAME = 'sp_XX000100_SAVE';
+```
+```powershell
+$t = [System.IO.File]::ReadAllText('<path>\sp_XX000100_SAVE.sql').Replace("`r", "")
+$t = [regex]::Replace($t, '^(\s*(?:--[^\n]*\n\s*)*)ALTER(\s+PROC)', '${1}CREATE${2}', 'IgnoreCase')
+$t = $t.Trim(" `t`n".ToCharArray())
+$sha = [System.Security.Cryptography.SHA256]::Create()
+($sha.ComputeHash([System.Text.Encoding]::Unicode.GetBytes($t)) | ForEach-Object { $_.ToString('X2') }) -join ''
+```
+`TRIM(… FROM …)` needs SQL Server 2017+; older: hash the fetched definition in PowerShell. Write "applied" only when the hashes match.
 
-[verify-save.md](verify-save.md): draft with `scripts/make_rollback_test.py`, must-keep rules, required scenarios.
+## Scenario table
+For every changed SELECT/SAVE path; one side matching is not done; a cell that does not apply gets its reason.
 
-## 4. Applied check and 5. Report
+| Kind | Cases |
+| --- | --- |
+| Normal | rows that must be included or updated |
+| Round trip | query → save unchanged → query: quantity, amount, sequence unchanged |
+| Exclusion/edge | done previous/current process rows, the document's own quantity in EDIT, partial composite-key mismatch, unrequested WORKTYPE branches, NULL/empty/0, several or no rows selected |
 
-[verify-report.md](verify-report.md): hash check after applying, scenario table, evidence format.
+Evidence: `실행 결과` with before/after numbers (`수량 18 → 18`), `정적 대조` with why not run (`대상 데이터 없음`), or `미확인` with why. Not run at all: `실행 검증: 하지 않음 - <이유>` exactly.

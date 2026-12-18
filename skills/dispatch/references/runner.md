@@ -1,57 +1,24 @@
-# Dispatch runner and Orca transport
-
-Read this only when setting `plan.json` fields (`via`, `resume`) or launching `via: orca` pieces.
-
-## `plan.json` schema
+# Dispatch plan and Orca transport
 
 ```json
-{
-  "task": "short-name",
-  "decisions": "user/orchestrator decisions, names, rules, what not to touch",
-  "cwd": "C:/work/folder",
-  "allow_self": false,
-  "pieces": [
-    {
-      "id": "a",
-      "host": "codex|claude|agy",
-      "tier": 2,
-      "kind": "feature|edit|review|lookup (optional; ledger and models --stats group by it)",
-      "model": "(optional; filled from ~/.claude/ace/models.json or SKILL defaults for host+tier)",
-      "effort": "low|medium|high|xhigh",
-      "dir": "C:/work/folder",
-      "files": ["src/A.cs", ".claude-plugin/plugin.json"],
-      "read_only": false,
-      "needs_db": false,
-      "timeout": 1800,
-      "prompt": "..." ,
-      "prompt_file": "piece-a.md",
-      "resume": "<session-id>",
-      "via": "cli|orca",
-      "skills": ["imagegen"]
-    }
-  ]
-}
+{"task": "short-name", "decisions": "what the user and you decided: names, rules, what not to touch",
+ "cwd": "C:/work/folder", "allow_self": false,
+ "pieces": [{"id": "a", "host": "codex|claude|agy", "tier": 2, "kind": "feature|edit|review|lookup",
+   "model": "(optional)", "effort": "low|medium|high|xhigh", "dir": "C:/work/folder",
+   "files": ["src/A.cs", "sql/*.sql"], "read_only": false, "needs_db": false, "timeout": 1800,
+   "prompt": "...", "prompt_file": "piece-a.md", "resume": "<session-id>", "via": "cli|orca",
+   "skills": ["imagegen"], "host_fixed": false}]}
 ```
-
-- Always fill `decisions`: the worker never sees this conversation.
-- New briefs receive an automatic **context block**: `decisions`, orchestrator memory paths (`~/.claude/projects/<key>/memory/MEMORY.md` or `~/.codex/memories/memory_summary.md` + `AGENTS.md`), inlined ACE state of `cwd` (≤ 3000 chars), orchestrator transcript path (search only), and this `<ACE>` folder path.
-- Set `dir` to the actual project folder (never a temp copy).
-
-## Base instructions and follow-ups
-
-- **Codex (`cli`)**: runs with `model_instructions_file = base/codex.md` (replaces Codex defaults; tools/sandbox stay Codex's).
-- **Claude (`cli`)**: keeps default prompt plus `--append-system-prompt base/claude-append.md` (never `--system-prompt`).
-- **Follow-ups (`cli`)**: set `"resume": "<session_id>"` from `result.json` (`codex exec resume`, `claude --resume`); the context block is omitted.
-
-## Accounts
-
-Every piece runs on its host's signed-in CLI account: `claude -p` and `codex exec` on the subscription the CLI is logged in with, Antigravity and any `via: orca` worker on the signed-in Orca account. Worker environments drop `CODEX_API_KEY`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`, so no piece is billed to an API key. A `billing` field in an older plan is ignored.
+- Always fill `decisions`: the worker never sees this conversation. A new brief gets it in a context block with the orchestrator's memory paths, the ACE state of `cwd`, the transcript path and this ACE folder.
+- `dir` is the real project folder, never a temp copy.
+- Follow up a CLI piece with `"resume": "<session_id>"` from its `result.json`.
+- Every worker gets [base/worker.md](../base/worker.md): as Codex's base instructions (replacing Codex's defaults; tools and sandbox stay), appended to Claude's default system prompt (never replacing it), and at the top of an Orca brief. Pieces run on each host's signed-in subscription, never on an API key.
 
 ## Via Orca (`"via": "orca"`)
+Needs a session started by Orca and `dir` equal to the current Orca workspace. Antigravity always runs this way; Codex and Claude editing pieces may. `run` prints each piece's command and the order of steps; follow it.
+- Orca cannot enforce read-only: a `read_only` Orca piece whose `dir` is the same as, a parent or a child of an editing piece's is refused; run it in a separate plan after the editing pieces and check `git status` when it ends.
+- Antigravity: `dispatch.py orca-launch <out> <id>` (never by hand; `--again` relaunches). Done = `orca agent read <session> --json` shows `state == "done"` with a non-empty final answer; no state is unknown, not done. Save the reply to `<report>`, then `dispatch.py collect <out> <id> --final-file <report> --session-json <read.json>` (or `--verify-orca`). Follow up: `orca orchestration send --to orca_session_id:<id>`.
+- Codex, Claude: start all printed `orca orchestration worker-start` commands in one shell command (Orca's own `orchestration` skill), end the turn, wait for `worker_done` with a non-empty report, then `dispatch.py collect <out> <id> --final-file <report> --dispatch <dispatch_id>`.
+- A worker that failed: `collect … --failed <reason>`.
 
-Requires an Orca-started session (`ORCA_CLI_COMMAND` or `ORCA_TERMINAL_HANDLE` set) and `dir` matching the current Orca workspace.
-- **MCP servers (`needs_db: false`)**: CLI workers disable MCP servers (`--strict-mcp-config --mcp-config {"mcpServers":{}}` / `-c mcp_servers={}`). Orca cannot switch MCP servers off per launch, so `dispatch.py` writes an explicit instruction into the brief forbidding DB/MSSQL MCP tool calls whenever `needs_db` is false.
-- **Read-only overlap**: Orca cannot enforce read-only at the sandbox level. Never put a `read_only: true` Orca piece in a `dir` that is the same folder, a parent, or a child of any editing piece's `dir` in one plan (`validate` refuses that plan shape); run read-only Orca pieces in a separate plan after editing pieces finish so the before-snapshot baseline is clean.
-- **Antigravity (`host: agy`)**: `via: orca` is the default and only allowed transport (`via: cli` is refused). `dispatch.py run` writes `prompt.md`, saves a before-snapshot, and prints `dispatch.py orca-launch <out> <id>` (never passes `--prompt` through PowerShell `Get-Content` or shell expansion). `orca-launch` invokes `orca agent launch --environment local --worktree current --agent antigravity --surface chat ... --prompt <raw> --json` directly via subprocess argv (refusing prompts that exceed the Windows command-line limit because `orca agent launch` has no file/stdin prompt flag, and reusing an existing successful launch record unless `--again`), verifies `outcome.kind == "structured"` (not a terminal fallback) and prompt delivery (`prompt.outcome == "journaled"`), and records the session handle in `launch.json` and `pending.json`. Before `collect`, check `orca agent list --json` / `orca agent read <orca_session_id> --json` to confirm `state == "done"` (a missing state means unknown, never done) with a non-empty final assistant answer, check `git status` if `read_only: true`, save the reply to `<report>`, and run `dispatch.py collect <out> <id> --final-file <report> --session-json <read.json>` (or `--verify-orca`; `collect` requires the piece's launch record, a matching `done` session id read with UTF-8 BOM support, and a non-empty report — missing or mismatched records exit 2). Follow up with `orca orchestration send --to orca_session_id:<id>`.
-- **Codex / subscription Claude editing pieces**: prints `orca orchestration worker-start ... --spec-file ...`. Load the `orchestration` skill, start workers in one shell command, end turn, wait for `worker_done` with a non-empty report, and run `dispatch.py collect <out> <id> --final-file <report> --dispatch <dispatch_id>`.
-- Artifacts per piece (`<out>/<id>/`): `prompt.md`, `launch.json` (for `agy`), `raw.jsonl`, `final.md`, `diff.patch`, `result.json`, plus run `summary.md`, `~/.claude/ace/dispatch/<yyyymmdd-hhmm>-<task>.md`, and `ledger.jsonl`.
+Results per piece are in `<out>/<id>/` (`final.md`, `diff.patch`, `result.json`); the run log is copied to `~/.claude/ace/dispatch/`; past pieces: `dispatch.py ledger`.

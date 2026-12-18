@@ -1,11 +1,11 @@
 # Allocation and quantity limits
 
-Names are fictional. Stock moves (issue + receipt pairs): erp [domain-erp.md](../../erp/references/domain-erp.md).
+Framework issue + receipt pairs: [erp domain-erp](../../erp/references/domain-erp.md).
 
 ## Allocation INSERT
+One INSERT allocates stock or receipts to requests in arrival order, no loop or intermediate table: running start/end quantities per grouping key for requests (`A`) and stock with a remainder (`B`), joined where ranges overlap; allocated = smaller end − larger start.
 
-Allocate stock / earlier receipts to request rows in arrival order with one INSERT, no loop, no intermediate table. Build running start/end quantities per grouping key for the requests (A) and for stock with a remainder (B), and JOIN rows whose ranges overlap. Allocated quantity = `smaller end - larger start`. STOCK_RECEIPT is unique by COMPANY_ID/RECEIPT_NO/RECEIPT_LINE.
-
+Before it, `IF EXISTS` per grouping key requested total (`A` by `ITEM_CODE`, `LOT_NO`) > remaining stock (`B` remainder by key, LEFT OUTER JOINed, `ISNULL(…, 0)`) → `RAISERROR('The stock is not enough for the requested quantity.', 16, 1)`, `RETURN`. Receipt key: `RECEIPT_NO`, `RECEIPT_LINE`.
 ```sql
 INSERT INTO STOCK_ISSUE
 (
@@ -38,12 +38,7 @@ FROM (
                          -- (T.QTY - ISNULL(T1.ISSUEQTY, 0)), ORDER BY T.RECEIPT_DT, T.RECEIPT_NO, T.RECEIPT_LINE
                     FROM STOCK_RECEIPT T
                             LEFT OUTER JOIN (
-                                             SELECT T.RECEIPT_NO
-                                                  , T.RECEIPT_LINE
-                                                  , SUM(T.QTY) AS ISSUEQTY
-                                             FROM STOCK_ISSUE T
-                                             WHERE T.COMPANY_ID = @COMPANY_ID
-                                             GROUP BY T.RECEIPT_NO, T.RECEIPT_LINE
+                                             -- STOCK_ISSUE of @COMPANY_ID: SUM(T.QTY) AS ISSUEQTY per receipt key
                                             ) T1
                                             ON T.RECEIPT_NO = T1.RECEIPT_NO
                                             AND T.RECEIPT_LINE = T1.RECEIPT_LINE
@@ -56,31 +51,10 @@ FROM (
                    AND A.START_QTY < B.END_QTY
                    AND B.START_QTY < A.END_QTY
 ```
+Reallocating some rows in EDIT: add their business-key condition to `A`. Test two requests with one key, several stock rows, short stock, the same LOT in another company.
 
-Then an `IF EXISTS` raises `RAISERROR('The stock is not enough for the requested quantity.', 16, 1); RETURN;` when a detail's `QTY` differs from its allocated sum (STOCK_ISSUE summed by LINE_NO, LEFT OUTER JOIN, `ISNULL(…, 0)`). Short stock makes the sum smaller, the check fails and `SaveTrn` rolls back. To reallocate only some rows in EDIT, add those rows' business-key condition to A (e.g. rows without issues yet). Test 2 request rows with the same key, allocation across several stock rows, short stock, the same LOT in another company.
-
-## Validation: edited-quantity proposal
-
-Do not count the current document's persisted contribution twice during EDIT. Do not overlook repeated source keys in the proposal or change quantity units to make the comparison easier. Here @TMP_PROPOSAL holds the current document's **complete final contribution** after the edit (retained rows included, deleted rows excluded); repeated receipt keys are summed. Units and receipt existence are already validated; quantities and keys are non-null. For nullable quantities, establish the actual NULL meaning first; do not silently treat NULL as zero or add an unrequested required-value rule.
-
-Shape: A = @TMP_PROPOSAL summed by receipt key (`AS PROPQTY`), INNER JOIN STOCK_RECEIPT B on `B.COMPANY_ID = @COMPANY_ID` and the receipt key, LEFT OUTER JOIN C = STOCK_ISSUE of **other documents only**, summed by receipt key:
-
-```sql
-                   LEFT OUTER JOIN (
-                                    SELECT T.RECEIPT_NO
-                                         , T.RECEIPT_LINE
-                                         , SUM(T.QTY) AS ISSUEQTY
-                                    FROM STOCK_ISSUE T
-                                    WHERE T.COMPANY_ID = @COMPANY_ID
-                                      AND T.DOCUMENT_NO <> @DOCUMENT_NO
-                                    GROUP BY T.RECEIPT_NO, T.RECEIPT_LINE
-                                   ) C
-                                   ON B.RECEIPT_NO = C.RECEIPT_NO
-                                   AND B.RECEIPT_LINE = C.RECEIPT_LINE
-           -- 이번 제안수량 + 다른 문서 출고수량 > 입고수량
-           WHERE A.PROPQTY + ISNULL(C.ISSUEQTY, 0) > B.QTY
-```
-
-then `RAISERROR('The proposed quantity exceeds the receipt quantity.', 16, 1) RETURN;`.
-
-Do not apply this whole-document exclusion to a changed-rows-only XML batch: it would discard the document's retained rows. Derive that caller's final contribution through its full-key/state flow first. Check equal-to-limit and over-limit, duplicate source keys, retained/deleted rows, the same receipt in another company, and EDIT with an existing contribution. SQL shape alone does not prove unit or concurrency correctness.
+## Edited-quantity check
+- In EDIT never count the document's stored contribution twice, miss repeated source keys or change units. Nullable quantities: learn what NULL means; never treat it as 0 silently or add a required-value rule.
+- Shape, `@TMP_PROPOSAL` = the document's complete final contribution (retained rows in, deleted out; units, receipts, non-null keys and quantities validated): `A` = proposal by receipt key (`PROPQTY`); `STOCK_RECEIPT B` LEFT OUTER JOINed on `B.COMPANY_ID = @COMPANY_ID` and the key; `C` = `STOCK_ISSUE` of other documents (`T.DOCUMENT_NO <> @DOCUMENT_NO`, same company) by key; `-- 이번 제안수량 + 다른 문서 출고수량 > 입고수량` over `WHERE A.PROPQTY + ISNULL(C.ISSUEQTY, 0) > ISNULL(B.QTY, 0)` → `RAISERROR('The proposed quantity exceeds the receipt quantity.', 16, 1)`, `RETURN`.
+- A caller sending only changed rows: derive its final contribution by its full-key/state flow first (else retained rows drop).
+- Test at and over the limit, duplicate source keys, retained and deleted rows, the receipt in another company, EDIT with an existing contribution; shape proves neither units nor concurrency.

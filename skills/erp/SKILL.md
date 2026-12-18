@@ -1,50 +1,30 @@
 ---
 name: erp
-description: Use together with sql or csharp before building or changing a business-system (ERP, MES, smart factory) screen or SP — base forms, save calls, screen ↔ SP contracts, numbering, closing, keys, code names, stock moves, project facts from the local profile ("화면 만들어줘", "저장 SP", "채번", "마감 체크"). Not for format-only SQL cleanup ("서식만", "줄만 맞춰").
+description: Use together with sql or csharp when the target project is a framework project in the local ACE profile (a business system such as ERP or MES on an in-house base form) and you build or change its screens or SPs - save calls, screen-SP contracts, numbering, closing checks, composite keys, code and user names, stock moves. Not for SQL layout work that must leave results unchanged, projects without an in-house framework, or questions that change no file.
 ---
 
-# Business-system layer: framework roles, domain, projects
+# Business-system layer
 
-This layer sits below [sql](../sql/SKILL.md) and [csharp](../csharp/SKILL.md) (their self-checks still apply) and only adds to them. Follow [work](../work/SKILL.md); what to change per task type is its [task-type table](../work/SKILL.md#scope). Open only the references the table names, one at a time.
+Adds to [sql](../sql/SKILL.md) and [csharp](../csharp/SKILL.md); their rules and self-checks still apply. Scope per task type: [work](../work/SKILL.md#scope).
 
 ## Start
 
-1. Read [lessons](references/lessons.md) and the local `erp.md` record.
-2. Map the framework: read the local profile `~/.claude/ace/profile/profile.md` and `projects/<PROJECT>.md` there; a project without one gets a role mapping first ([profile](references/profile.md)). Names in the references (`FrmBase`, `ux` controls, `SaveTrn`, `SP_NEW_KEY` …) are a made-up example profile: translate them through the local profile, never write them into real code.
+1. Read `<profile>/profile.md` and `<profile>/projects/<PROJECT>.md` (`<profile>` = `$ACE_PROFILE_DIR`, else `~/.claude/ace/profile`). No profile for this framework project yet: map it first ([profile](references/profile.md)).
+2. Every concrete name in the references (`FrmBase`, `ux…`, `SaveTrn`, `SP_NEW_KEY`, `MS011T` …) is a made-up example profile: translate it through the local profile, never write it into real code.
 
-| Task | Read |
+| When the task involves | Read |
 | --- | --- |
-| New SELECT SP, SP header | [sp-skeleton](references/sp-skeleton.md) |
-| New SAVE SP | [sp-save](references/sp-save.md), [common-sp](references/common-sp.md) |
-| Closing, numbering, display keys, names | [common-sp](references/common-sp.md) |
-| SAVE transaction, null arguments | [save-call](references/save-call.md) |
-| Screen ↔ SP contract table, rollback-test XML | [contract](references/contract.md) |
-| New list + detail screen | [screen-skeleton](references/screen-skeleton.md), [controls](references/controls.md) |
-| Add controls | [controls](references/controls.md) |
-| Save, delete, header + detail | [save-flow](references/save-flow.md), [behaviors](references/behaviors.md) |
-| Upload template or import | [upload templates](references/save-flow.md#upload-templates), [XML schema](references/contract.md#xml-schema) |
-| Migrating a screen and its SPs | [screen migration](references/contract.md#screen-migration) |
-| Event or method per behavior | [behaviors](references/behaviors.md) |
-| Map a new project's framework (roles → names) | [profile](references/profile.md) |
-| Current profile's binding, XML and DB calls (`RowToPanel`, `TableToXml`, `SaveTrn` …) | [framework](references/framework.md) |
-| Stock moves or opening balances | [domain-erp](references/domain-erp.md) |
-| Changing an existing SP: parameters, result columns, rows written, numbering keys or `RAISERROR` conditions | [contract](references/contract.md#impact-before-changing-an-sp) |
-
-## Always-keep rules
-
-(c) = checked by `check_sql.py` / `check_designer.py`. Names in parentheses are the example profile; use the project's mapped name ([profile](references/profile.md)).
-
-- Code names JOIN the code table (`MS011T`); user names JOIN the user table (`MS095T`), one JOIN per name; no new name-function calls. Existing function calls follow the task-type table. [common-sp](references/common-sp.md#name-lookup)
-- Composite keys: `NUM + '-' + CONVERT(VARCHAR(10), SEQ…)`; the row's own key is `KEYCODE`, a referenced number `<FAMILY>NUMS`; parts are returned too; split with the key-split function (`F_SPLIT_KEY`); the grid shows the key, part columns stay hidden (no Visible line). [keys](references/keys.md)
-- (c) Header numbers only via the numbering SP (`SP_NEW_KEY`), never by writing its table. [common-sp](references/common-sp.md#sp_new_key)
-- The transaction follows the caller: when the save call owns it (`SaveTrn`) the SP has none; a call without one (`SaveNoTrn`), or a caller you cannot find, keeps the SP transaction. [save-call](references/save-call.md#transactions), [save-flow](references/save-flow.md#saving-rules)
-- Arguments the screen may send as `null` get `= NULL`. [save-call](references/save-call.md#arguments-the-screen-may-pass-as-null)
-- Match serialized XML names to `OPENXML` exactly, including case. [contract](references/contract.md#xml-schema)
-- Use the project's control per role (`u_…`) and keep its defaults. [controls](references/controls.md#choosing-a-control)
-- (c) Sizes match the neighboring controls, not one shrunk width; labels right-aligned; no overlap; height 25 unless the user asked for another. [controls](references/controls.md#size-and-placement)
-- (c) Whole Designer block, prefixes. [controls](references/controls.md#designer-blocks)
-- Command and value-change handlers check the edit mode (`m_EditState`) first. [behaviors](references/behaviors.md#inputs)
+| A SELECT SP, any SP header, code or user names in a query | [sp-select](references/sp-select.md) |
+| A SAVE SP: skeleton, transaction, null arguments, numbering, closing check | [sp-save](references/sp-save.md) |
+| Composite keys: build, name, split, grid, screen | [keys](references/keys.md) |
+| Checking screen against SP, XML a screen sends, changing an existing SP, migrating a screen | [contract](references/contract.md) |
+| A new screen, its save and delete flow, button actions, business checks, upload templates | [screen](references/screen.md) |
+| Which event or common method a behaviour uses, locking, shared popups | [behaviors](references/behaviors.md) |
+| Adding, naming or sizing controls, Designer blocks | [controls](references/controls.md) |
+| How the profile binds panels, builds XML, calls the DB | [framework](references/framework.md) |
+| Stock moves, paired issue and receipt rows, opening balances | [domain-erp](references/domain-erp.md) |
+| No local profile yet, role names, the checkers' profile files | [profile](references/profile.md) |
 
 ## Self-check
 
-Run the sql and csharp checkers yourself (a host hook may not run); they cover the profile items: `check_sql.py --caller trn|plain|unknown` from the real call (caller owns the transaction / has none / not found), and `check_designer.py` with the profile's control defaults (skipped for other control libraries).
+Run both yourself (a host hook may not run): `python -B <ACE>/skills/sql/scripts/check_sql.py <file> --caller trn|plain|unknown` (caller owns the transaction / has none / not found; the profile's call name also works) and `python -B <ACE>/skills/csharp/scripts/check_designer.py <file>` (control-library items need the local `designer.json`).
