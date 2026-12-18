@@ -57,8 +57,13 @@ class DirectDbTests(unittest.TestCase):
         self.assertIn('Text-only requests stay text only', text)
         self.assertIn('hash check before ALTER', text)
         self.assertIn('write checks still roll back', text)  # same as work/references/db-modes.md
-        self.assertIn("(SQL exception: user's SQL layout rules win; target sibling wins for structure/approach)",
-                      hints.BOOTSTRAP.splitlines()[0])  # same as work/SKILL.md
+        self.assertEqual(hints.BOOTSTRAP.splitlines()[0],
+                         '[ACE] Precedence: user instruction in this conversation > recorded corrections > '
+                         'SQL layout and fixed SAVE rules (SQL only) > same-role target siblings > other ACE '
+                         'rules and examples > general habits.')
+        self.assertIn('erp only for framework projects in the local profile', text)
+        self.assertNotIn('반영해', text)
+
 
     def test_a_protected_db_never_becomes_direct(self):
         rc, out = self.run_cmd('direct', 'LIVE_SALES_2')  # another name for the protected database
@@ -72,6 +77,12 @@ class DirectDbTests(unittest.TestCase):
         cfg['direct_db'] = ['LIVE_SALES', 'GONE']
         self.cfg.write_text(json.dumps(cfg), encoding='utf-8')
         self.assertEqual(hints.bootstrap_text(), hints.BOOTSTRAP)
+
+    def test_direct_hint_excludes_guard_prefixes_and_same_route_aliases(self):
+        for protected in (['mssql_LIVE_SALES'], ['live_sales'], ['MSSQL_live_sales_2'], ['mssql_']):
+            cfg = {'protected_db': protected, 'direct_db': list(CONNS)}
+            self.cfg.write_text(json.dumps(cfg), encoding='utf-8')
+            self.assertEqual(hints.direct_dbs(), [] if protected == ['mssql_'] else ['DEV_SALES'])
 
     def test_rename_move_and_remove_keep_the_list_true(self):
         self.run_cmd('direct', 'DEV_SALES')

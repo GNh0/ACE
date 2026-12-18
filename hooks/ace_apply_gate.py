@@ -1,29 +1,14 @@
-"""ACE PreToolUse gate for Claude Code, Codex and Antigravity (idea from ECC gateguard, MIT). Prints nothing when fine.
+"""Check SP definitions once per procedure and turn (ECC gateguard, MIT)."""
+import sys
+import ace_io
 
-  python -B ace_apply_gate.py [--host claude|codex|antigravity|auto]
+if __name__ == '__main__' and ace_io.disabled():
+    raise SystemExit(ace_io.decision(None, ace_io.host(sys.argv) == 'antigravity'))
 
-Stops the first attempt in a turn to ALTER, CREATE OR ALTER or DROP a real stored procedure (not a #temp proc; a plain
-CREATE fails on the server when the SP exists, so it never overwrites and always passes) unless the
-current DB definition was checked first: an earlier query in this turn read its hash or definition
-(HASHBYTES / OBJECT_DEFINITION / sp_helptext / sql_modules naming the SP), or the apply batch itself is
-guarded (HASHBYTES compared in an IF that RETURNs, RAISERRORs or THROWs). The user edits the same SPs from
-other tools, so an unchecked ALTER can overwrite their work. A second attempt for the same SP in the same
-turn passes, so the gate never deadlocks. Blocks with exit code 2 + stderr (understood by Claude Code and Codex; Antigravity uses its adapter).
-ACE_HOOK=off turns it off; never blocks on its own errors.
-"""
-import hashlib
-import json
 import os
 import re
-import sys
-import tempfile
-
-sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
-import ace_hosts  # noqa: E402
-from ace_db_guard import sql_calls  # noqa: E402
+import ace_hosts
+from ace_db_guard import sql_calls, tokens
 
 APPLY = re.compile(r'\b(?:ALTER|CREATE\s+OR\s+ALTER|DROP)\s+PROC(?:EDURE)?\s+(?:IF\s+EXISTS\s+)?(?!#)([\w\[\]\.]+)',
                    re.I)
@@ -45,34 +30,40 @@ def targets(q):
     return {n for n in names if n and not n.startswith('#')}
 
 
-def checked_before(name, queries):
-    return any(READ_DEF.search(q) and re.search(re.escape(name), q, re.I) for q in queries)
+def checked_names(runs):
+    # SQL comments and substrings of longer identifiers are not definition checks.
+    for run in runs:
+        query = run.get('query') or ''
+        if run.get('ok') is not True or not READ_DEF.search(query):
+            continue
+        parts = tokens(query, strict=False)
+        if not any(READ_DEF.fullmatch(v.strip('[]"')) for k, v in parts if k in ('word', 'identifier')):
+            continue
+        for kind, value in parts:
+            if kind == 'string':
+                value = value[value.index("'") + 1:-1]  # also N'dbo.[SP_NAME]'
+            if kind in ('string', 'identifier', 'word'):
+                yield short(value.strip('"'))
+
+
+def check(names, runs, session, turn):
+    todo = sorted(names.difference(checked_names(runs)))
+    if todo:
+        first = first_attempts(todo, lambda n: marker(session, n, turn))
+        if first:
+            return message(first)
 
 
 def guarded(q):
     return bool(re.search(r'HASHBYTES', q, re.I) and GUARD.search(q))
 
 
-MARKER_DIR = os.path.join(tempfile.gettempdir(), 'ace-apply-gate')
+MARKER_DIR = None
 MARKER_DAYS = 1
 
 
-def marker(transcript, name, turn_key):
-    key = hashlib.sha1(('%s|%s|%s' % (transcript, name, turn_key)).encode('utf-8')).hexdigest()[:16]
-    return os.path.join(MARKER_DIR, key)
-
-
-def prune_markers(now=None):
-    """Markers live for one turn; remove the ones older than a day so the folder does not grow."""
-    import time
-    limit = (now or time.time()) - MARKER_DAYS * 86400
-    try:
-        for name in os.listdir(MARKER_DIR):
-            path = os.path.join(MARKER_DIR, name)
-            if os.path.getmtime(path) < limit:
-                os.remove(path)
-    except OSError:
-        pass
+def marker(*parts):
+    return ace_io.marker(ace_io.marker_dir(MARKER_DIR, 'ace-apply-gate'), *parts)
 
 
 def decide(data, host):
@@ -80,24 +71,17 @@ def decide(data, host):
     if not names:
         return None
     path = os.path.expanduser(str(data.get('transcript_path') or ''))
-    records = ace_hosts.read_jsonl(path) if path and os.path.isfile(path) else []
+    records = ace_io.transcript(data, path) if path and os.path.isfile(path) else []
     if host == 'auto':
         host = ace_hosts.detect_host(records) if records else 'claude'
-    turn = (ace_hosts.codex_turn if host == 'codex' else ace_hosts.claude_turn)(records, data) if records else None
-    queries = turn.db if turn else []
-    todo = [n for n in sorted(names) if not checked_before(n, queries)]
-    if not todo:
-        return None
-    # one gate per SP per user turn on every host (Codex without turn_id: the turn's first record, as on Claude)
-    turn_key = (data.get('turn_id') or _turn_start(records)) if host == 'codex' else _turn_start(records)
-    first = first_attempts(todo, lambda n: marker(path, n, turn_key))
-    return message(first) if first else None
+    build = ace_hosts.codex_turn if host == 'codex' else ace_hosts.claude_turn
+    runs = build(records, data, db_only=True).db_runs if records else []
+    key = data.get('turn_id') if host == 'codex' else None
+    return check(names, runs, path, key or _turn_start(records))
 
 
 def message(first):
-    return ('[ACE] Before applying %s, read the current definition hash and compare it to the source used for this '
-            'edit. If it changed elsewhere, read and merge the current definition first. A guarded batch can '
-            'also compare the expected hash and return on a mismatch.' % ', '.join(first))
+    return '[ACE] Missing definition check for %s. Compare hashes per sql/references/verify.md.' % ', '.join(first)
 
 
 def pending_targets(data):
@@ -105,28 +89,24 @@ def pending_targets(data):
 
 
 def first_attempts(todo, key_of):
-    prune_markers()
+    ace_io.prune(ace_io.marker_dir(MARKER_DIR, 'ace-apply-gate'), MARKER_DAYS)
     first = []
     for n in todo:
         m = key_of(n)
         if not os.path.exists(m):
-            os.makedirs(os.path.dirname(m), exist_ok=True)
-            open(m, 'w').close()
+            ace_io.touch(m)
             first.append(n)
     return first
 
 
-def decide_antigravity(event):
+def decide_antigravity(event, data=None):
     """Antigravity: this turn's earlier SQL comes from the state ace_stop_check's PostToolUse keeps."""
     import ace_antigravity
-    state = ace_antigravity.current_request(event, ace_antigravity.load(event))
-    names = pending_targets(ace_antigravity.ag_guard_event(event))
+    names = pending_targets(data or ace_antigravity.ag_guard_event(event))
     if not names:
         return None
-    todo = [n for n in sorted(names) if not checked_before(n, state.get('db') or [])]
-    conv = str(event.get('conversationId') or '')
-    first = first_attempts(todo, lambda n: marker(conv, n, state.get('turn', '')))
-    return message(first) if first else None
+    state = ace_antigravity.current_request(event, ace_antigravity.load(event))
+    return check(names, state.get('db_runs') or [], str(event.get('conversationId') or ''), state.get('turn', ''))
 
 
 def _turn_start(records):
@@ -139,22 +119,7 @@ def _turn_start(records):
 
 
 def main(argv):
-    host = argv[argv.index('--host') + 1] if '--host' in argv[:-1] else 'auto'
-    reason = None
-    try:
-        data = json.loads(sys.stdin.buffer.read().decode('utf-8-sig', 'replace') or '{}')
-        if isinstance(data, dict) and os.environ.get('ACE_HOOK', '').strip().lower() != 'off':
-            reason = decide_antigravity(data) if host == 'antigravity' else decide(data, host)
-    except Exception:
-        reason = None
-    if host == 'antigravity':  # a block is {"decision": "deny"}; a pass is "ask" (normal permission flow)
-        import ace_antigravity
-        sys.stdout.write(ace_antigravity.ag_answer(reason))
-        return 0
-    if reason:
-        sys.stderr.buffer.write(reason.encode('utf-8'))
-        return 2
-    return 0
+    return ace_io.gate_main(argv, decide, decide_antigravity, ag_json=True)
 
 
 if __name__ == '__main__':

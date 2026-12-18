@@ -1,27 +1,24 @@
-"""Guard SQL batches on Claude Code, Codex and Antigravity without connecting to a database.
+"""Protect SQL targets. Deny unreadable guard events, not unprotected queries."""
+import sys
+import ace_io
 
-Only MCP `mssql_*` tools and `sqlcmd` / `osql` / `Invoke-Sqlcmd` in a shell are DB calls. Unprotected DBs are left to the model.
-With `protected_db` set, a call to a protected DB (MCP alias, or sqlcmd -S/-d matched against the dbhub registry) passes
-when it only reads (no INTO, EXEC only of sp_help* and definition reads). A write passes once the agent has asked about
-that DB ("<connection>에 적용할까요?") and a real root-session user turn follows; whether that answer agrees is the model's
-judgment, never a keyword list. An UPDATE/DELETE with no WHERE at all is blocked; every row is written `WHERE 1 = 1`.
-"""
+if __name__ == '__main__' and ace_io.disabled():
+    raise SystemExit(ace_io.decision(None, ace_io.host(sys.argv) == 'antigravity'))
+
 import json
 import os
 import re
 import stat
-import sys
-from dataclasses import dataclass
 
-sys.dont_write_bytecode = True
 import ace_hosts
+from ace_hosts import child_context
 
 CONFIG = os.environ.get('ACE_CONFIG') or os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'config.json')
 HUB_DIR = os.environ.get('ACE_DBHUB_DIR') or os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'dbhub')
-BAD_EVENT = '[ACE] Blocked: could not read the SQL tool event.'
-BAD_CONFIG = '[ACE] Blocked: could not read the protected database configuration.'
-BAD_SQL = '[ACE] Blocked: could not classify the SQL batch.'
-BAD_TARGET = '[ACE] Blocked: could not verify the target of a potentially writing SQL batch.'
+BAD_EVENT = ace_io.BAD_EVENT
+BAD_CONFIG = '[ACE] Unreadable protected DB settings.' + ace_io.DB_HELP
+BAD_SQL = '[ACE] Unclassified SQL.' + ace_io.DB_HELP
+BAD_TARGET = '[ACE] Unverified write target.' + ace_io.DB_HELP
 SHELL_SQL = ace_hosts.SHELL_SQL
 SHELL_PART = re.compile(r"""'(?:''|[^'])*'|"(?:`.|\\"|""|[^"])*"|[^\s'"#;|&{}()]+""")
 SHELL_WORD = re.compile(r"""#[^\r\n]*|&&|\|\||[;|&\r\n{}()]|(?:%s)+|['"]""" % SHELL_PART.pattern)
@@ -31,7 +28,7 @@ INVOKE_FLAGS = {'database': 'database', 'serverinstance': 'server', 'query': 'qu
 SHELL_END = {';', '|', '||', '&&', '&', '\r', '\n', '{', '}', '(', ')'}
 SHELL_WRAPPERS = {'cmd': {'/c', '/k'}, 'powershell': {'-c', '-command'}, 'pwsh': {'-c', '-command'}}
 SHELL_CWD = {'cd', 'chdir', 'pushd', 'popd', 'set-location', 'push-location', 'pop-location', 'sl'}
-SHELL_TOOLS = {'bash', 'powershell', 'shell', 'exec', 'exec_command', 'run_command', 'terminal', 'shell_command'}
+SHELL_TOOLS = ace_hosts.SHELL_TOOLS - {'local_shell'}
 SQL_TOOLS = ace_hosts.SQL_TOOLS
 MCP_WRAPPER = re.compile(r'\btools\.mcp__\w*(?:mssql|run_sql|execute_sql|sql_query)\w*\s*\(', re.I)
 MUTATION = set('INSERT UPDATE DELETE MERGE TRUNCATE DROP ALTER CREATE GRANT REVOKE DENY UPDATETEXT '
@@ -49,11 +46,9 @@ COMMENT_EDGE = re.compile(r'/\*|\*/')
 NEWLINE = re.compile(r'[\r\n]')
 
 
-@dataclass
 class Target:
-    alias: str = ''      # MCP server alias (mssql_<ALIAS>)
-    server: str = ''     # sqlcmd -S / Invoke-Sqlcmd -ServerInstance
-    database: str = ''   # sqlcmd -d / -Database
+    def __init__(self, alias='', server='', database=''):
+        self.alias, self.server, self.database = alias, server, database
 
 
 def server_name(name, port=1433):
@@ -69,17 +64,22 @@ def server_name(name, port=1433):
 
 
 def routes():
-    """{alias: (server, port, database)} from the dbhub registry; {} when there is none."""
+    return registry(HUB_DIR)[1]
+
+
+def registry(folder):
+    """Keep registered spelling alongside case-insensitive server/port/database routes."""
     try:
-        with open(os.path.join(HUB_DIR, 'connections.json'), encoding='utf-8-sig') as f:
+        with open(os.path.join(folder, 'connections.json'), encoding='utf-8-sig') as f:
             conf = json.load(f)
     except FileNotFoundError:
-        return {}
+        return {}, {}
     conns = conf.get('connections') if isinstance(conf, dict) else None
     if not isinstance(conns, dict):
         raise ValueError('invalid hub registry')
-    return {alias.casefold(): (*server_name(c['server'], c.get('port')), str(c.get('database', '')).casefold())
-            for alias, c in conns.items()}
+    aliases = {alias.casefold(): (*server_name(c['server'], c.get('port')), str(c.get('database', '')).casefold())
+               for alias, c in conns.items()}
+    return conns, aliases
 
 
 def protected():
@@ -88,6 +88,10 @@ def protected():
             cfg = json.load(f)
     except FileNotFoundError:
         return []
+    return protected_keys(cfg)
+
+
+def protected_keys(cfg):
     keys = cfg.get('protected_db', []) if isinstance(cfg, dict) else None
     if not isinstance(keys, list) or any(not isinstance(k, str) or not k.strip() for k in keys):
         raise ValueError('protected_db must be a list of connection names')
@@ -99,7 +103,6 @@ def protected():
 
 
 def tokens(query, strict=True):
-    """Scan comments (including nested blocks), literals and identifiers in source order."""
     pos, depth, out = 0, 0, []
     while pos < len(query):
         if query[pos].isspace():
@@ -141,9 +144,10 @@ def tokens(query, strict=True):
     return out
 
 
-def sql_effect(query, level=0):
+def sql_effect(query, level=0, parts=None):
     """Return read, write, or unknown. Only a literal read-only dynamic batch is exempt."""
-    parts = tokens(query)
+    if parts is None:
+        parts = tokens(query)
     words = [val.upper() if kind in ('word', 'symbol') else '' for kind, val in parts]
     first = next((i for i, w in enumerate(words) if w != ';'), len(words))
     if first == len(words):
@@ -209,9 +213,9 @@ def write_effect(parts):
     return 'unknown' if next(batch_targets(parts), None) is not None else 'write'
 
 
-def explicit_targets(query):
-    """Find named targets even if syntax elsewhere prevented classification."""
-    yield from batch_targets(tokens(query, strict=False))
+def explicit_targets(query, parts=None):
+    """Fall back to tolerant scanning when strict classification failed."""
+    yield from batch_targets(tokens(query, strict=False) if parts is None else parts)
 
 
 def batch_targets(parts):
@@ -416,20 +420,15 @@ def shell_sql_command(words, cwd, depth, cmdline):
     yield None if opaque else query or None, target, ambiguous
 
 
-def child_context(data):
-    """A subagent / worker event: its prompt was written by an agent, never by the user."""
-    for k, v in data.items():
-        field = k.lower().replace('_', '')
-        if field in ('agentid', 'subagentid', 'parentthreadid', 'parentconversationid', 'issidechain', 'issubagent') \
-                and v:
-            return True
-        if field in ('agenttype', 'source') and re.search('subagent|sidechain|worker', str(v), re.I):
-            return True
-    return False
-
-
 def sql_calls(data):
-    """Normalize SQL MCP calls and shell invocations to (query, Target, ambiguous target)."""
+    if not isinstance(data, ace_io.Event):
+        return _sql_calls(data)
+    if data.calls is None:
+        data.calls = list(_sql_calls(data))
+    return data.calls
+
+
+def _sql_calls(data):
     name = str(data.get('tool_name') or '')
     inp = data.get('tool_input')
     server = server_of(name)
@@ -464,8 +463,7 @@ def names_match(name, key):
 
 
 def protected_hits(keys, target, names, aliases):
-    """Protected keys the call reaches: the MCP alias (or another alias of the same server/DB), sqlcmd -S/-d against
-    the registry (by name when the key is not registered), and DB names written in the batch (USE, 3-part names)."""
+    """Match MCP aliases, registered server/database routes and explicit SQL targets."""
     hits, unsure = set(), False
     for key in keys:
         route = aliases.get(key.casefold())
@@ -488,35 +486,46 @@ def protected_hits(keys, target, names, aliases):
     return hits, unsure
 
 
-def unbounded_write(query):
-    """An UPDATE/DELETE batch with no WHERE at all (object definitions are judged by their own approval). This reads
-    the statement, never the user's words: a whole-table write on a protected DB states it with `WHERE 1 = 1`."""
-    words = {v.upper() for k, v in tokens(query, strict=False) if k == 'word'}
+def unbounded_write(query, parts=None):
+    """Batch-wide check; definitions have their own approval."""
+    if parts is None:
+        parts = tokens(query, strict=False)
+    words = {v.upper() for k, v in parts if k == 'word'}
     return bool(words & {'UPDATE', 'DELETE'}) and 'WHERE' not in words and not words & {'PROC', 'PROCEDURE', 'VIEW',
                                                                                         'FUNCTION', 'TRIGGER'}
 
 
-# Protected DBs (user rule, 2026-12-02, 2026-12-07): the agent asks once whether to apply, showing the DB and the
-# statement, and the user answers. Whether the answer approves is the model's judgment, never a keyword list: the
-# hook checks only the facts it can see, that the agent asked about this DB and that the user answered after it.
-# Never ask twice. The same rule holds on every host; without a readable transcript only Antigravity passes, to its
-# own permission prompt.
+# Only the agent's question and a later reply are observable. Interpreting approval is the agent's job.
 ASKED = re.compile(r'(?:적용|반영|실행|진행|넣)\s*(?:할까요|하시겠|해도\s*될까요|할지)|apply\s+(?:it|this)\?', re.I)
 LOOKBACK_USER_TURNS = 12
 
 
 def conversation(data):
-    """Root-session turns, oldest first, as (role, text); None when the host gives no transcript."""
+    if not isinstance(data, ace_io.Event):
+        return _conversation(data)
+    if not hasattr(data, 'turns'):
+        data.turns = _conversation(data)
+    return data.turns
+
+
+def _conversation(data):
     if child_context(data) or os.environ.get('ACE_DISPATCH_CHILD'):
         return []
-    if '_ag_turns' in data:  # Antigravity: read by its adapter
-        return data['_ag_turns']
+    if isinstance(data, ace_io.Event) and hasattr(data, 'ag_path'):
+        from ace_antigravity import conversation_turns
+        return conversation_turns(data.ag_path) if data.ag_path else None
     path = os.path.expanduser(str(data.get('transcript_path') or ''))
     if not path or not os.path.isfile(path):
         return None
     from ace_hints import tail_records
     try:
-        records = ace_hosts.read_jsonl(path, strict=True) if path.endswith('.zst') else tail_records(path, strict=True)
+        cache = data if isinstance(data, ace_io.Event) else None
+        if path.endswith('.zst'):
+            records = ace_hosts.read_jsonl(path, strict=True)
+            if cache is not None:
+                cache.records = records
+        else:
+            records = tail_records(path, strict=True, cache=cache)
     except (OSError, ValueError, ImportError):
         return []
     turns = []
@@ -552,21 +561,26 @@ def confirmed(data, key):
 def decide(data):
     if not data.get('tool_name'):
         return BAD_EVENT
+    keys = None
     for query, target, ambiguous in sql_calls(data):
         try:
-            effect = sql_effect(query) if isinstance(query, str) and query.strip() else None
+            parts = tokens(query) if isinstance(query, str) and query.strip() else None
+            effect = sql_effect(query, parts=parts) if parts is not None else None
         except (ValueError, RecursionError):
-            effect = None
+            parts = effect = None
+        if effect and isinstance(data, ace_io.Event):
+            target.effect = effect
         if effect == 'read':
             continue  # reads pass on every DB, protected ones included
         try:
-            keys = protected()
-            aliases = routes() if keys else {}
+            if keys is None:
+                keys = protected()
+                aliases = routes() if keys else {}
         except (OSError, ValueError, TypeError, KeyError):
             return BAD_CONFIG  # no reliable list to rule out a protected target
         if not keys:
             continue
-        names = list(explicit_targets(query)) if isinstance(query, str) else []
+        names = list(explicit_targets(query, parts)) if isinstance(query, str) else []
         matched, unsure = protected_hits(keys, target, names, aliases)
         if not matched and not (ambiguous or unsure):
             continue
@@ -576,37 +590,26 @@ def decide(data):
             return BAD_TARGET
         key = next(iter(matched))
         if not confirmed(data, key):
-            return ('[ACE] Blocked: %s is a protected DB and you have not asked about this write yet. Show the user the '
-                    'DB, the exact statement and the affected keys, ask "%s에 적용할까요?", and run it only when the '
-                    "user's answer agrees." % (key, key))
-        if unbounded_write(query):
-            return ('[ACE] Blocked: UPDATE/DELETE without WHERE on %s. Add the WHERE the user asked for; when the user '
-                    'wants every row, say so in your question and write `WHERE 1 = 1`.' % key)
+            return ('[ACE] Protected DB: if you have not asked, show SQL and keys; '
+                    'ask %s에 적용할까요? Wait for approval.' % key + ace_io.DB_HELP)
+        if unbounded_write(query, parts):
+            return '[ACE] UPDATE/DELETE without WHERE on %s.' % key + ace_io.DB_HELP
     return None
 
 
 def main(argv):
-    host = argv[argv.index('--host') + 1] if '--host' in argv[:-1] else 'auto'
+    ag = ace_io.host(argv) == 'antigravity'
     reason = None
-    if os.environ.get('ACE_HOOK', '').strip().lower() != 'off':
+    if not ace_io.disabled():
         try:
-            data = json.loads(sys.stdin.buffer.read().decode('utf-8-sig'))
-            if not isinstance(data, dict):
-                raise ValueError('expected a hook event')
-            if host == 'antigravity':
+            data = ace_io.event(strict=True)
+            if ag:
                 import ace_antigravity
                 data = ace_antigravity.ag_guard_event(data)
             reason = decide(data)
         except Exception:
             reason = BAD_EVENT
-    if host == 'antigravity':
-        import ace_antigravity
-        sys.stdout.write(ace_antigravity.ag_answer(reason))
-        return 0
-    if reason:
-        sys.stderr.buffer.write(reason.encode('utf-8'))
-        return 2
-    return 0
+    return ace_io.decision(reason, ag)
 
 
 if __name__ == '__main__':

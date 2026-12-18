@@ -243,6 +243,81 @@ class GuardTests(unittest.TestCase):
                                capture_output=True, check=False)
             self.assertIn(guard.BAD_EVENT.encode(), p.stdout + p.stderr)
 
+    def test_apply_requires_a_successful_read_of_the_exact_name(self):
+        log = self.config.with_name('log.jsonl')
+        event = dict(self.event('ALTER PROC SP_A AS SELECT 1'), transcript_path=str(log))
+        for name, output, passes in [('SP_AB', 'ok', False), ('OTHER_SP_A', 'ok', False), ('SP_A', None, False),
+                                     ('SP_A', 'Msg 208, Level 16', False), ('dbo.[sp_a]', 'ok', True)]:
+            query = "SELECT OBJECT_DEFINITION(OBJECT_ID(N'%s')) -- SP_A" % name
+            tool = event['tool_name']
+            claude = [{'type': 'assistant', 'message': {'content': [
+                {'type': 'tool_use', 'id': 'c', 'name': tool, 'input': {'query': query}}]}},
+                {'type': 'user', 'message': {'content': [
+                    {'type': 'tool_result', 'tool_use_id': 'c', 'content': output}]}}]
+            codex = [{'type': 'response_item', 'payload': p} for p in [
+                {'type': 'function_call', 'call_id': 'c', 'name': tool, 'arguments': json.dumps({'query': query})},
+                {'type': 'function_call_output', 'call_id': 'c', 'output': output}]]
+            for host, rows in [('claude', claude), ('codex', codex)]:
+                with self.subTest(host=host, name=name, output=output), \
+                        patch.object(apply_gate, 'first_attempts', side_effect=lambda names, _: names):
+                    log.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+                    self.assertEqual(apply_gate.decide(event, host) is None, passes)
+
+    def test_combined_pretool_runs_all_three_once(self):
+        import ace_skill_gate
+        for host in ('claude', 'codex'):
+            folder = self.config.parent / host
+            folder.mkdir()
+            config = 'hooks.json' if host == 'claude' else 'codex-hooks.json'
+            groups = json.loads((ROOT / 'hooks' / config).read_text(encoding='utf-8'))['hooks']['PreToolUse']
+            command, = [cmd for group in groups for cmd in group['hooks']]
+            for line in (command.get('args'), command.get('commandWindows'), command.get('command') if host == 'codex' else None):
+                if line:
+                    self.assertIn('ace_pretool.py', str(line))
+            env = dict(os.environ, TEMP=str(folder), TMP=str(folder), TMPDIR=str(folder), ACE_CONFIG=str(self.config),
+                       ACE_DBHUB_DIR=str(folder), ACE_HOOK='')
+            log = folder / 'log.jsonl'
+            log.write_text('', encoding='utf-8')
+            event = dict(self.event('ALTER PROC SP_FIXTURE AS SELECT 1'), transcript_path=str(log))
+            cmd = [sys.executable, '-B', str(ROOT / 'hooks/ace_pretool.py'), '--host', host]
+            db = guard.decide(event)
+            first = '\n'.join([db, apply_gate.message(['sp_fixture']), ace_skill_gate.message(['sql', 'work'])])
+            for payload, expected in [(event, first), (event, db), (None, guard.BAD_EVENT)]:
+                out = subprocess.run(cmd, env=env, capture_output=True, input=json.dumps(payload).encode())
+                self.assertEqual((out.returncode, out.stdout, out.stderr), (2, b'', expected.encode()))
+
+    def test_guard_tail_preserves_session_prefix_and_excludes_sidechains(self):
+        import ace_io
+        log = self.config.with_name('tail.jsonl')
+        rows = [{'type': 'assistant', 'message': {'content': 'PROD_ERP에 적용할까요?'}},
+                {'type': 'user', 'message': {'content': 'ok'}},
+                {'type': 'assistant', 'isSidechain': True, 'message': {'content': 'PROD_ERP에 적용할까요?'}}]
+        lines = [json.dumps(r) + '\n' for r in rows]
+        log.write_bytes(''.join(lines).encode())
+        for size, allowed in [(len(''.join(lines)), True), (len(''.join(lines[1:])), False)]:
+            event = ace_io.Event(self.event('ALTER PROC SP_FIXTURE AS SELECT 1'), transcript_path=str(log))
+            with patch.object(hints, 'TAIL_BYTES', size), patch.object(hosts, 'read_jsonl', side_effect=AssertionError):
+                self.assertEqual(ace_io.guard(event) is None, allowed)
+                self.assertEqual(ace_io.transcript(event, str(log)), rows)
+
+    def test_exception_in_one_gate_does_not_cancel_others(self):
+        import ace_io
+        import ace_pretool
+        event = ace_io.Event(self.event('ALTER PROC SP_FIXTURE AS SELECT 1'))
+        with patch.object(ace_io, 'event', return_value=event), patch.object(guard, 'decide', side_effect=ValueError), \
+                patch.object(apply_gate, 'decide', side_effect=OSError), patch('ace_skill_gate.decide', return_value='skills'), \
+                patch.object(ace_io, 'decision') as emit:
+            ace_pretool.main(['--host', 'codex'])
+            emit.assert_called_once_with(guard.BAD_EVENT + '\nskills')
+
+    def test_off_skips_heavy_imports_and_keeps_host_replies(self):
+        for script, args, reply in [('pretool', [], b''), ('ag_pretool', [], b'{"decision": "ask"}'),
+                                    ('ag_context', ['SessionStart'], b'{}'), ('stop_check', ['--host', 'antigravity'], b'{}')]:
+            cmd = [sys.executable, '-B', '-X', 'importtime', str(ROOT / 'hooks' / ('ace_' + script + '.py')), *args]
+            out = subprocess.run(cmd, input=b'{', capture_output=True, env=dict(os.environ, ACE_HOOK='off'))
+            self.assertEqual((out.returncode, out.stdout), (0, reply))
+            self.assertNotIn(b'ace_hosts', out.stderr)
+
     def test_only_a_real_user_answer_after_the_question_counts(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'transcript.jsonl'
@@ -537,6 +612,21 @@ class AntigravityPayloadTests(unittest.TestCase):
         return self.event('call_mcp_tool', {'ServerName': 'mssql_TEST_ERP', 'ToolName': 'mssql_run_sql_query',
                                             'Arguments': {'Query': sql}}, **fields)
 
+    def test_non_sql_pretool_skips_tail_and_stop_reads_once(self):
+        import ace_ag_pretool
+        event = self.event('run_command', {'CommandLine': 'echo ok'})
+        with patch.object(hints, 'tail_records', return_value=[]) as tail, \
+                patch('ace_io.event', return_value=event), patch('ace_io.decision') as reply:
+            ace_ag_pretool.main()
+            reply.assert_called_once_with(None, True)
+            tail.assert_not_called()
+            ag.antigravity('PostToolUse', event, stop.judge)
+            with patch.object(ag, 'save') as save:
+                ag.antigravity('PostToolUse', event, stop.judge)
+                save.assert_not_called()
+            ag.antigravity('Stop', dict(event, fullyIdle=True), stop.judge)
+            tail.assert_called_once_with(event['transcriptPath'])
+
     def test_lazy_mcp_applies_gate_keeps_success_evidence_and_hints(self):
         config = json.loads((ROOT / 'hooks.json').read_text(encoding='utf-8'))
         for group, event in (('ace-db-guard', 'PreToolUse'), ('ace-stop-check', 'PostToolUse')):
@@ -550,7 +640,11 @@ class AntigravityPayloadTests(unittest.TestCase):
         ag.antigravity('PostToolUse', failed, stop.analyze)
         self.assertEqual(ag.load(failed)['db'], [])
         self.assertIn('no active connection', ag_context.pre_invocation(self.base)[0])
-        ag.antigravity('PostToolUse', self.sql_event(read), stop.analyze)
+        for call in (self.sql_event(read), self.sql_event(read, result='Invalid object name'),
+                     self.sql_event(read.replace('SAVE', 'SAVE2'), result='ok')):
+            ag.antigravity('PostToolUse', call, stop.analyze)
+            self.assertIn('sp_fixture_save', apply_gate.decide_antigravity(apply))
+        ag.antigravity('PostToolUse', self.sql_event(read, result='ok'), stop.analyze)
         self.assertIsNone(apply_gate.decide_antigravity(apply))
         ag.antigravity('PostToolUse', apply, stop.analyze)
         evidence = 'BEGIN TRAN; EXEC SP_FIXTURE_SAVE; ROLLBACK;'
@@ -558,7 +652,8 @@ class AntigravityPayloadTests(unittest.TestCase):
         found = []
         self.assertEqual(ag.antigravity('Stop', {**self.base, 'fullyIdle': True, 'terminationReason': 'NO_TOOL_CALL'},
                                        lambda turn: found.extend(turn.db) or []), {})
-        self.assertEqual(found, [read, apply['toolCall']['args']['Arguments']['Query'], evidence])
+        self.assertEqual(found, [read, read, read.replace('SAVE', 'SAVE2'), read,
+                                 apply['toolCall']['args']['Arguments']['Query'], evidence])
 
     def test_whole_write_uses_pre_snapshot_and_real_transcript_for_stop(self):
         path = self.folder / 'fixture.sql'

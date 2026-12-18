@@ -1,22 +1,20 @@
 """Antigravity adapter for the shared bootstrap and context hints."""
-import json
-import os
-import re
 import sys
+import ace_io
 
-sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
-import ace_antigravity  # noqa: E402
-import ace_hints  # noqa: E402
-import ace_state  # noqa: E402
+if __name__ == '__main__' and ace_io.disabled():
+    print('{}', end='')
+    sys.exit(0)
+
+import json
+import re
 
 
 def pre_invocation(event):
     conversation = event.get('conversationId')
     if not isinstance(conversation, str) or not conversation:
         return []
+    import ace_antigravity
     state = ace_antigravity.current_request(event, ace_antigravity.load(event), start=True)
     msgs, changed = [], False
     steps, previous = event.get('initialNumSteps'), state.get('initial_steps')
@@ -31,6 +29,7 @@ def pre_invocation(event):
         state['initial_steps'], changed = steps, True
     if not state.get('hinted'):
         state['hinted'], changed = True, True
+        import ace_hints
         hint = ace_hints.prompt_hint({'prompt': state['request'], '_previous_edit': state['previous_edit']},
                                      host='antigravity')
         if hint:
@@ -47,17 +46,16 @@ def pre_invocation(event):
 
 
 def session_start(event):
-    folder = ace_antigravity.work_folder(event)
-    # the same context as ace_state.py SessionStart on Claude Code and Codex, the lessons cleanup notice included
-    return [(ace_state.bootstrap(folder) if folder else ace_hints.bootstrap_text()) + ace_state.lessons_notice()]
+    import ace_state
+    return [ace_state.bootstrap(ace_io.work_folder(event))]
 
 
 def main(argv):
     name = next((a for a in argv if a in ('PreInvocation', 'SessionStart')), '')
     msgs = []
     try:
-        event = json.loads(sys.stdin.buffer.read().decode('utf-8-sig', 'replace') or '{}')
-        if isinstance(event, dict) and os.environ.get('ACE_HOOK', '').strip().lower() != 'off':
+        if not ace_io.disabled():
+            event = ace_io.event()
             msgs = pre_invocation(event) if name == 'PreInvocation' else session_start(event) if name else []
     except Exception:
         msgs = []

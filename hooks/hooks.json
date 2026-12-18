@@ -3,33 +3,6 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__.*mssql.*|Bash|PowerShell",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python",
-            "args": [
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/ace_db_guard.py",
-              "--host",
-              "claude"
-            ],
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "python",
-            "args": [
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/ace_apply_gate.py",
-              "--host",
-              "claude"
-            ],
-            "timeout": 10
-          }
-        ]
-      },
-      {
         "matcher": "Edit|Write|MultiEdit|NotebookEdit|mcp__.*mssql.*|Bash|PowerShell",
         "hooks": [
           {
@@ -37,7 +10,7 @@
             "command": "python",
             "args": [
               "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/ace_skill_gate.py",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/ace_pretool.py",
               "--host",
               "claude"
             ],

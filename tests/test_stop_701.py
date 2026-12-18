@@ -46,6 +46,17 @@ class TaskTypeTests(Base):
             path.write_text(OLD_SP, encoding='utf-8')
         return {'path': str(path), 'body': '', 'added': added, 'original': OLD_SP}
 
+    def test_judge_reuses_one_snapshot_only_until_it_returns(self):
+        import difflib
+        turn = self.turn('fixture.cs', 'int x = 1;', original='int x = 0;', skills=())
+        with patch.object(hosts, 'read_file', wraps=hosts.read_file) as read, \
+                patch('difflib.unified_diff', wraps=difflib.unified_diff) as diff:
+            self.assertFalse(stop.judge(turn))
+            self.assertEqual((read.call_count, diff.call_count), (1, 1))
+            (self.dir / 'fixture.cs').write_text('label.Text = "A";', encoding='utf-8')
+            self.assertTrue(stop.judge(turn))
+            self.assertEqual((read.call_count, diff.call_count), (2, 2))
+
     def test_the_request_never_decides_the_type(self):
         w = self.write()
         turn = hosts.Turn()
@@ -368,7 +379,7 @@ class SmallChangeAndSkillTests(Base):
                     self.assertEqual(any('erp' in r for r in stop.doc_reasons(turn)), needs_erp)
 
     def test_relative_skill_path_read_in_the_ace_folder_loads_work(self):
-        command = 'Get-Content skills/work/SKILL.md; Get-Content skills/sql/references/lessons.md'
+        command = 'Get-Content skills/work/SKILL.md; Get-Content skills/sql/references/style.md'
         self.assertEqual(hosts.skills_in(command, str(ROOT)), {'work', 'sql'})
         self.assertEqual(hosts.docs_in(command, str(ROOT)), {'sql'})
         self.assertEqual(hosts.skills_in(command, str(self.dir)), set())

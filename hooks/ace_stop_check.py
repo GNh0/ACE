@@ -1,38 +1,84 @@
-"""ACE Stop/SubagentStop hook for Claude Code, Codex and Google Antigravity. Prints nothing when fine.
-
-  python -B ace_stop_check.py [--host claude|codex|antigravity|auto] [<Antigravity event>]
-
-sql (or erp) skill used in the session: blocks once if this turn wrote or applied an SP with no execution evidence
-(a SQL tool result without an error: a rolled-back EXEC, an EXCEPT comparison, an ad hoc branch run with its DECLAREs,
-or in keep-test-data/apply mode a committed EXEC; none needed in text-only mode) and no `실행 검증: 하지 않음 - <이유>`,
-or if a written SP or
-standalone data-fix .sql fails check_sql.py. csharp (or erp) skill used: blocks once if a written .cs fails
-check_designer.py (against the turn's original when it can be rebuilt, with same-folder sibling .Designer.cs files).
-Task type per object: the agent's `작업 유형:` line, else a new object is a rewrite, else targeted (the user's words
-are never classified); only violations the edit introduced block a targeted fix. Skills missing: blocks once to load
-them (work and the language skill; erp too for a framework object unless its type is format-only SQL), except for a
-small code-behind change
-(SMALL_LINES changed lines per file, SMALL_FILES files at most, no Designer file, no .sql, no caption/message text):
-then only check_designer.py runs (the PreToolUse skill gate, ace_skill_gate.py, still asks once per session for
-work and the language skill). Report: a turn that changed .sql/.cs gives the `| # | 지시` table or the `지시:` line,
-and a "changed it" claim in that report needs a successful write, shell write, SQL write or delegation in the turn.
-Notices only: no `작업 유형:` line, no fresh-eyes review, a new object without `형제 파일:`. Never blocks twice
-for one stop (stop_hook_active), never on its own errors; ACE_HOOK=off turns it off. Host adapters: ace_hosts.py
-(Claude Code, Codex), ace_antigravity.py.
-"""
-import difflib
-import json
+"""Stop checks for Claude, Codex and Antigravity; PostToolUse records AG evidence only."""
 import os
-import re
 import sys
+import ace_io
 
-sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
-import ace_antigravity  # noqa: E402
-import ace_hosts  # noqa: E402
+
+def main(argv):
+    host = ace_io.host(argv)
+    event = next((a for a in argv if a in ('PreInvocation', 'PreToolUse', 'PostToolUse', 'Stop')), 'Stop')
+    ag = host == 'antigravity'
+    out = None
+    if not ace_io.disabled():
+        try:
+            data = ace_io.event()
+            if ag:
+                import ace_antigravity
+                checks = (judge, report_notes) if event == 'Stop' else (None,)
+                out = ace_antigravity.antigravity(event, data, *checks)
+            elif not data.get('stop_hook_active'):
+                out = stop_hook(data, host)
+        except Exception:
+            pass  # Stop is advisory on internal errors
+    if ag and not isinstance(out, dict):
+        out = {'decision': 'allow'} if event == 'PreToolUse' else {}
+    if out is not None:
+        import json
+        sys.stdout.write(json.dumps(out))
+
+
+if __name__ == '__main__' and (ace_io.disabled() or (
+        ace_io.host(sys.argv) == 'antigravity' and 'PostToolUse' in sys.argv)):
+    sys.exit(main(sys.argv[1:]))
+
+import re
+from contextvars import ContextVar
+from functools import wraps
+import ace_hosts
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+AFTER_BLOCK = ace_io.AFTER_BLOCK
+_snapshot = ContextVar('judge', default=None)
+
+
+def once(fn):
+    """Paths by value, writes by identity. Nothing survives judge(), even on error."""
+    def key_of(value):
+        if isinstance(value, list):
+            return tuple(map(id, value))
+        return value if isinstance(value, str) else id(value)
+
+    @wraps(fn)
+    def call(*args, **kwargs):
+        cache = _snapshot.get()
+        if cache is None or kwargs:
+            return fn(*args, **kwargs)
+        key = fn, tuple(map(key_of, args))
+        if key not in cache:
+            cache[key] = fn(*args)
+        return cache[key]
+    return call
+
+
+@once
+def exists(path):
+    return os.path.isfile(path)
+
+
+@once
+def read_file(path):
+    return ace_hosts.read_file(path)
+
+
+@once
+def texts_of(turn):
+    return list(getattr(turn, 'answers', [])) + list(turn.finals)
+
+
+@once
+def contract_of(turn):
+    return contract_types(texts_of(turn))
+
 
 PROC = re.compile(ace_hosts.PROC_HEAD + r'\b', re.I)
 REAL_PROC = re.compile(ace_hosts.PROC_HEAD + r'\s+(?!#)[\w\[]', re.I)  # not a #temp procedure
@@ -52,7 +98,6 @@ MULTILINE_SPAN = re.compile(r'"""[\s\S]*?"""|\$?@\$?"(?:""|[^"])*"')
 
 
 def checker(skill='sql', module='check_sql'):
-    """skills/<skill>/scripts/<module>.py next to this hook."""
     scripts = os.path.join(ROOT, 'skills', skill, 'scripts')
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
@@ -60,7 +105,6 @@ def checker(skill='sql', module='check_sql'):
 
 
 def used(turn, skill):
-    """erp sits on top of sql and csharp, so a erp task gets both checks (split by file extension)."""
     return skill in turn.skills or 'erp' in turn.skills
 
 
@@ -70,15 +114,14 @@ def finding_list(fails):
 
 
 def fail_block(fails, script):
-    return (script + ': fix the findings within the requested scope, then rerun it. A static pass does not prove '
-            'behavior:\n' + finding_list(fails))
+    return script + ': fix in scope and rerun:\n' + finding_list(fails)
 
 
 def work_copy(path):
-    """A `_BAK` backup (work files.md): not a deliverable."""
     return bool(COPY_NAME.search(os.path.basename(path)))
 
 
+@once
 def deliverables(turn, ext):
     return [w for w in turn.writes if (w['path'] or '').lower().endswith(ext)
             and not work_copy(w['path']) and not FIXTURE_DIR.search(w['path'])]
@@ -101,7 +144,7 @@ def sql_caller(ck, turn, raw):
 
     def code_only(path):
         return comments_or_literals.sub(lambda m: ' ' if m.group().startswith('/') else m.group(),
-                                        ace_hosts.read_file(path) or '')
+                                        read_file(path) or '')
 
     modes = {ck.SAVE_CALLS[m.group(1).lower()] for path in list(dict.fromkeys(paths))[-32:]
              for m in invocation.finditer(code_only(path))}
@@ -160,7 +203,7 @@ def object_names(write):
     file = os.path.basename(path)
     names = {file, os.path.splitext(file)[0], re.sub(r'\.designer$', '', os.path.splitext(file)[0], flags=re.I)}
     if path.lower().endswith('.sql'):
-        m = PROC_NAME.search(ace_hosts.read_file(path) or write.get('body') or '')
+        m = PROC_NAME.search(read_file(path) or write.get('body') or '')
         if m:
             names.add(m.group(1))
     return {n for n in names if n}
@@ -182,12 +225,12 @@ def contract_type(contract, write):
     return contract.get(None)
 
 
+@once
 def new_object(turn, write):
-    """A file created this turn holds a new object unless it alters one or the agent read that object's definition
-    from the DB this turn (an existing SP saved to a new .sql to change one line). Facts only, never the user's words."""
+    """Saving an existing DB object to a new file is not a rewrite."""
     if not write.get('added'):
         return False
-    text = ace_hosts.read_file(write.get('path') or '') or write.get('body') or ''
+    text = read_file(write.get('path') or '') or write.get('body') or ''
     if re.search(r'^\s*ALTER\s+PROC', text, re.I | re.M):
         return False
     m = PROC_NAME.search(text)
@@ -199,13 +242,9 @@ def new_object(turn, write):
     return True
 
 
+@once
 def task_type(turn, write):
-    """targeted / format-only / rewrite for one written object: the agent's `작업 유형:` line, else a created file
-    holding a new object is a rewrite, else targeted. The user's words are never classified here."""
-    agent = contract_type(contract_types(list(getattr(turn, 'answers', [])) + list(turn.finals)), write)
-    if agent:
-        return agent
-    return 'rewrite' if new_object(turn, write) else 'targeted'
+    return contract_type(contract_of(turn), write) or ('rewrite' if new_object(turn, write) else 'targeted')
 
 
 SIBLING_LINE = re.compile(r'^[ \t>*-]*(?:\*\*)?형제\s*파일(?:\*\*)?\s*[:：]\s*\S', re.M)
@@ -214,7 +253,6 @@ WORKER_ENV = ('ACE_DISPATCH_CHILD',)  # a dispatch worker was already routed
 
 
 def reviewable_size(files):
-    """work's small change: at most SMALL_FILES files, SMALL_LINES changed lines each, no new file (known sizes only)."""
     if len(files) > SMALL_FILES:
         return False
     for w in files:
@@ -224,38 +262,36 @@ def reviewable_size(files):
     return True
 
 
+def filenames(files):
+    return ', '.join(os.path.basename(w['path']) for w in files[:4])
+
+
 def work_notes(turn, files):
-    """Notices, never blocks: a non-layout change with no fresh-eyes review this turn (work Finish), a new object
-    without the contract's `형제 파일:` line (sql/csharp Start), and no `배정:` line (work Start routing: usage
-    read, host and model chosen) on a change this size."""
     if getattr(turn, 'subagent', False):
         return []
-    texts = list(getattr(turn, 'answers', [])) + list(turn.finals)
+    texts = texts_of(turn)
     notes = []
+    small = reviewable_size(files)
     reviewed = 'review' in turn.skills or 'review' in turn.docs or getattr(turn, 'delegated', False)
-    if not reviewed and not reviewable_size(files) and any(task_type(turn, w) != 'format-only' for w in files):
-        notes.append('No fresh-eyes review ran this turn for %s (review skill, ace-reviewer, or another host via '
-                     'dispatch). Run one before reporting, or say why it was skipped.'
-                     % ', '.join(os.path.basename(w['path']) for w in files[:4]))
+    if not reviewed and not small and any(task_type(turn, w) != 'format-only' for w in files):
+        notes.append('No fresh-eyes review for %s. See work/SKILL.md#finish.' % filenames(files))
     new = [os.path.basename(w['path']) for w in files if new_object(turn, w)]
     if new and not any(SIBLING_LINE.search(t or '') for t in texts):
-        notes.append('New object %s without a `형제 파일:` line: name the same-role target file you followed.'
-                     % ', '.join(new[:4]))
+        notes.append('Missing 형제 파일: for %s. See work/SKILL.md#start.' % ', '.join(new[:4]))
     routed = getattr(turn, 'delegated', False) or any(os.environ.get(k) for k in WORKER_ENV)
-    if not routed and not reviewable_size(files) and not any(ASSIGN_LINE.search(t or '') for t in texts):
-        notes.append('No `배정:` line with usage numbers for a change beyond a small change: read `dispatch.py usage` '
-                     'and name where each piece runs (work Start, routing).')
+    if not routed and not small and not any(ASSIGN_LINE.search(t or '') for t in texts):
+        notes.append('Missing 배정: with usage. See work/SKILL.md#start.')
     return notes
 
 
 def type_notes(turn, files):
-    """A notice, never a block: a real change whose contract has no `작업 유형:` line was checked as targeted."""
-    texts = list(getattr(turn, 'answers', [])) + list(turn.finals)
+    texts = texts_of(turn)
     if getattr(turn, 'subagent', False) or any(TYPE_LINE.search(t or '') for t in texts):
         return []
     assumed = [os.path.basename(w['path']) for w in files if not new_object(turn, w)]
-    return ['No `작업 유형:` line in the work contract; %s was checked as a targeted change (지정 수정). State the '
-            'type when it is format-only or a rewrite.' % ', '.join(assumed[:4])] if assumed else []
+    if not assumed:
+        return []
+    return ['Missing 작업 유형: %s assumed 지정 수정. See work/SKILL.md#scope.' % ', '.join(assumed[:4])]
 
 
 def layout_lines(ck, raw, rule, lines):
@@ -279,11 +315,11 @@ EXEC = re.compile(r'\bEXEC(?:UTE)?\s+(?:@\w+\s*=\s*)?[\w\[#]', re.I)
 ROLLBACK = re.compile(r'\bROLLBACK\b', re.I)
 
 
+@once
 def db_mode(turn):
-    """text / rollback / keep / apply from the contract's `DB:` line, where the agent states what the user asked for;
-    default rollback. The user's words are never classified here."""
+    """The evidence check assumes rollback if the agent gave no clear DB line."""
     found = None
-    for text in list(getattr(turn, 'answers', [])) + list(turn.finals):
+    for text in texts_of(turn):
         for m in DB_LINE.finditer(text or ''):
             value = m.group(1).lstrip(' *`')
             kinds = [kind for kind, rx in DB_LABELS if rx.match(value)]
@@ -292,14 +328,12 @@ def db_mode(turn):
     return found or 'rollback'
 
 
+@once
 def db_runs(turn):
-    return list(getattr(turn, 'db_runs', [])) or [{'query': q, 'ok': None} for q in turn.db]
+    return getattr(turn, 'db_runs', None) or [{'query': q, 'ok': None} for q in turn.db]
 
 
 def execution_evidence(turn):
-    """A SQL tool result without an error (the query text alone, a failed run or an unseen result is not one) that
-    ran the change: a rolled-back EXEC, an EXCEPT comparison, an ad hoc branch run with its variable declarations
-    (sql verify.md), or a committed EXEC when the DB mode keeps test data or applies."""
     committed_ok = db_mode(turn) in ('keep', 'apply')
     for run in db_runs(turn):
         q = run.get('query') or ''
@@ -316,9 +350,9 @@ def sql_reasons(turn):
         return []
     sp_files, fix_files = [], []
     for w in deliverables(turn, '.sql'):
-        if not os.path.isfile(w['path']):  # a path only named in a command or a test string
+        if not exists(w['path']):  # a path only named in a command or a test string
             continue
-        text = ace_hosts.read_file(w['path']) or ''
+        text = read_file(w['path']) or ''
         if PROC.search(w['body']) or PROC.search(text):
             sp_files.append(w)
         elif DATA_WRITE.search(text):  # a standalone data-fix script: the same SQL rules, no execution evidence
@@ -331,25 +365,24 @@ def sql_reasons(turn):
         if run.get('ok') is not False and (REAL_PROC.search(q) or (
                 re.search(r"N?'ALTER'", q) and re.search(r'\bEXEC(UTE)?\s*\(', q, re.I))):
             applied = True
-    if not (sp_files or applied or unnamed_sp or fix_files):
-        return []
     reasons = []
     if ((sp_files or applied or unnamed_sp) and db_mode(turn) != 'text' and not execution_evidence(turn)
             and not any(SKIP_REASON.search(t or '') for t in turn.finals)):
-        reasons.append('No SP execution verification was reported: no SQL tool result without an error ran the change '
-                       '(a query text alone or a failed run is not a run; DB mode %s, from the contract `DB:` line). Run it per the '
-                       'DB mode, or state `실행 검증: 하지 않음 - <이유>` in the user report.' % db_mode(turn))
+        reasons.append('No SP execution verification (%s). See sql/references/verify.md or report '
+                       '실행 검증: 하지 않음 - <이유>.' % db_mode(turn))
+    if not (sp_files or fix_files):
+        return reasons
     fails, existing, unclassified = [], [], []
     try:
         ck = checker()
     except Exception:
-        ck = None
-    for w in sp_files + fix_files if ck else []:
+        return reasons
+    for w in sp_files + fix_files:
         p = w['path']
         try:
             raw = ck.read_sql(p)
             if '\x00' in raw:  # BOM-less UTF-16 read as UTF-8 by the checker: use this hook's decoding
-                raw = (ace_hosts.read_file(p) or raw).replace('\r', '\n')
+                raw = (read_file(p) or raw).replace('\r', '\n')
             caller = sql_caller(ck, turn, raw)
             mode = task_type(turn, w)
             # a created file that holds an existing object has no reliable original: only proven hunks block
@@ -384,29 +417,30 @@ def sql_reasons(turn):
     if fails:
         reasons.append(fail_block(fails, 'check_sql.py'))
     if existing:
-        turn.notes.append('Pre-existing SQL findings outside the requested changes:\n' + finding_list(existing))
+        turn.notes.append('Pre-existing SQL (check_sql.py):\n' + finding_list(existing))
     if unclassified:
-        turn.notes.append('SQL findings with no reliable original; do not claim they were introduced by this edit:\n'
+        turn.notes.append('check_sql.py: no reliable original:\n'
                           + finding_list(unclassified))
     return reasons
 
 
+@once
 def changed_lines(w):
     """Changed (added + removed) lines of one write against the turn's original; None when unknown."""
-    if w.get('added') or not w.get('path') or not os.path.isfile(w['path']):
+    if w.get('added') or not w.get('path') or not exists(w['path']):
         return None
     if w.get('original') is None:  # newer Claude Code: hunks only (ace_hosts patch_lines), else unknown
         return w.get('patch_lines')
-    cur = ace_hosts.read_file(w['path'])
+    cur = read_file(w['path'])
     if cur is None:
         return None
     cur = cur.replace('\r\n', '\n')
+    import difflib
     diff = list(difflib.unified_diff(w['original'].splitlines(), cur.splitlines(), lineterm='', n=0))[2:]
     return [l[1:] for l in diff if l[:1] in '+-']
 
 
 def in_multiline_string(text, lines):
-    """A changed line that sits inside a verbatim or raw multi-line string (a caption or SQL text split over lines)."""
     inside = set()
     for m in MULTILINE_SPAN.finditer(text):
         if '\n' in m.group():  # the whole source lines the string spans
@@ -416,20 +450,18 @@ def in_multiline_string(text, lines):
     return any(l.strip() in inside for l in lines if l.strip())
 
 
+@once
 def small_change(files, turn=None):
-    """A small code-behind edit (an event hookup, a condition): the rule documents add nothing there, the checker
-    still runs. Designer code, SPs, captions/messages (the 2026-11-25 label case) and new files are never small.
-    Same on every host: the size comes from the turn's original; unknown size is never small, nor is a turn at the
-    write cap or one that changed files through the shell."""
+    """Only known-size code-behind edits; exclude captions, shell writes and truncated turns."""
     if turn is not None and (len(turn.writes) >= ace_hosts.MAX_WRITES or getattr(turn, 'shell_writes', False)):
         return False
-    if not files or len(files) > SMALL_FILES:  # the same small fix on a few screens; more is a real change
+    if not files or len(files) > SMALL_FILES:
         return False
     for w in files:
         path = (w.get('path') or '').lower()
         if not path.endswith('.cs') or path.endswith('.designer.cs'):
             return False
-        text = ace_hosts.read_file(w['path']) or ''
+        text = read_file(w['path']) or ''
         if DESIGNER_IN_FILE.search(text):
             return False
         lines = changed_lines(w)
@@ -456,22 +488,23 @@ def designer_siblings(path, limit=6):
 
 
 def csharp_reasons(turn, force=False):
-    if not (force or used(turn, 'csharp')):
+    files = deliverables(turn, '.cs') if force or used(turn, 'csharp') else []
+    if not files:
         return []
     fails, broken = [], []
     try:
         ck = checker('csharp', 'check_designer')
     except Exception:
         ck = None
-    for w in deliverables(turn, '.cs'):
-        if not os.path.isfile(w['path']):
+    for w in files:
+        if not exists(w['path']):
             continue
         try:
             original = w['original']
             orig = None if task_type(turn, w) == 'rewrite' else original
             rows = ck.run(w['path'], siblings=designer_siblings(w['path']), orig_text=orig)[0]
             if original is None and not w.get('added'):
-                changed = ace_hosts.hunk_lines(ace_hosts.read_file(w['path']) or '', w)
+                changed = ace_hosts.hunk_lines(read_file(w['path']) or '', w)
                 rows = [(st, item, touched, note) for st, item, lines, note in rows
                         if (touched := [line for line in lines if line in changed])]
             fails += failures(ck, w['path'], rows)
@@ -479,14 +512,12 @@ def csharp_reasons(turn, force=False):
             broken.append(os.path.basename(w['path']))
     reasons = [fail_block(fails, 'check_designer.py')] if fails else []
     if force and broken:  # the skill check was skipped for this small change, so the checker must have run
-        reasons.append('Could not run check_designer.py for the small edit (%s). Read csharp and verify the changes '
-                       'against its rules before reporting.' % ', '.join(broken[:4]))
+        reasons.append('check_designer.py unavailable for %s. See csharp/SKILL.md.' % ', '.join(broken[:4]))
     return reasons
 
 
 def framework_pattern():
-    """Framework screens by the local profile (<profile>/profile.json base_forms, framework_markers,
-    project_path_regex). No profile → no framework check: real names never ship in the repo."""
+    import json
     d = os.environ.get('ACE_PROFILE_DIR') or os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'profile')
     try:
         with open(os.path.join(d, 'profile.json'), encoding='utf-8') as f:
@@ -503,27 +534,25 @@ def framework_pattern():
         return None
 
 
-FRAMEWORK = framework_pattern()
+FRAMEWORK = None
 LANG = {'.sql': 'sql', '.cs': 'csharp'}
 
 
+@once
 def doc_files(turn):
     """.sql/.cs deliverables that exist (a path only mentioned in a command or a test string is not an edit)."""
-    return [w for ext in LANG for w in deliverables(turn, ext) if w['path'] and os.path.isfile(w['path'])]
+    return [w for ext in LANG for w in deliverables(turn, ext) if exists(w['path'])]
 
 
 def is_framework(files):
-    """A framework screen or SP: the profile's path pattern for any file, base forms/markers in .cs content."""
-    return bool(FRAMEWORK) and any(
-        FRAMEWORK.search(w['path']) or (w['path'].lower().endswith('.cs')
-                                        and FRAMEWORK.search((ace_hosts.read_file(w['path']) or '')[:20000]))
+    profile = FRAMEWORK or (files and framework_pattern())
+    return bool(profile) and any(
+        profile.search(w['path']) or (w['path'].lower().endswith('.cs')
+                                        and profile.search((read_file(w['path']) or '')[:20000]))
         for w in files)
 
 
 def doc_reasons(turn, small=False):
-    """An ACE skill was loaded but none of its rule documents were opened before files were written, or a framework
-    screen was changed without the erp skill (a label change where only the csharp SKILL.md was read, 2026-11-25).
-    Nothing for a small code-behind change (small_change): its checker runs instead."""
     files = doc_files(turn)
     if not files or small:
         return []
@@ -532,21 +561,18 @@ def doc_reasons(turn, small=False):
     langs = {LANG[os.path.splitext(w['path'])[1].lower()] for w in files}
     missing = (langs | ({'erp'} if fw else set())) - turn.skills  # erp never stands in for sql or csharp
     reasons = []
-    if missing:  # every missing skill in one block, never one per stop
-        reasons.append('SQL or C# changed without all required ACE skills (%s). Read %s, including lessons.md '
-                       'and the task references, then review the changes against them.'
-                       % (', '.join(os.path.basename(w['path']) for w in files[:4]), ', '.join(sorted(missing))))
+    if missing:
+        reasons.append('%s: missing skills. Read skills/<name>/SKILL.md: %s.' %
+                       (filenames(files), ', '.join(sorted(missing))))
     read = getattr(turn, 'docs_before_write', None)
     read = turn.docs if read is None else read
     unread = sorted(s for s in (langs | ({'erp'} & turn.skills)) if s in turn.skills and s not in read)
     if unread:
-        reasons.append('The following ACE skills were selected without reading their rule files: %s. Read the '
-                       'lessons and task references, then review the changes against them.' % ', '.join(unread))
+        reasons.append('Missing task references before edit. See skills/<name>/SKILL.md: ' + ', '.join(unread))
     return reasons
 
 
 def analyze(turn):
-    """File checks; empty when fine."""
     files = doc_files(turn)
     small = small_change(files, turn)
     reasons = doc_reasons(turn, small) + sql_reasons(turn) + csharp_reasons(turn, force=small)
@@ -562,17 +588,15 @@ CLAIM = re.compile(r'(?:수정|변경|반영|적용|추가|삭제|교체)\s*(?:�
 EARLIER = re.compile(r'(?:이미|앞서|지난|아까|이전|전에|기존에|예전에|원래|어제|그때)\s*\S*\s*$')
 
 
+@once
 def unchanged(w):
-    """The file still reads as its turn original."""
     if not isinstance(w.get('original'), str) or not w.get('path'):
         return False
-    current = ace_hosts.read_file(w['path'])
+    current = read_file(w['path'])
     return current is not None and current.replace('\r\n', '\n') == w['original'].replace('\r\n', '\n')
 
 
 def acted(turn):
-    """The turn changed something: a file write that did not fail, a shell command that writes, a SQL write that
-    was not rolled back, or a delegation, each come back without an error."""
     if any(w.get('ok') is not False and not unchanged(w) for w in turn.writes):
         return True
     if getattr(turn, 'shell_acted', False) or getattr(turn, 'delegated', False):
@@ -582,7 +606,6 @@ def acted(turn):
 
 
 def sql_writes(query):
-    """The DB guard's own read/write call (sp_help* and definition reads are reads)."""
     import ace_db_guard
     try:
         return ace_db_guard.sql_effect(query) != 'read'
@@ -591,48 +614,36 @@ def sql_writes(query):
 
 
 def claims_change(final):
-    """A sentence of the final answer that reports a change as done (not one made before this turn)."""
     return any(not EARLIER.search(final[max(0, m.start() - 16):m.start()]) for m in CLAIM.finditer(final))
 
 
 def report_reasons(turn):
-    """(1) A turn that changed .sql/.cs reports per instruction: the `| # | 지시` table or the contract's `지시:` line.
-    (2) A work report (that table or `지시:` line) that says "changed" needs a change in this turn; a plain answer that
-    mentions past changes is never checked."""
+    """Only police completion claims in reports, not ordinary answers about past changes."""
     final = '\n'.join(t for t in turn.finals if t)
-    everything = '\n'.join(t for t in list(getattr(turn, 'answers', [])) + list(turn.finals) if t)
+    everything = '\n'.join(t for t in texts_of(turn) if t)
     reasons = []
     files = [w for w in doc_files(turn) if w.get('ok') is not False and not unchanged(w)]
-    if (files and not getattr(turn, 'subagent', False) and not small_change(files, turn)
-            and not REPORT_TABLE.search(final) and not INSTRUCTION_LINE.search(everything)):
-        reasons.append('No per-instruction report: %s changed, but the answer has neither the `| # | 지시 | 상태 | '
-                       '위치·증거 |` table nor the contract `지시:` line. Add one row per instruction with its evidence.'
-                       % ', '.join(os.path.basename(w['path']) for w in files[:4]))
     reported = REPORT_TABLE.search(final) or INSTRUCTION_LINE.search(everything)
+    if files and not reported and not getattr(turn, 'subagent', False) and not small_change(files, turn):
+        reasons.append('No per-instruction report for %s. See work/references/report.md.' % filenames(files))
     if reported and not acted(turn) and claims_change(ace_hosts.unquoted(final)):
-        reasons.append('The work report says a change was made, but this turn wrote no file and ran no SQL write (failed '
-                       'writes and calls without a result do not count). Make the change now, report it as not '
-                       'done, or say when it was made (이미/앞서 …).')
+        reasons.append('Claimed a change but wrote no file and showed no DB write. Check work/references/report.md.')
     return reasons
 
 
 def work_reasons(turn):
-    """work (task type, work contract, report) comes with every .sql/.cs edit except a small code-behind change."""
     files = doc_files(turn)
     if not files or 'work' in turn.skills or small_change(files, turn):
         return []
-    return ['%s changed without the ACE work skill. Read work (task type, work contract, report) and its lessons, '
-            'then check the changes and the report against it.' % ', '.join(os.path.basename(w['path'])
-                                                                           for w in files[:4])]
+    return ['%s changed without the ACE work skill. Read work/SKILL.md.' % filenames(files)]
 
 
 def judge(turn):
-    """Everything the Stop hook blocks on: file checks (analyze), the work skill and the report checks."""
-    return analyze(turn) + work_reasons(turn) + report_reasons(turn)
-
-
-# After a block the next answer is the one the user reads last: it carries the whole report, not only the fix.
-AFTER_BLOCK = '\n\nThen give the complete final answer again (conclusion, report table, evidence), not only the fix.'
+    token = _snapshot.set({})
+    try:
+        return analyze(turn) + work_reasons(turn) + report_reasons(turn)
+    finally:
+        _snapshot.reset(token)
 
 
 def report_notes(turn):
@@ -643,7 +654,7 @@ def report_notes(turn):
         if not note.startswith('Pre-existing'):
             missing.append(note)
         elif any(row.split(': ', 1)[0][2:] not in final for row in note.splitlines() if ': ' in row and row.startswith('- ')):
-            missing.append('Report these locations only. Do not edit these existing lines:\n' + note)
+            missing.append('Report locations only. Do not edit:\n' + note)
     return missing
 
 
@@ -664,26 +675,5 @@ def stop_hook(data, host):
     return {'systemMessage': '[ACE] ' + '\n\n'.join(notes)} if notes else None
 
 
-def main(argv):
-    host = argv[argv.index('--host') + 1] if '--host' in argv[:-1] else 'auto'
-    event = next((a for a in argv if a in ('PreInvocation', 'PreToolUse', 'PostToolUse', 'Stop')), 'Stop')
-    out = None
-    try:
-        data = json.loads(sys.stdin.buffer.read().decode('utf-8-sig', 'replace') or '{}')
-        if not isinstance(data, dict) or os.environ.get('ACE_HOOK', '').strip().lower() == 'off':
-            pass
-        elif host == 'antigravity':
-            out = ace_antigravity.antigravity(event, data, judge, report_notes)
-        elif not data.get('stop_hook_active'):
-            out = stop_hook(data, host)
-    except Exception:
-        out = None
-    if host == 'antigravity':  # this host always expects one JSON object
-        out = out if isinstance(out, dict) else ({'decision': 'allow'} if event == 'PreToolUse' else {})
-    if out is not None:
-        sys.stdout.write(json.dumps(out))
-
-
 if __name__ == '__main__':
     main(sys.argv[1:])
-    sys.exit(0)

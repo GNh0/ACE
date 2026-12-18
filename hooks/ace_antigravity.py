@@ -1,13 +1,11 @@
-"""Antigravity adapter for ace_stop_check.py, ace_ag_pretool.py and ace_ag_context.py. The host starts hooks with
-cwd = plugin root: PostToolUse events are kept per conversation in %TEMP%/ace-hook/, and Stop (fullyIdle, normal end
-"NO_TOOL_CALL") judges them once per request and writes the work-state file that SessionStart restores.
-"""
+"""Antigravity tracks evidence per conversation in %TEMP%/ace-hook/; only idle Stop judges."""
 import hashlib
 import json
 import os
 import re
-import tempfile
 
+import ace_io
+from ace_io import work_folder
 import ace_hosts
 from ace_hosts import MAX_WRITES, Turn, docs_in, finish_originals, read_file, skills_in, source_path, strings
 
@@ -17,22 +15,22 @@ TRUNCATION = re.compile(r'<truncated \d+ bytes>')
 
 
 def _ag_state_path(conversation):
-    folder = os.path.join(tempfile.gettempdir(), 'ace-hook')
+    folder = ace_io.marker_dir(None, 'ace-hook')
     os.makedirs(folder, exist_ok=True)
     return os.path.join(folder, 'antigravity-%s.json' % hashlib.sha256(conversation.encode('utf-8')).hexdigest()[:24])
 
 
 def ag_guard_event(event):
-    """Keep structured tool arguments for the database guard."""
     if not isinstance(event.get('toolCall'), dict) or not event['toolCall'].get('name'):
         raise ValueError('missing toolCall')
     tool, args = tool_call(event)
     # a child conversation's "user input" was written by an agent: never an approval
-    child = is_subagent(event)
+    child = ace_hosts.child_context(event)
     path = event.get('transcriptPath')
-    return {'tool_name': tool, 'tool_input': args, 'cwd': work_folder(event),
-            '_last_user': '' if child else event.get('lastUserInput') or '',
-            '_ag_turns': [] if child else conversation_turns(path) if isinstance(path, str) and path else None}
+    data = ace_io.Event(tool_name=tool, tool_input=args, cwd=work_folder(event),
+                        _last_user='' if child else event.get('lastUserInput') or '', isSubagent=child)
+    data.ag_path = path if isinstance(path, str) else None
+    return data
 
 
 def conversation_turns(path):
@@ -55,7 +53,6 @@ def conversation_turns(path):
 
 
 def tool_result(event):
-    """The tool's output text from a PostToolUse event, or None when the event carries none."""
     call = event.get('toolCall') if isinstance(event.get('toolCall'), dict) else {}
     for src, key in ((event, 'result'), (event, 'toolResult'), (event, 'toolOutput'), (event, 'output'),
                      (event, 'response'), (call, 'result'), (call, 'output')):
@@ -63,12 +60,6 @@ def tool_result(event):
         if value is not None and value != '':
             return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return None
-
-
-def is_subagent(event):
-    """A child conversation (subagent / workflow worker): approvals and the root-only report checks skip it."""
-    from ace_db_guard import child_context
-    return bool(child_context(event) or event.get('isSubagent') is True)
 
 
 def tool_call(event):
@@ -83,12 +74,17 @@ def tool_call(event):
 
 
 def load(event):
+    if isinstance(event, ace_io.Event) and hasattr(event, 'state'):
+        return event.state
     conversation = event.get('conversationId')
     if isinstance(conversation, str) and conversation:
         try:
             with open(_ag_state_path(conversation), encoding='utf-8') as f:
                 state = json.load(f)
-            return state if isinstance(state, dict) else {}
+            if isinstance(state, dict):
+                if isinstance(event, ace_io.Event):
+                    event.state = state
+                return state
         except (OSError, ValueError):
             pass
     return {}
@@ -104,19 +100,16 @@ def current_request(event, state, start=False):
     last = last if isinstance(last, str) else state.get('request', '')
     new = state.get('request') != last
     if new or (start and state.get('completed') and not event.get('continuationActive')):
-        hist = state.get('hist') or {'users': [], 'files': [], 'procs': []}
+        hist = (state.get('hist') or {'users': [], 'files': [], 'procs': []}).copy()
         if last.strip():
             hist['users'] = (hist.get('users') or [])[-15:] + [last]
         seq = state.get('seq', 0) + 1
-        return {'request': last, 'seq': seq,
+        carried = {k: state.get(k, []) for k in ('skills', 'docs', 'caller_paths', 'stop_notes')}
+        return {**carried, 'request': last, 'seq': seq,
                 'turn': hashlib.sha256(('%d:%s' % (seq, last)).encode('utf-8')).hexdigest(),
-                'writes': [], 'db': [], 'hist': hist, 'skills': state.get('skills', []),
-                'docs': state.get('docs', []), 'caller_paths': state.get('caller_paths', []),
-                'initial_steps': state.get('initial_steps'),
-                'stop_notes': state.get('stop_notes', []),
+                'writes': [], 'db': [], 'hist': hist, 'initial_steps': state.get('initial_steps'),
                 'subagent': bool(state.get('subagent')),  # an earlier event may carry the marker Stop lacks
-                # the correction hint needs the previous request to have changed a file or run SQL with a
-                # result, as on Claude Code and Codex: failed writes and calls without a result do not count
+                # File writes may lack output; SQL evidence requires an observed success.
                 'previous_edit': bool(any(w.get('ok') is not False for w in state.get('writes') or [])
                                       or state.get('shell_edit')
                                       or any(r.get('ok') is True for r in state.get('db_runs') or []))}
@@ -128,9 +121,9 @@ def write_path(event, args):
     return source_path(target, work_folder(event)) if isinstance(target, str) and target else None
 
 
-def remember_whole_write(event):
+def remember_whole_write(event, data=None):
     """Capture the whole original before editing; PostToolUse only confirms success."""
-    tool, args = tool_call(event)
+    tool, args = (data['tool_name'], data['tool_input']) if data else tool_call(event)
     if tool not in AG_WRITES or not event.get('conversationId'):
         return
     target = write_path(event, args)
@@ -156,46 +149,35 @@ def remember_whole_write(event):
 
 
 def final_text(event):
+    return replies(event)[0]
+
+
+def replies(event):
+    """The final reply excludes tool steps; earlier steps can contain the contract."""
     from ace_hints import tail_records
     path = event.get('transcriptPath')
     if not isinstance(path, str) or not path:
-        return ''
+        return '', []
     try:
         records = tail_records(path)
     except OSError:
-        return ''
+        return '', []
+    final, answers = None, []
     for row in reversed(records):
         if row.get('type') == 'USER_INPUT':
             break
-        if (row.get('type') == 'PLANNER_RESPONSE' and row.get('source') == 'MODEL'
-                and row.get('status') == 'DONE' and not row.get('tool_calls')):
-            content = row.get('content')
-            content = content if isinstance(content, str) else ''
+        if row.get('type') != 'PLANNER_RESPONSE' or row.get('source') != 'MODEL':
+            continue
+        text = row.get('content')
+        text = text if isinstance(text, str) else ''
+        if text.strip():
+            answers.append(text)
+        if final is None and row.get('status') == 'DONE' and not row.get('tool_calls'):
             if row.get('truncated_fields'):
-                return full_content(path, row, content) or content
-            if content.strip():
-                return content
-    return ''
-
-
-def answer_texts(event):
-    """Every completed model text of the current request (the work contract may precede the first edit)."""
-    from ace_hints import tail_records
-    path = event.get('transcriptPath')
-    if not isinstance(path, str) or not path:
-        return []
-    try:
-        records = tail_records(path)
-    except OSError:
-        return []
-    out = []
-    for row in reversed(records):
-        if row.get('type') == 'USER_INPUT':
-            break
-        if row.get('type') == 'PLANNER_RESPONSE' and row.get('source') == 'MODEL' \
-                and isinstance(row.get('content'), str) and row['content'].strip():
-            out.append(row['content'])
-    return out[::-1]
+                final = full_content(path, row, text) or text
+            elif text.strip():
+                final = text
+    return final or '', answers[::-1]
 
 
 def full_content(path, row, abbreviated):
@@ -233,48 +215,49 @@ def full_content(path, row, abbreviated):
     return match
 
 
-def ag_answer(reason):
-    """PreToolUse output: deny with the reason, else "ask" = the host's normal permission flow. An empty object is a
-    deny in Antigravity, and "allow" would skip the user's approval."""
-    return json.dumps({'decision': 'deny', 'reason': reason}) if reason else json.dumps({'decision': 'ask'})
-
-
 def antigravity(name, event, analyze, report_notes=lambda turn: []):
-    """One Antigravity hook event (cwd = plugin root). PostToolUse records; Stop judges once per user request."""
     conversation = event.get('conversationId')
     if not isinstance(conversation, str) or not conversation:
         return {}
-    state = current_request(event, load(event))
+    previous = load(event)
+    state = current_request(event, previous)
     if 'writes' not in state:
         return {}
+    # Compare with the prior state before rewriting. Only these collections mutate in place.
+    if name == 'PostToolUse' and state is previous:
+        state = state.copy()
+        for key in ('hist', 'pending', 'writes', 'db', 'db_runs'):
+            if key in state:
+                state[key] = state[key].copy()
     skills = set(state.get('skills', []))
     docs = set(state.get('docs', []))
     hist = state['hist']
     out = {}
-    tool, args = tool_call(event)
-    text = '\n'.join(strings(args))
     if name == 'PostToolUse':
         import ace_hints
-        from ace_db_guard import sql_calls
+        tool, args = tool_call(event)
+        text = '\n'.join(strings(args))
         before = state.get('pending', {}).pop(event['toolCall'].get('id'), {}) if tool in AG_WRITES else {}
         hint = ace_hints.tool_hint({'tool_name': tool, 'error': event.get('error')})
         if hint:
             state['tool_hint'] = hint
         if event.get('error'):
-            save(event, state)
+            if state != previous:
+                save(event, state)
             return {}
-        if is_subagent(event):
+        if ace_hosts.child_context(event):
             state['subagent'] = True
         result = tool_result(event)
         ok = ace_hosts.result_ok(result)  # no result field = nothing seen: never evidence
-        if ok is True and tool in ace_hosts.SHELL_TOOLS and ace_hosts.SHELL_CHANGE.search(text):
-            state['shell_acted'] = True
-        if ok is True and (ace_hosts.DELEGATE_TOOL.search(tool) or (
-                tool in ace_hosts.SHELL_TOOLS and ace_hosts.DELEGATE_SHELL.search(text))):
-            state['delegated'] = True  # a subagent, or a shell command that runs a dispatch piece
+        evidence = Turn()
+        evidence.add_tool(tool, text, ok, ag=True)
+        for key in ('shell_acted', 'delegated'):
+            if getattr(evidence, key):
+                state[key] = True
         docs_prior = sorted(docs)
-        skills |= skills_in(text, work_folder(event))
-        docs |= docs_in(text, work_folder(event))
+        roots = {}
+        skills |= skills_in(text, work_folder(event), roots)
+        docs |= docs_in(text, work_folder(event), roots)
         target = write_path(event, args) if tool in AG_WRITES | {'read_file', 'view_file'} else None
         source_write = (tool in AG_WRITES and isinstance(target, str) and target.lower().endswith(('.sql', '.cs'))) or (
             tool == 'run_command' and ace_hosts.SHELL_WRITE.search(args.get('CommandLine') or ''))
@@ -301,10 +284,14 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
                                     'original': before.get('original'), 'added': before.get('added', False),
                                     'whole': whole, 'ok': ace_hosts.write_ok(result)})
             hist['files'] = [f for f in hist.get('files') or [] if f != target][-40:] + [target]
-        elif tool == 'run_command' and not args.get('IsDaemon') and ace_hints.SHELL_EDIT.search(
+        elif tool == 'run_command' and not args.get('IsDaemon') and ace_hosts.SHELL_EDIT.search(
                 args.get('CommandLine') or ''):
             state['shell_edit'] = True
-        for query, _, _ in sql_calls({'tool_name': tool, 'tool_input': args, 'cwd': work_folder(event)}):
+        calls = ()
+        if ace_hosts.may_query(tool):
+            from ace_db_guard import sql_calls
+            calls = sql_calls({'tool_name': tool, 'tool_input': args, 'cwd': work_folder(event)})
+        for query, _, _ in calls:
             if not isinstance(query, str):
                 continue
             state['db'].append(query[:20000])
@@ -331,18 +318,17 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
             turn.db = list(state['db'])
             # an older state without results saw no output: not evidence
             turn.db_runs = list(state.get('db_runs') or [{'query': q, 'ok': None} for q in turn.db])
-            turn.finals = [final_text(event)]
-            turn.answers = answer_texts(event)
-            turn.subagent = is_subagent(event) or bool(state.get('subagent'))
+            final, turn.answers = replies(event)
+            turn.finals = [final]
+            turn.subagent = ace_hosts.child_context(event) or bool(state.get('subagent'))
             turn.shell_acted, turn.delegated = bool(state.get('shell_acted')), bool(state.get('delegated'))
             finish_originals(turn)
             reasons = analyze(turn)
             notes = report_notes(turn)
             if reasons:
                 state['blocked'] = True
-                import ace_stop_check
                 out = {'decision': 'continue',
-                       'reason': '[ACE] ' + '\n\n'.join(reasons + notes) + ace_stop_check.AFTER_BLOCK}
+                       'reason': '[ACE] ' + '\n\n'.join(reasons + notes) + ace_io.AFTER_BLOCK}
             elif notes:
                 # Stop only supports instructions that continue the turn, not informational notes.
                 state['stop_notes'] = notes
@@ -350,22 +336,17 @@ def antigravity(name, event, analyze, report_notes=lambda turn: []):
             state['completed'] = True
     state['skills'] = sorted(skills)
     state['docs'] = sorted(docs)
-    save(event, state)
+    if name != 'PostToolUse' or state != previous:
+        save(event, state)
     return out
 
 
-def work_folder(event):
-    paths = event.get('workspacePaths') if isinstance(event.get('workspacePaths'), list) else []
-    return str(paths[0] if paths else event.get('cwd') or '')
-
-
 def save_work_state(event, hist):
-    """Same file as ace_state.py PreCompact (~/.claude/ace/state/<folder key>.md). Antigravity has no compaction
-    event, so it is written at every Stop from what PostToolUse saw (user requests, files, SPs)."""
-    import ace_state
+    """AG has no PreCompact, so save the history at Stop."""
     folder = work_folder(event)
     if not folder:
         return
+    import ace_state
     text = ace_state.render(folder, (hist.get('users') or [])[-8:], hist.get('files') or [], hist.get('procs') or [],
                             host='Antigravity')
     os.makedirs(ace_state.STATE_DIR, exist_ok=True)

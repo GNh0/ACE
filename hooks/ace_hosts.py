@@ -1,40 +1,43 @@
-"""Claude Code and Codex adapters for ace_stop_check.py (Antigravity: ace_antigravity.py): one Turn per stop.
-
-Turn = skills used in the session, files written in the current turn (path, written text, original if it can be
-rebuilt), DB tool inputs of the turn, and the final assistant messages. Standard library only.
-"""
-import difflib
+"""Claude and Codex transcript events, turn evidence and patch recovery."""
+from collections import namedtuple
 import json
 import os
 import re
+import ace_io
 
-DOC_PATH = re.compile(r'[\\/]skills[\\/]+(work|sql|csharp|pb|erp|review)[\\/]+references[\\/]'
-                      r'|[\\/]ace[\\/]+lessons[\\/]+(work|sql|csharp|pb|erp)\.md', re.I)
-
-
-# Inside the ACE plugin folder itself a rule file is often opened by a relative path (`Get-Content
-# skills/work/SKILL.md`); only there does a bare `skills/<name>/` path name an ACE skill.
-REL_SKILL = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp|review)[\\/]+'
-                       r'(?:SKILL\.md|references[\\/])', re.I)
-REL_DOC = re.compile(r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/](work|sql|csharp|pb|erp|review)[\\/]+'
-                     r'references[\\/]', re.I)
+SKILL = r'(work|sql|csharp|pb|erp|review)'
+REFERENCE = r'references[\\/](?![\\/]*lessons(?:-checked)?\.md\b)'
+DOC_PATH = re.compile(r'[\\/]skills[\\/]+' + SKILL + r'[\\/]+' + REFERENCE, re.I)
+# A bare skills/<name> path is ACE's only inside the plugin folder.
+RELATIVE = r'(?<![\w.\\/-])(?:\.[\\/])?skills[\\/]' + SKILL + r'[\\/]+'
+REL_SKILL = re.compile(RELATIVE + r'(?:SKILL\.md|' + REFERENCE + ')', re.I)
+REL_DOC = re.compile(RELATIVE + REFERENCE, re.I)
 
 
 def ace_root(cwd):
-    """True when cwd is an ACE plugin folder (relative skill paths resolve to ACE's own rule files)."""
     return bool(cwd) and os.path.isfile(os.path.join(cwd, 'hooks', 'ace_stop_check.py')) \
         and os.path.isfile(os.path.join(cwd, 'skills', 'work', 'SKILL.md'))
 
 
-def docs_in(text, cwd=None):
-    found = {(m.group(1) or m.group(2)).lower() for m in DOC_PATH.finditer(text or '')}
-    if ace_root(cwd):
+def relative_skill(text, cwd, roots):
+    if 'skills' not in (text or '').lower():
+        return False
+    if roots is None:
+        return ace_root(cwd)
+    if cwd not in roots:
+        roots[cwd] = ace_root(cwd)
+    return roots[cwd]
+
+
+def docs_in(text, cwd=None, roots=None):
+    found = {m.group(1).lower() for m in DOC_PATH.finditer(text or '')}
+    if relative_skill(text, cwd, roots):
         found |= {m.group(1).lower() for m in REL_DOC.finditer(text or '')}
     return found
 
 
-SKILL_PATH = re.compile(r'[\\/]ace[\\/](?:[^\s\'"`<>|]*?[\\/])?skills[\\/](work|sql|csharp|pb|erp|review)(?=[\\/\'"`\s]|$)',
-                        re.I)
+SKILL_PATH = re.compile(r'[\\/]ace[\\/](?:[^\s\'"`<>|]*?[\\/])?skills[\\/]' + SKILL +
+                        r'(?![\\/]+references[\\/]+lessons(?:-checked)?\.md\b)(?=[\\/\'"`\s]|$)', re.I)
 NOT_USER = re.compile(r'^\s*(<|\[dispatch|\[ACE|# AGENTS\.md instructions|The following is the Codex agent history)', re.I)
 JS_CONST = re.compile(r'\b(?:const|let|var)\s+(\w+)\s*=\s*(["\'`])((?:\\.|(?!\2).)*?)\2', re.S)
 PATCH = re.compile(r'\*\*\* Begin Patch(.*?)\*\*\* End Patch', re.S)
@@ -78,6 +81,25 @@ WRITE_FAILED = re.compile(r'verification failed|failed to apply|^error:|"?(?:exi
                           r'|^PreToolUse:\S+ hook error|\bblocked by (?:a |the )?(?:PreToolUse )?hook', re.I | re.M)
 
 
+def child_context(data):
+    """A subagent / worker event: its prompt was written by an agent, never by the user."""
+    for k, v in data.items():
+        field = k.lower().replace('_', '')
+        if field in ('agentid', 'subagentid', 'parentthreadid', 'parentconversationid', 'issidechain', 'issubagent') \
+                and v:
+            return True
+        if field in ('agenttype', 'source') and re.search('subagent|sidechain|worker', str(v), re.I):
+            return True
+    return False
+
+
+def may_query(name):
+    # Broad prefilter only: the guard still decides which shell and MCP variants count.
+    lower = name.lower()
+    return ('mssql' in lower or SQL_TOOLS.search(name) or lower.split('.')[-1] in SHELL_TOOLS
+            or lower.split('__')[-1] in SHELL_TOOLS)
+
+
 def result_ok(text, is_error=False):
     """True: the tool answered without an error; False: it failed; None: no result was seen."""
     if text is None:
@@ -106,7 +128,7 @@ class Turn:
         self.shell_acted = False  # a shell command that may change a file came back without an error
         self.delegated = False    # a delegation (subagent, workflow) came back without an error
         self.shell_writes = False
-        self.docs = set()  # ACE skills whose references/lessons were opened in the session
+        self.docs = set()  # ACE skills whose references were opened in the session
         self.request = ''
         self.caller_paths = []
         self.notes = []
@@ -124,11 +146,11 @@ class Turn:
                 self.db.append(q)
                 self.db_runs.append({'query': q, 'ok': ok})
 
-    def add_tool(self, name, text, ok):
+    def add_tool(self, name, text, ok, ag=False):
         """Only what the report check needs: did a shell write or a delegation come back without an error."""
         if ok is not True:
             return
-        short = (name or '').lower().rsplit('.', 1)[-1]
+        short = name if ag else (name or '').lower().rsplit('.', 1)[-1]
         if short in SHELL_TOOLS and SHELL_CHANGE.search(text or ''):
             self.shell_acted = True
         if DELEGATE_TOOL.search(name or '') or (short in SHELL_TOOLS and DELEGATE_SHELL.search(text or '')):
@@ -155,7 +177,6 @@ def unquoted(text):
 
 
 def user_message(d):
-    """Text of a real user message, not host output or a tool response."""
     if isinstance(d.get('message'), dict) and _claude_real_user(d):
         c = d['message'].get('content')
         return c if isinstance(c, str) else ' '.join(
@@ -169,7 +190,6 @@ def user_message(d):
 
 
 def assistant_text(d):
-    """Visible text of an assistant message (Claude or Codex transcript record), '' otherwise."""
     m = d.get('message')
     if isinstance(m, dict) and d.get('type') == 'assistant' and m.get('role', 'assistant') == 'assistant':
         c = m.get('content')
@@ -182,9 +202,9 @@ def assistant_text(d):
     return ''
 
 
-def skills_in(text, cwd=None):
+def skills_in(text, cwd=None, roots=None):
     found = {m.group(1).lower() for m in SKILL_PATH.finditer(text or '')}
-    if ace_root(cwd):
+    if relative_skill(text, cwd, roots):
         found |= {m.group(1).lower() for m in REL_SKILL.finditer(text or '')}
     return found
 
@@ -195,22 +215,8 @@ def read_jsonl(path, strict=False):
         f = zstd.open(path, 'rt', encoding='utf-8')
     else:
         f = open(path, encoding='utf-8')
-    out = []
     with f:
-        for line in f:
-            if not line.strip():
-                continue
-            try:
-                d = json.loads(line)
-            except ValueError:
-                if strict:
-                    raise
-                continue
-            if isinstance(d, dict):
-                out.append(d)
-            elif strict:
-                raise ValueError('expected a transcript record')
-    return out
+        return ace_io.records(f, strict)
 
 
 def detect_host(records):
@@ -240,7 +246,6 @@ def _subst(text, consts):
 
 
 def patches_in(text):
-    """Every file block of every `*** Begin Patch` in a tool input (raw patch, JSON arguments or exec JS code)."""
     if not text or '*** Begin Patch' not in text:
         return []
     consts, out = _js_consts(text), []
@@ -256,23 +261,29 @@ QUOTED = re.compile(r'[\'"`]([^\'"`\n$]{1,260})[\'"`]')
 
 
 def mentioned_files(text, cwd):
-    """Existing .sql/.cs files named by quoted literals in a tool input (shell writes such as WriteAllText):
-    a path, or a bare file name joined with a quoted directory of the same input."""
+    """Quoted bare filenames can be relative to a quoted folder in the same call."""
     lits = [x.strip() for x in QUOTED.findall(_subst(text, _js_consts(text)))]
+    lits = [x for x in lits if len(x) > 2]
+    if not any(x.lower().endswith(('.sql', '.cs')) for x in lits):
+        return set()
     base = cwd or os.getcwd()
-    full = [os.path.normpath(x if os.path.isabs(x) else os.path.join(base, x)) for x in lits if 2 < len(x)]
-    dirs = [p for p in full if os.path.isdir(p)][:20]
+    full = [os.path.normpath(x if os.path.isabs(x) else os.path.join(base, x)) for x in lits]
+    dirs = None
     out = set()
-    for lit, p in zip([x for x in lits if 2 < len(x)], full):
+    for lit, p in zip(lits, full):
         if not lit.lower().endswith(('.sql', '.cs')):
             continue
-        tries = [p] if re.search(r'[\\/]', lit) else [p] + [os.path.join(d, lit) for d in dirs]
+        tries = [p]
+        if not re.search(r'[\\/]', lit):
+            if dirs is None:
+                from itertools import islice
+                dirs = list(islice(filter(os.path.isdir, full), 20))
+            tries.extend(os.path.join(d, lit) for d in dirs)
         out.update(t for t in tries if os.path.isfile(t))
     return out
 
 
 def changed_since(path, since, text):
-    """Replaceable (tests): did this turn change the file?"""
     return since is not None and os.path.getmtime(path) >= since - 1
 
 
@@ -339,7 +350,6 @@ def read_file(path):
 
 
 def finish_originals(turn, read=read_file):
-    """Group a turn's patch writes per file and rebuild each file's text before the turn."""
     merged = {}
     for w in turn.writes:
         if not w['path']:
@@ -378,14 +388,6 @@ def _claude_real_user(d):
     return False
 
 
-def _claude_uses(entries):
-    for d in entries:
-        c = d['message'].get('content') if d.get('type') == 'assistant' else None
-        for x in c if isinstance(c, list) else []:
-            if isinstance(x, dict) and x.get('type') == 'tool_use' and isinstance(x.get('input'), dict):
-                yield x.get('name') or '', x['input']
-
-
 def undo_structured_patch(text, patch_groups):
     """Undo Claude's numbered hunks using exact line ranges, never the first textual match."""
     if text is None:
@@ -422,6 +424,7 @@ def undo_structured_patch(text, patch_groups):
 
 def hunk_lines(text, write):
     """Proven changed lines when the original cannot be recovered. No unique match means no evidence."""
+    import difflib
     lines = text.split('\n')
     changed = set()
     for old, new in write.get('hunks', []):
@@ -447,36 +450,188 @@ def source_path(path, cwd):
     return os.path.normpath(os.path.join(cwd, path)) if cwd and not os.path.isabs(path) else path
 
 
-def claude_turn(records, event):
-    from ace_db_guard import sql_calls
-    entries = [d for d in records if d.get('type') in ('user', 'assistant') and isinstance(d.get('message'), dict)]
-    turn = Turn()
-    for name, inp in _claude_uses(entries):
-        skill = str(inp.get('skill', '')).lower() if name == 'Skill' else ''
-        if skill.startswith(('ace:', 'ace/')):
-            turn.skills.add(skill[4:])
-        turn.skills |= skills_in(' '.join(strings(inp)), event.get('cwd'))
-        turn.docs |= docs_in(' '.join(strings(inp)), event.get('cwd'))
-        path = str(inp.get('file_path') or '')
-        if name == 'Read' and path.lower().endswith('.cs'):
-            turn.caller_paths.append(source_path(path, event.get('cwd')))
-    start = max([i for i, d in enumerate(entries) if _claude_real_user(d)] or [0])
-    window = entries[start:]
-    turn.request = user_message(entries[start]) if entries else ''
-    # rule documents opened before this turn's first .sql/.cs write (reading them only afterwards does not count)
-    before, first_write = set(), False
-    for i, d in enumerate(entries):
-        for name, inp in _claude_uses([d]):
-            p = str(inp.get('file_path', '')).lower()
-            if i >= start and name in ('Write', 'Edit', 'MultiEdit') and p.endswith(('.sql', '.cs')):
-                first_write = True
-                break
-            before |= docs_in(' '.join(strings(inp)), event.get('cwd'))
-        if first_write:
-            break
+Call = namedtuple('Call', 'index id name inp text codex')
+Result = namedtuple('Result', 'index id text error raw codex')
+
+
+def events(records, start=0, results=True):
+    """Ordered calls and results. Keep missing ids distinct from successful results."""
+    for i in range(start, len(records)):
+        d = records[i]
+        kind = d.get('type')
+        if kind == 'response_item' and isinstance(d.get('payload'), dict):
+            p = d['payload']
+            call = _codex_call(p)
+            if call:
+                name, text, inp = call
+                yield Call(i, p.get('call_id'), name, inp, text, True)
+            elif results and p.get('type') in ('function_call_output', 'custom_tool_call_output'):
+                raw = p.get('output')
+                text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+                yield Result(i, p.get('call_id'), text, bool(p.get('is_error')), raw, True)
+        elif kind in ('assistant', 'user') and isinstance(d.get('message'), dict):
+            content = d['message'].get('content')
+            for x in content if isinstance(content, list) else ():
+                if not isinstance(x, dict):
+                    continue
+                inp = x.get('input')
+                if kind == 'assistant' and x.get('type') == 'tool_use' and isinstance(inp, dict):
+                    yield Call(i, x.get('id'), x.get('name') or '', inp, ' '.join(strings(inp)), False)
+                elif results and kind == 'user' and x.get('type') == 'tool_result':
+                    raw = x.get('content')
+                    yield Result(i, x.get('tool_use_id'), ' '.join(strings(raw)), bool(x.get('is_error')), raw, False)
+
+
+def call_skills(call, cwd, roots=None):
+    found = skills_in(call.text, cwd, roots)
+    if not call.codex and call.name == 'Skill':
+        name = str(call.inp.get('skill', '')).lower()
+        if name.startswith(('ace:', 'ace/')):
+            found.add(name[4:])
+    return found
+
+
+def turn_calls(records, event, turn, codex, db_only):
+    """Index results before judging calls. Session reads and this turn's writes have different boundaries."""
+    cwd, start, by_id, last = event.get('cwd'), None, None, 0
+    contexts, roots = [], {}
+    for i, d in enumerate(records):
+        if not codex:
+            if isinstance(d.get('message'), dict) and _claude_real_user(d):
+                last = i
+            continue
+        kind = d.get('type')
+        p = d.get('payload') if isinstance(d.get('payload'), dict) else {}
+        if (kind == 'session_meta' and not cwd) or (kind == 'turn_context' and p.get('cwd')):
+            cwd = p.get('cwd')
+            contexts.append((i, cwd))
+        elif kind == 'event_msg' and p.get('type') == 'task_started':
+            start = i
+            if event.get('turn_id') and p.get('turn_id') == event['turn_id']:
+                by_id = i
+        elif kind == 'response_item' and p.get('type') == 'message' and p.get('role') == 'user' and _codex_user(p):
+            last = i
+    start = by_id if by_id is not None else (start if start is not None else last)
+    if start <= last < len(records):
+        turn.request = user_message(records[last])
+    calls, results = [], {}
+    before, writing = set(), False
+    folder = event.get('cwd')
+    contexts.reverse()  # match each skill read to the cwd active when it occurred
+    for c in events(records, start if db_only else 0):
+        if c.codex != codex:
+            continue
+        if isinstance(c, Result):
+            if c.index >= start and c.id:
+                if db_only and (c.raw is None or not c.text.strip()):
+                    continue  # a result envelope without output cannot prove a definition read
+                results[c.id] = c.text, c.error
+            continue
+        current = c.index >= start
+        patches = patches_in(c.text) if current and codex and not db_only else []
+        if current:
+            calls.append((c, patches))
+        if db_only:
+            continue
+        while contexts and contexts[-1][0] <= c.index:
+            _, folder = contexts.pop()
+        turn.skills |= call_skills(c, folder, roots)
+        docs = docs_in(c.text, folder, roots)
+        turn.docs |= docs
+        if codex:
+            if re.search(r'\b(?:Get-Content|cat|ReadAllText|read_file)\b', c.text, re.I):
+                turn.caller_paths.extend(x for x in mentioned_files(c.text, folder) if x.lower().endswith('.cs'))
+            writing |= current and bool(SHELL_WRITE.search(c.text) or any(
+                (f['path'] or '').lower().endswith(('.sql', '.cs')) for f in patches))
+        else:
+            path = str(c.inp.get('file_path') or '')
+            if c.name == 'Read' and path.lower().endswith('.cs'):
+                turn.caller_paths.append(source_path(path, folder))
+            writing |= current and c.name in EDIT_TOOLS and path.lower().endswith(('.sql', '.cs'))
+        if not writing:
+            before |= docs if folder == cwd else docs_in(c.text, cwd, roots)
     turn.docs_before_write = before
+    return start, cwd, calls, results
+
+
+EDIT_TOOLS = ('Write', 'Edit', 'MultiEdit')
+
+
+def claude_turn(records, event, db_only=False):
+    return build_turn(records, event, False, db_only)
+
+
+def codex_turn(records, event, db_only=False):
+    return build_turn(records, event, True, db_only)
+
+
+def build_turn(records, event, codex, db_only):
+    turn = Turn()
+    start, cwd, calls, results = turn_calls(records, event, turn, codex, db_only)
+    shell, edits, seen = {}, {}, {}
+    for c, patches in calls:
+        name, inp, text = c.name, c.inp, c.text
+        out, error = results.get(c.id, (None, False))
+        ok = result_ok(out, error)
+        if may_query(name):
+            from ace_db_guard import sql_calls
+            data = {'tool_name': name, 'tool_input': inp, 'cwd': cwd}
+            turn.add_db((q for q, _, _ in sql_calls(data)), ok)
+        if db_only:
+            continue
+        turn.add_tool(name, text, ok)
+        if codex:
+            for f in patches:
+                path = source_path(f['path'], cwd) if f['path'] else None
+                turn.add_write(path, f['body'], added=f['added'], hunks=f['hunks'], ok=write_ok(out, error))
+            if re.search(r'WriteAllText|Set-Content|Out-File|Add-Content|Copy-Item|Move-Item', text):
+                for p in mentioned_files(text, cwd):
+                    shell.setdefault(os.path.normcase(p), (p, text))
+        elif name in ('Bash', 'PowerShell') and SHELL_WRITE.search(str(inp.get('command', ''))):
+            turn.shell_writes = True
+        elif name in EDIT_TOOLS and inp.get('file_path'):
+            path = str(inp['file_path'])
+            key = os.path.normcase(os.path.abspath(path))
+            body = ' '.join(strings({k: v for k, v in inp.items() if k != 'file_path'}))
+            edits[key] = edits.get(key, 0) + 1
+            applied = write_ok(out, error)
+            if key in seen:
+                w = seen[key]
+                w['body'] += '\n' + body
+                w['ok'] = merge_ok(w['ok'], applied)
+            elif len(turn.writes) < MAX_WRITES:
+                turn.add_write(path, body, ok=applied)
+                seen[key] = turn.writes[-1]
+    if db_only:
+        return turn
+    window = records[start:]
+    turn.finals.append(str(event.get('last_assistant_message') or ''))
+    final = ''
+    for d in window:
+        p = d.get('payload')
+        if codex and d.get('type') == 'event_msg' and isinstance(p, dict) and p.get('type') == 'task_complete':
+            final = p.get('last_agent_message') or final
+        if d.get('type') == ('response_item' if codex else 'assistant'):
+            text = assistant_text(d)
+            if text.strip():
+                turn.answers.append(text)
+                final = text
+    if final or codex:
+        turn.finals.append(final)
+    if codex:
+        p = window[0].get('payload') if window else None
+        since = p.get('started_at') if isinstance(p, dict) else None
+        known = {os.path.normcase(os.path.abspath(w['path'])) for w in turn.writes if w['path']}
+        for key, (path, text) in shell.items():
+            if key not in known and isinstance(since, (int, float)) and changed_since(path, since, text):
+                turn.add_write(path)
+        return finish_originals(turn)
+    turn.subagent = bool(event.get('agent_transcript_path') or event.get('agent_id'))
+    turn.finals += [str(c.inp.get('message', '')) for c, _ in calls if c.name == 'SubagentHandback'][-1:]
     originals, patched, patch_groups, created = {}, {}, {}, set()
     for d in window:
+        if d.get('type') not in ('user', 'assistant') or not isinstance(d.get('message'), dict):
+            continue
         r = d.get('toolUseResult')
         if not (isinstance(r, dict) and r.get('filePath')):
             continue
@@ -493,42 +648,11 @@ def claude_turn(records, event):
                      if isinstance(l, str) and l[:1] in '+-']
             n, acc = patched.get(key, (0, []))
             patched[key] = (n + 1, acc + lines)
-    texts = {}  # tool_use_id -> (result text, is_error)
-    for d in window:
-        c = d['message'].get('content') if d.get('type') == 'user' else None
-        for x in c if isinstance(c, list) else []:
-            if isinstance(x, dict) and x.get('type') == 'tool_result' and x.get('tool_use_id'):
-                texts[x['tool_use_id']] = (' '.join(strings(x.get('content'))), bool(x.get('is_error')))
-    ids = [x.get('id') for d in window if d.get('type') == 'assistant' and isinstance(d['message'].get('content'), list)
-           for x in d['message']['content'] if isinstance(x, dict) and x.get('type') == 'tool_use'
-           and isinstance(x.get('input'), dict)]
-    edits = {}
-    seen = set()
-    for (name, inp), tid in zip(_claude_uses(window), ids):
-        out, is_error = texts.get(tid, (None, False))
-        turn.add_tool(name, ' '.join(strings(inp)), result_ok(out, is_error))
-        p = str(inp.get('file_path', ''))
-        if name in ('Bash', 'PowerShell') and SHELL_WRITE.search(str(inp.get('command', ''))):
-            turn.shell_writes = True  # a file may have changed outside Write/Edit
-        if name in ('Write', 'Edit', 'MultiEdit') and p:
-            key = os.path.normcase(os.path.abspath(p))
-            orig = originals.get(key)
-            body = ' '.join(strings({k: v for k, v in inp.items() if k != 'file_path'}))
-            ok = write_ok(out, is_error)
-            edits[key] = edits.get(key, 0) + 1
-            if key in seen:
-                for w in turn.writes:
-                    if w['path'] and os.path.normcase(os.path.abspath(w['path'])) == key:
-                        w['body'] += '\n' + body
-                        w['ok'] = merge_ok(w['ok'], ok)
-                continue
-            seen.add(key)
-            turn.add_write(p, body, orig.replace('\r\n', '\n') if isinstance(orig, str) else None, ok=ok)
-        else:
-            turn.add_db([q for q, _, _ in sql_calls({'tool_name': name, 'tool_input': inp, 'cwd': event.get('cwd')})],
-                        result_ok(out, is_error))
     for w in turn.writes:  # the changed lines, only when every edit of the file reported its hunks
         key = os.path.normcase(os.path.abspath(w['path'])) if w['path'] else None
+        orig = originals.get(key)
+        if isinstance(orig, str):
+            w['original'] = orig.replace('\r\n', '\n')
         n, lines = patched.get(key, (0, None))
         if key in created:
             w['added'] = True
@@ -537,24 +661,6 @@ def claude_turn(records, event):
             if w['original'] is None:
                 w['numbered_hunks'] = patch_groups[key]
                 w['original'] = undo_structured_patch(read_file(w['path']), w['numbered_hunks'])
-    turn.subagent = bool(event.get('agent_transcript_path') or event.get('agent_id'))
-    for d in window:
-        if d.get('type') == 'assistant':
-            c = d['message'].get('content')
-            t = ' '.join(x.get('text', '') for x in c if isinstance(x, dict) and x.get('type') == 'text') \
-                if isinstance(c, list) else str(c or '')
-            if t.strip():
-                turn.answers.append(t)
-    turn.finals.append(str(event.get('last_assistant_message') or ''))
-    for d in reversed(window):
-        if d.get('type') == 'assistant':
-            c = d['message'].get('content')
-            t = ' '.join(x.get('text', '') for x in c if isinstance(x, dict) and x.get('type') == 'text') \
-                if isinstance(c, list) else str(c or '')
-            if t.strip():
-                turn.finals.append(t)
-                break
-    turn.finals += [str(inp.get('message', '')) for name, inp in _claude_uses(window) if name == 'SubagentHandback'][-1:]
     return turn
 
 
@@ -567,109 +673,22 @@ def _codex_user(p):
 
 
 def _codex_call(p):
-    """(name, text) of a tool call payload, or None."""
+    name = p.get('name') or ''
     kind = p.get('type')
-    if kind == 'custom_tool_call':
-        return p.get('name') or '', str(p.get('input') or '')
     if kind == 'function_call':
-        text = str(p.get('arguments') or '')
-        if text.lstrip().startswith('{'):
-            try:
-                text = '\n'.join(strings(json.loads(text)))
-            except ValueError:
-                pass
-        return p.get('name') or '', text
-    if kind == 'local_shell_call':
-        return 'shell', ' '.join(strings(p.get('action')))
-    return None
-
-
-def codex_turn(records, event):
-    from ace_db_guard import sql_calls
-    turn, cwd, start, by_id, last_user = Turn(), event.get('cwd'), None, None, 0
-    for i, d in enumerate(records):
-        t, p = d.get('type'), d.get('payload') if isinstance(d.get('payload'), dict) else {}
-        if t == 'session_meta' and not cwd:
-            cwd = p.get('cwd')
-        elif t == 'turn_context' and p.get('cwd'):
-            cwd = p['cwd']
-        elif t == 'event_msg' and p.get('type') == 'task_started':
-            start = i
-            if event.get('turn_id') and p.get('turn_id') == event['turn_id']:
-                by_id = i
-        elif t == 'response_item' and p.get('type') == 'message' and p.get('role') == 'user' and _codex_user(p):
-            last_user = i
-        elif t == 'response_item':
-            call = _codex_call(p)
-            if call:
-                turn.skills |= skills_in(call[1], cwd)
-                turn.docs |= docs_in(call[1], cwd)
-                if re.search(r'\b(?:Get-Content|cat|ReadAllText|read_file)\b', call[1], re.I):
-                    turn.caller_paths.extend(x for x in mentioned_files(call[1], cwd) if x.lower().endswith('.cs'))
-    start = by_id if by_id is not None else (start if start is not None else last_user)
-    # rule documents opened before this turn's first .sql/.cs write (reading them only afterwards does not count)
-    before = set()
-    for i, d in enumerate(records):
-        call = _codex_call(d['payload']) if d.get('type') == 'response_item' and isinstance(d.get('payload'), dict) else None
-        if not call:
-            continue
-        if i >= start and (SHELL_WRITE.search(call[1]) or any(
-                (f['path'] or '').lower().endswith(('.sql', '.cs')) for f in patches_in(call[1]))):
-            break
-        before |= docs_in(call[1], cwd)
-    turn.docs_before_write = before
-    if last_user < len(records) and last_user >= start:
-        turn.request = user_message(records[last_user])
-    p0 = records[start].get('payload') if start < len(records) and isinstance(records[start].get('payload'), dict) else {}
-    since = p0.get('started_at') if isinstance(p0.get('started_at'), (int, float)) else None
-    final, shell, texts, runs, patch_calls = None, {}, {}, [], {}
-    for d in records[start:]:
-        t, p = d.get('type'), d.get('payload') if isinstance(d.get('payload'), dict) else {}
-        if t == 'event_msg' and p.get('type') == 'task_complete' and p.get('last_agent_message'):
-            final = p['last_agent_message']
-        if t == 'response_item' and p.get('type') == 'message' and p.get('role') == 'assistant':
-            text = ' '.join(x.get('text', '') for x in p.get('content') or [] if isinstance(x, dict))
-            final = text if text.strip() else final
-            if text.strip():
-                turn.answers.append(text)
-        if t == 'response_item' and p.get('type') in ('function_call_output', 'custom_tool_call_output') \
-                and p.get('call_id'):
-            out = p.get('output')
-            texts[p['call_id']] = (out if isinstance(out, str) else json.dumps(out, ensure_ascii=False),
-                                   bool(p.get('is_error')))
-        call = _codex_call(p) if t == 'response_item' else None
-        if not call:
-            continue
-        name, text = call
-        for f in patches_in(text):
-            path = f['path']
-            if path and cwd and not os.path.isabs(path):
-                path = os.path.normpath(os.path.join(cwd, path))
-            before = len(turn.writes)
-            turn.add_write(path, f['body'], added=f['added'], hunks=f['hunks'])
-            if len(turn.writes) > before:
-                patch_calls[id(turn.writes[-1])] = p.get('call_id')
-        inp = text
-        if p.get('type') == 'function_call':
-            try:
-                inp = json.loads(p.get('arguments') or '{}')
-            except (TypeError, ValueError):
-                pass
-        runs.append((name, text, [q for q, _, _ in sql_calls({'tool_name': name, 'tool_input': inp, 'cwd': cwd})],
-                     p.get('call_id')))
-        if re.search(r'WriteAllText|Set-Content|Out-File|Add-Content|Copy-Item|Move-Item', text):
-            for p in mentioned_files(text, cwd):
-                shell.setdefault(os.path.normcase(p), (p, text))
-    for name, text, queries, call_id in runs:  # outputs come after their calls: judge once all are read
-        ok = result_ok(*texts[call_id]) if call_id in texts else None
-        turn.add_tool(name, text, ok)
-        turn.add_db(queries, ok)
-    for w in turn.writes:
-        if id(w) in patch_calls and patch_calls[id(w)] in texts:
-            w['ok'] = write_ok(*texts[patch_calls[id(w)]])
-    known = {os.path.normcase(os.path.abspath(w['path'])) for w in turn.writes if w['path']}
-    for key, (p, text) in shell.items():
-        if key not in known and changed_since(p, since, text):
-            turn.add_write(p)
-    turn.finals += [str(event.get('last_assistant_message') or ''), final or '']
-    return finish_originals(turn)
+        raw = p.get('arguments') or ''
+        text = str(raw)
+        try:
+            inp = json.loads(raw or '{}')
+        except (TypeError, ValueError):
+            inp = text
+        if isinstance(inp, dict) and text.lstrip().startswith('{'):
+            text = '\n'.join(strings(inp))
+        return name, text, inp
+    if kind == 'custom_tool_call':
+        text = str(p.get('input') or '')
+    elif kind == 'local_shell_call':
+        name, text = 'shell', ' '.join(strings(p.get('action')))
+    else:
+        return None
+    return name, text, text

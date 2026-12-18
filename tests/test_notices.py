@@ -1,5 +1,5 @@
 """Host parity and notices: rule documents read before the first write on Codex, the previous-change condition on
-Antigravity, review/sibling/type notices and the local-lessons count. Fake payloads only, no database."""
+Antigravity, review/sibling/type notices and the session corrections. Fake payloads only, no database."""
 import os
 from pathlib import Path
 import sys
@@ -37,13 +37,20 @@ def read_call(path):
 
 class CodexDocsBeforeWriteTests(unittest.TestCase):
     def test_a_rule_file_read_after_the_first_write_does_not_count(self):
-        lessons = 'C:/plugins/ace/skills/sql/references/lessons.md'
-        before = [user('fixture.sql 조건 고쳐'), read_call(lessons), patch_call('fixture.sql')]
-        after = [user('fixture.sql 조건 고쳐'), patch_call('fixture.sql'), read_call(lessons)]
+        style = 'C:/plugins/ace/skills/sql/references/style.md'
+        before = [user('fixture.sql 조건 고쳐'), read_call(style), patch_call('fixture.sql')]
+        after = [user('fixture.sql 조건 고쳐'), patch_call('fixture.sql'), read_call(style)]
         self.assertEqual(hosts.codex_turn(before, {'cwd': 'C:/work'}).docs_before_write, {'sql'})
         turn = hosts.codex_turn(after, {'cwd': 'C:/work'})
         self.assertEqual(turn.docs_before_write, set())
         self.assertIn('sql', turn.docs)
+
+
+    def test_obsolete_records_count_as_neither_skills_nor_docs(self):
+        for path in ('C:/plugins/ace/skills/sql/references/lessons.md', 'skills/sql/references/lessons-checked.md',
+                     'C:/Users/u/.claude/ace/lessons/sql.md'):
+            turn = hosts.codex_turn([read_call(path)], {'cwd': str(ROOT)})
+            self.assertEqual((turn.skills, turn.docs, turn.docs_before_write), (set(), set(), set()))
 
 
 class AntigravityPreviousChangeTests(unittest.TestCase):
@@ -101,23 +108,40 @@ class NoticeTests(unittest.TestCase):
         turn.answers = ['작업 유형: 지정 수정']
         self.assertEqual(stop.type_notes(turn, stop.doc_files(turn)), [])
 
-    def test_local_lessons_over_ten_entries_get_one_line(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(ace_state, 'LESSONS_DIR', folder):
-            (Path(folder) / 'sql.md').write_text('# SQL\n' + '## entry\n- Rule: x\n' * 11, encoding='utf-8')
-            (Path(folder) / 'work.md').write_text('# Work\n' + '### entry\n' * 3, encoding='utf-8')
-            self.assertIn('sql.md (11)', ace_state.lessons_notice())
-            self.assertNotIn('work.md', ace_state.lessons_notice())
+    def test_corrections_replace_count_and_keep_newest_whole_rules(self):
+        with patch.object(ace_state, 'LESSONS_DIR', str(self.dir)):
+            old = '### entry (2026-01-01, A)\n- Mistake: private\n- Rule: Keep\n  keys.\n- Scope: all\n- Evidence: private\n'
+            (self.dir / 'sql.md').write_text('# SQL\n' + old * 11, encoding='utf-8-sig')
+            text = ace_state.corrections()
+            self.assertEqual(text.count('- Keep keys. (2026-01-01, all)'), 11)
+            self.assertNotIn('private', text)
+            self.assertNotIn('consolidation', text)
+            (self.dir / 'work.md').write_text('- Keep ' + '가' * 1750 + ' (2026-10-01, all)\n', encoding='utf-8')
+            (self.dir / 'pb.md').write_text('- Keep names. (2026-11-01, A)\n', encoding='utf-8')
+            text = ace_state.corrections()
+            self.assertLessEqual(len(text), 2000)
+            self.assertIn('Keep names.', text.splitlines()[2])
+            self.assertEqual(text.count('가'), 1750)
+            self.assertEqual(text.count('Propose consolidation'), 1)
         with patch.object(ace_state, 'LESSONS_DIR', os.path.join(str(self.dir), 'missing')):
-            self.assertEqual(ace_state.lessons_notice(), '')
+            self.assertEqual(ace_state.corrections(), '')
 
-    def test_antigravity_session_start_has_the_lessons_notice(self):
+    def test_all_session_starts_deliver_the_same_corrections(self):
         import ace_ag_context
-        with tempfile.TemporaryDirectory() as folder, patch.object(ace_state, 'LESSONS_DIR', folder), \
-                patch.object(ace_state, 'STATE_DIR', folder):
-            (Path(folder) / 'sql.md').write_text('# SQL\n' + '## entry\n' * 11, encoding='utf-8')
-            self.assertIn('sql.md (11)', ace_ag_context.session_start({'cwd': folder})[0])
-            with patch.object(ag, 'work_folder', return_value=''):
-                self.assertIn('sql.md (11)', ace_ag_context.session_start({})[0])
+        with patch.object(ace_state, 'LESSONS_DIR', str(self.dir)), patch.object(ace_state, 'STATE_DIR', str(self.dir)):
+            rule = '- Keep names. (2026-11-01, A)'
+            (self.dir / 'erp.md').write_text(rule, encoding='utf-8')
+            (self.dir / 'other.md').write_text('- Ignore. (2026-12-01, all)', encoding='utf-8')
+            text = ace_state.bootstrap(str(self.dir))
+            self.assertIn(rule, text)
+            self.assertEqual(text.count('precedence 2'), 1)
+            self.assertNotIn('Ignore.', text)
+            for host in ('claude', 'codex'):
+                with patch('ace_io.event', return_value={'cwd': str(self.dir)}), patch('ace_io.context') as emit:
+                    ace_state.main(['SessionStart', '--host', host])
+                    emit.assert_called_once_with('SessionStart', text)
+            for event in ({'cwd': str(self.dir)}, {}):
+                self.assertEqual(ace_ag_context.session_start(event), [text])
 
     def test_saved_hash_from_the_verify_report_query(self):
         query = ("SELECT A.NAME\n     , CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', TRIM(CHAR(32) + CHAR(9) + CHAR(10)\n"
