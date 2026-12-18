@@ -16,37 +16,28 @@ def row(used):
     return {'status': 'ok', 'windows': [{'window': '5h', 'used_percent': used}]}
 
 
-def plan(*pieces, **kw):
-    return dict(kw, pieces=[dict(p) for p in pieces])
-
-
 class AutoReroute(unittest.TestCase):
-    def run_it(self, p, rows, me='claude'):
-        return D.auto_reroute(p, me, usage_rows=rows)
-
-    def test_full_antigravity_piece_moves_to_host_with_most_headroom(self):
-        p = plan({'id': 'a', 'host': 'agy', 'via': 'orca', 'tier': 2, 'model': 'gemini-4-neon-high'})
-        lines = self.run_it(p, [row(37), row(13), row(100)])
-        self.assertEqual(p['pieces'][0]['host'], 'codex')
-        self.assertEqual(p['pieces'][0]['via'], 'cli')
-        self.assertNotIn('model', p['pieces'][0])
-        self.assertIn('agy → codex', lines[0])
-
-    def test_fixed_pieces_stay(self):
-        p = plan({'id': 'x', 'host': 'agy', 'tier': 2, 'host_fixed': True})
-        self.assertEqual(self.run_it(p, [row(10), row(10), row(100)]), [])
-        self.assertEqual(p['pieces'][0]['host'], 'agy')
-
-    def test_unknown_usage_moves_only_tier_one_and_two(self):
-        p = plan({'id': 'hi', 'host': 'codex', 'tier': 1}, {'id': 'lo', 'host': 'codex', 'tier': 4})
-        self.run_it(p, [row(10), row(None), row(30)])
-        self.assertEqual([q['host'] for q in p['pieces']], ['agy', 'codex'])
-
-    def test_no_target_leaves_piece_and_says_so(self):
-        p = plan({'id': 'a', 'host': 'agy', 'tier': 3})
-        lines = self.run_it(p, [row(90), row(95), row(100)])
-        self.assertEqual(p['pieces'][0]['host'], 'agy')
-        self.assertIn('그대로', lines[0])
+    def test_routing(self):
+        agy = dict(id='a', host='agy', tier=2)
+        cases = [
+            ('most room', [dict(agy, via='orca', model='gemini-4-neon-high')], [37, 13, 100], ['codex']),
+            ('fixed', [dict(agy, id='x', host_fixed=True)], [10, 10, 100], ['agy']),
+            ('unknown', [dict(id='hi', host='codex', tier=1), dict(id='lo', host='codex', tier=4)],
+             [10, None, 30], ['agy', 'codex']),
+            ('no target', [dict(agy, tier=3)], [90, 95, 100], ['agy']),
+        ]
+        for name, pieces, used, expected in cases:
+            with self.subTest(name=name):
+                lines = D.auto_reroute({'pieces': pieces}, 'claude', usage_rows=list(map(row, used)))
+                self.assertEqual([p['host'] for p in pieces], expected)
+                if name == 'most room':
+                    self.assertEqual(pieces[0]['via'], 'cli')
+                    self.assertNotIn('model', pieces[0])
+                    self.assertIn('agy → codex', lines[0])
+                elif name == 'fixed':
+                    self.assertEqual(lines, [])
+                elif name == 'no target':
+                    self.assertIn('그대로', lines[0])
 
 
 if __name__ == '__main__':

@@ -1,14 +1,5 @@
 """Remaining subscription usage of Claude Code, Codex and Antigravity. Read-only, standard library only.
-
-  python -B usage.py [--json] [--host claude,codex,agy]   (local reads only; no model turn)
-
-- Claude Code: `claude -p "/usage"` (a local slash command: no model turn, no tokens) → 5-hour and weekly percent.
-- Codex: the last `rate_limits` event in the newest ~/.codex/sessions/<y>/<m>/<d>/*.jsonl that has one, plus
-  model / model_reasoning_effort from ~/.codex/config.toml (read only, never written).
-- Antigravity: `agy -p "/usage" --output-format json` (local slash command: no model turn) → remaining fraction per model group.
-
-Never opens auth.json, credential stores or tokens. A host that cannot be read reports status "unknown" with
-the reason. Every figure is normalised to `used_percent` (0-100) per window so hosts can be compared.
+See ../SKILL.md for routing.
 """
 import glob
 import json
@@ -20,6 +11,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
+from dispatch_io import header, load, row  # noqa: E402
 
 # agy.exe is ~240 MB; an antivirus scan can hold each start for minutes. Extra seconds for every agy call.
 AGY_START = int(os.environ.get('ACE_AGY_START', '240'))
@@ -41,12 +33,28 @@ def find_claude():
 
 
 def find_codex():
-    """Prefer the CLI bundled with the Codex app: the standalone one can fail on the app's config.toml."""
-    if os.environ.get('ACE_CODEX'):
-        return os.environ['ACE_CODEX']
-    hits = sorted(glob.glob(r'C:\Program Files\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe'),
-                  key=os.path.getmtime)
-    return hits[-1] if hits else shutil.which('codex')
+    """WindowsApps may be readable but deny CreateProcess. Probe without starting a turn."""
+    def candidates():
+        yield os.environ.get('ACE_CODEX')
+        apps = []
+        for path in glob.glob(r'C:\Program Files\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe'):
+            try:
+                apps.append((os.path.getmtime(path), path))
+            except OSError:
+                continue
+        for _, path in sorted(apps, reverse=True):
+            yield path
+        yield shutil.which('codex')
+
+    for exe in candidates():
+        if exe:
+            try:
+                _, _, rc, _ = run_tree([exe, '--version'], timeout=10)
+                if rc == 0:
+                    return exe
+            except OSError:
+                continue
+    return None
 
 
 def find_agy():
@@ -138,11 +146,11 @@ def run_tree(cmd, input_text=None, timeout=90, cwd=None, env=None):
     """subprocess.run with the child's whole process tree killed afterwards (also on timeout).
     Returns (stdout, stderr, returncode, timed_out)."""
     job = _Job()
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8', errors='replace',
-                         cwd=cwd, env=env)
-    job.add(p.pid)
     try:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8', errors='replace',
+                             cwd=cwd, env=env)
+        job.add(p.pid)
         out, err = p.communicate(input_text, timeout=timeout)
         return out, err, p.returncode, False
     except subprocess.TimeoutExpired:
@@ -154,30 +162,39 @@ def run_tree(cmd, input_text=None, timeout=90, cwd=None, env=None):
         job.close()
 
 
-class _Result:
-    def __init__(self, stdout, stderr, returncode):
-        self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
-
-
 def _run(cmd, env=None, timeout=90):
     out, err, rc, timed_out = run_tree(cmd, timeout=timeout, cwd=_quiet_dir(), env=env)
     if timed_out:
         raise subprocess.TimeoutExpired(cmd, timeout)
-    return _Result(out, err, rc)
+    return subprocess.CompletedProcess(cmd, rc, out, err)
 
 
 # ---------------------------------------------------------------- readers
 
-def claude_usage():
-    exe = find_claude()
+def _subscription(host, exe, env, windows, empty, extra=(), timeout=90):
+    def unknown(reason):
+        return {'host': host, 'status': 'unknown', 'reason': reason}
+
     if not exe:
-        return {'host': 'claude', 'status': 'unknown', 'reason': 'claude CLI not found'}
+        return unknown(host + ' CLI not found')
     try:
-        p = _run([exe, '-p', '/usage', '--output-format', 'json', '--strict-mcp-config',
-                  '--mcp-config', '{"mcpServers":{}}'], env=claude_env())
-        text = json.loads(p.stdout).get('result', '')
-    except Exception as e:  # noqa: BLE001
-        return {'host': 'claude', 'status': 'unknown', 'reason': 'claude -p /usage failed: %s' % e}
+        p = _run([exe, '-p', '/usage', '--output-format', 'json', *extra], env=env, timeout=timeout)
+        data = json.loads(p.stdout)
+        source = data.get('result', '') if host == 'claude' else ((data.get('command') or {}).get('data') or {}).get('groups') or []
+    except Exception as exc:
+        return unknown('%s -p /usage failed: %s' % (host, exc))
+    parsed = windows(source)
+    if not parsed:
+        return unknown('no %s in /usage output' % empty)
+    return {'host': host, 'status': 'ok', 'plan': 'subscription', 'windows': parsed}
+
+
+def claude_usage():
+    return _subscription('claude', find_claude(), claude_env(), _claude_windows, 'usage lines',
+                         ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'])
+
+
+def _claude_windows(text):
     windows = []
     for label, key in (('Current session', '5h'), ('Current week (all models)', 'weekly')):
         m = re.search(re.escape(label) + r':\s*(\d+(?:\.\d+)?)% used\W*resets ([^\n]+)', text)
@@ -187,9 +204,7 @@ def claude_usage():
         if m.group(1) != 'all models':
             windows.append({'window': 'weekly:' + m.group(1), 'used_percent': float(m.group(2)),
                             'resets': m.group(3).strip()})
-    if not windows:
-        return {'host': 'claude', 'status': 'unknown', 'reason': 'no usage lines in /usage output'}
-    return {'host': 'claude', 'status': 'ok', 'plan': 'subscription', 'windows': windows}
+    return windows
 
 
 def _toml_value(text, key):
@@ -197,9 +212,9 @@ def _toml_value(text, key):
     return m.group(1) if m else None
 
 
-def codex_usage(max_files=40):
-    home = os.path.join(os.path.expanduser('~'), '.codex')
-    out = {'host': 'codex', 'status': 'unknown'}
+def codex_settings():
+    home = os.path.expanduser('~/.codex')
+    out = {}
     try:
         with open(os.path.join(home, 'config.toml'), encoding='utf-8', errors='replace') as f:
             cfg = f.read()
@@ -207,8 +222,14 @@ def codex_usage(max_files=40):
         out['effort'] = _toml_value(cfg, 'model_reasoning_effort')
     except OSError:
         pass
-    files = sorted(glob.glob(os.path.join(home, 'sessions', '*', '*', '*', '*.jsonl')),
-                   key=os.path.getmtime, reverse=True)[:max_files]
+    return out
+
+
+def codex_usage(max_files=40):
+    import heapq
+    out = dict(codex_settings(), host='codex', status='unknown')
+    paths = glob.iglob(os.path.expanduser('~/.codex/sessions/*/*/*/*.jsonl'))
+    files = heapq.nlargest(max_files, paths, key=os.path.getmtime)
     for path in files:
         last = None
         try:
@@ -244,15 +265,10 @@ def codex_usage(max_files=40):
 
 
 def agy_usage():
-    exe = find_agy()
-    if not exe:
-        return {'host': 'agy', 'status': 'unknown', 'reason': 'agy CLI not found'}
-    try:
-        p = _run([exe, '-p', '/usage', '--output-format', 'json'], env=agy_env(), timeout=AGY_START + 60)
-        data = json.loads(p.stdout)
-        groups = ((data.get('command') or {}).get('data') or {}).get('groups') or []
-    except Exception as e:  # noqa: BLE001
-        return {'host': 'agy', 'status': 'unknown', 'reason': 'agy -p /usage failed: %s' % e}
+    return _subscription('agy', find_agy(), agy_env(), _agy_windows, 'quota groups', timeout=AGY_START + 60)
+
+
+def _agy_windows(groups):
     windows = []
     for g in groups:
         for b in g.get('buckets') or []:
@@ -261,9 +277,7 @@ def agy_usage():
                 continue
             windows.append({'window': '%s:%s' % (b.get('window'), g.get('name')),
                             'used_percent': round((1 - float(frac)) * 100, 1), 'resets': b.get('reset_time')})
-    if not windows:
-        return {'host': 'agy', 'status': 'unknown', 'reason': 'no quota groups in /usage output'}
-    return {'host': 'agy', 'status': 'ok', 'plan': 'subscription', 'windows': windows}
+    return windows
 
 
 CACHE = os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'dispatch', 'usage-%s.json')
@@ -284,8 +298,7 @@ def cached(reader, host):
                 pass
             return u
         try:
-            with open(path, encoding='utf-8') as f:
-                old = json.load(f)
+            old = load(path, encoding='utf-8')
             old.update(status='ok', cached=True, reason=u.get('reason'))
             return old
         except (OSError, ValueError):
@@ -311,14 +324,14 @@ def read_all(hosts=('claude', 'codex', 'agy')):
 
 
 def table(rows):
-    lines = ['| 호스트 | 상태 | 창 | 사용 % | 리셋 |', '| --- | --- | --- | --- | --- |']
+    lines = header(['호스트', '상태', '창', '사용 %', '리셋'])
     for u in rows:
         if u.get('status') != 'ok':
-            lines.append('| %s | unknown | - | - | %s |' % (u['host'], u.get('reason', '')))
+            lines.append(row(u['host'], 'unknown', '-', '-', u.get('reason', '')))
             continue
+        status = 'cached %s' % u.get('as_of') if u.get('cached') else 'ok'
         for w in u['windows']:
-            lines.append('| %s | %s | %s | %s | %s |' % (u['host'], 'cached %s' % u.get('as_of') if u.get('cached')
-                                                         else 'ok', w['window'], w['used_percent'], w.get('resets')))
+            lines.append(row(u['host'], status, w['window'], w['used_percent'], w.get('resets')))
         if u['host'] == 'codex':
             lines.append('| codex | 설정 | model=%s effort=%s | | as_of %s |'
                          % (u.get('model'), u.get('effort'), u.get('as_of')))
@@ -330,7 +343,10 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--host', default='claude,codex,agy')
-    a = ap.parse_args(argv)
+    return show(ap.parse_args(argv))
+
+
+def show(a):
     rows = read_all(tuple(h.strip() for h in a.host.split(',') if h.strip()))
     print(json.dumps(rows, ensure_ascii=False, indent=1) if a.json else table(rows))
     return 0

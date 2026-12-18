@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from contextlib import contextmanager
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -165,20 +167,79 @@ class TestWhoChanged(unittest.TestCase):
 
     def test_marked_run_folder_is_skipped_by_every_process(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with open(os.path.join(tmp, 'a.txt'), 'w', encoding='utf-8') as f:
-                f.write('a')
+            put(Path(tmp) / 'a.txt', 'a')
             other_out = os.path.join(tmp, 'runs', 'r1')
             with mock.patch.object(D, 'EXCLUDE', []):
                 D.exclude_out(other_out)  # another process marks its run folder
-            with open(os.path.join(other_out, 'results.json'), 'w', encoding='utf-8') as f:
-                f.write('{}')
-            with open(other_out + '.log', 'w', encoding='utf-8') as f:
-                f.write('log')
+            put(Path(other_out) / 'results.json', '{}')
+            put(other_out + '.log', 'log')
             with mock.patch.object(D, 'EXCLUDE', []):
                 self.assertEqual(sorted(D.snapshot(tmp)), ['a.txt'])
 
 
+def piece(folder, pid='p1', host='agy', tier=1, prompt='x', **options):
+    result = dict(id=pid, host=host, tier=tier, dir=folder, prompt=prompt, **options)
+    if 'files' not in options:
+        result['read_only'] = True
+    return result
+
+
+@contextmanager
+def workspace(folder):
+    old = os.getcwd()
+    try:
+        os.chdir(folder)
+        with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'orca'}):
+            yield
+    finally:
+        os.chdir(old)
+
+
+def put(path, data, bom=False):
+    text = data if isinstance(data, str) else json.dumps(data)
+    Path(path).write_text(text, encoding='utf-8-sig' if bom else 'utf-8')
+    return str(path)
+
+
+def session(sid, answer='완료', state='done'):
+    result = dict(state=state, lastAssistantMessage=answer)
+    if sid:
+        result['orcaSessionId'] = sid
+    return dict(ok=True, result=result)
+
+
+def launch_reply(sid):
+    launch = dict(outcome=dict(kind='structured', handle=sid), prompt=dict(outcome='journaled'))
+    return subprocess.CompletedProcess(['orca'], 0, json.dumps(dict(ok=True, result=dict(launch=launch))), '')
+
+
 class TestDispatchScopeAndAgy(unittest.TestCase):
+    def orca_case(self, tmp, run, pid='p1', body='check', framed=True):
+        self.out = Path(tmp) / '.dispatch' / run
+        self.folder = self.out / pid
+        self.folder.mkdir(parents=True)
+        self.piece = dict(id=pid, host='agy', via='orca', tier=1, model='gemini-4-carbon-high',
+                          dir=tmp, files=[], read_only=True)
+        D.exclude_out(str(self.out))
+        prompt = (D.framing(self.piece) if framed else '') + body
+        result = D.prepare_orca(self.piece, str(self.folder), prompt)
+        put(self.out / 'results.json', [result])
+        self.launch_args = argparse.Namespace(out=str(self.out), id=pid, again=False)
+        return result
+
+    def record_launch(self, sid, bom=False):
+        launch = dict(ok=True, session_id='orca_session_id:' + sid, error='')
+        put(self.folder / 'launch.json', launch, bom)
+        path = self.folder / 'pending.json'
+        pending = json.loads(path.read_text(encoding='utf-8'))
+        put(path, dict(pending, launch=launch))
+
+    def collect(self, report, session_file, dispatch=None):
+        args = argparse.Namespace(out=str(self.out), id=self.folder.name, final_file=report, dispatch=dispatch,
+                                  session_json=session_file, verify_orca=False, failed=None, again=False)
+        with mock.patch.object(D, 'ledger'), mock.patch.object(D, 'write_log', return_value=str(self.out / 'log.md')):
+            return D.cmd_collect(args)
+
     def setUp(self):
         self._orig_exclude = list(D.EXCLUDE)
 
@@ -197,22 +258,18 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
             plugin_dir = os.path.join(tmp, '.claude-plugin')
             os.makedirs(plugin_dir, exist_ok=True)
             plugin_file = os.path.join(plugin_dir, 'plugin.json')
-            with open(plugin_file, 'w', encoding='utf-8') as f:
-                f.write('{"version": "1.0"}\n')
+            put(plugin_file, '{"version": "1.0"}\n')
 
             out_dir = os.path.join(tmp, '.dispatch', 'run-7')
             os.makedirs(out_dir, exist_ok=True)
             sibling_log = out_dir + '.log'
-            with open(sibling_log, 'w', encoding='utf-8') as f:
-                f.write('initial log\n')
+            put(sibling_log, 'initial log\n')
 
             D.exclude_out(out_dir)
             before = D.snapshot(tmp)
 
-            with open(plugin_file, 'w', encoding='utf-8') as f:
-                f.write('{"version": "2.0"}\n')
-            with open(os.path.join(out_dir, 'summary.md'), 'w', encoding='utf-8') as f:
-                f.write('summary\n')
+            put(plugin_file, '{"version": "2.0"}\n')
+            put(Path(out_dir) / 'summary.md', 'summary\n')
             with open(sibling_log, 'a', encoding='utf-8') as f:
                 f.write('more log output\n')
 
@@ -231,83 +288,44 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
             self.assertEqual(res['tier'], 2)
 
     def test_agy_cli_refused_and_agy_orca_allowed_separately(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            old_cwd = os.getcwd()
-            os.chdir(tmp)
-            try:
-                with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'orca'}), \
-                        mock.patch.object(D, 'host_models', side_effect=fake_host_models):
-                    # agy + via: cli must be refused
-                    bad_plan = {
-                        'pieces': [{
-                            'id': 'p1', 'host': 'agy', 'via': 'cli', 'tier': 1, 'dir': tmp,
-                            'read_only': True, 'prompt': 'review',
-                        }]
-                    }
-                    probs = D.validate(bad_plan, 'claude')
-                    self.assertTrue(any('via' in p and 'Antigravity' in p for p in probs), probs)
-
-                    # Separate plans: read-only agy + via: orca allowed, editing agy + via: orca allowed
-                    ro_plan = {'pieces': [{'id': 'p-ro', 'host': 'agy', 'via': 'orca', 'tier': 1,
-                                           'dir': tmp, 'read_only': True, 'prompt': 'review'}]}
-                    ed_plan = {'pieces': [{'id': 'p-ed', 'host': 'agy', 'tier': 3,
-                                           'dir': tmp, 'files': ['.claude-plugin/plugin.json'], 'prompt': 'edit'}]}
-                    self.assertEqual(D.validate(ro_plan, 'claude'), [])
-                    self.assertEqual(D.validate(ed_plan, 'claude'), [])
-            finally:
-                os.chdir(old_cwd)
+        with tempfile.TemporaryDirectory() as tmp, workspace(tmp), mock.patch.object(D, 'host_models', fake_host_models):
+            probs = D.validate({'pieces': [piece(tmp, via='cli', prompt='review')]}, 'claude')
+            self.assertTrue(any('via' in p and 'Antigravity' in p for p in probs), probs)
+            for work in (piece(tmp, 'p-ro', via='orca', prompt='review'),
+                         piece(tmp, 'p-ed', tier=3, files=['.claude-plugin/plugin.json'], prompt='edit')):
+                with self.subTest(id=work['id']):
+                    self.assertEqual(D.validate({'pieces': [work]}, 'claude'), [])
 
     def test_read_only_orca_overlap_refused_and_never_masked_by_others(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            old_cwd = os.getcwd()
-            os.chdir(tmp)
-            try:
-                with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'orca'}), \
-                        mock.patch.object(D, 'host_models', side_effect=fake_host_models), \
-                        mock.patch.object(D.U, 'find_codex', return_value='codex'):
-                    mixed_plan = {
-                        'pieces': [
-                            {'id': 'p-ed', 'host': 'codex', 'tier': 2, 'dir': tmp,
-                             'files': ['A.md'], 'prompt': 'edit A'},
-                            {'id': 'p-ro', 'host': 'agy', 'via': 'orca', 'tier': 1, 'dir': tmp,
-                             'read_only': True, 'prompt': 'review only'},
-                        ]
-                    }
-                    probs = D.validate(mixed_plan, 'claude')
-                    self.assertTrue(any('p-ro' in p and 'p-ed' in p and 'read-only Orca' in p for p in probs), probs)
-
-                # Even if _others is populated on a read-only Orca piece, finish() never masks edits to A.md
-                pdir = os.path.join(tmp, 'out', 'p-ro')
-                os.makedirs(pdir, exist_ok=True)
-                piece = {'id': 'p-ro', 'host': 'agy', 'via': 'orca', 'tier': 1, 'dir': tmp,
-                         'files': [], 'read_only': True, '_others': ['A.md']}
-                changed = [{'file': 'A.md', 'change': 'modified', 'patch': '--- a/A.md\n+++ b/A.md\n'}]
-                with mock.patch.object(D, 'ledger'):
-                    res = D.finish(piece, pdir, 'prompt', changed, '', '', 'done', {}, 'gemini-4-carbon-high',
-                                   '', 0, False, 1.0, 'sid-ro')
-                self.assertEqual(res['status'], 'scope-review')  # flagged for the orchestrator, not hidden
-                self.assertEqual(res['outside_scope'], ['A.md'])
-            finally:
-                os.chdir(old_cwd)
+        with tempfile.TemporaryDirectory() as tmp, workspace(tmp), mock.patch.object(D, 'host_models', fake_host_models), \
+                mock.patch.object(D.U, 'find_codex', return_value='codex'):
+            edit = piece(tmp, 'p-ed', 'codex', 2, files=['A.md'], prompt='edit A')
+            ro = piece(tmp, 'p-ro', via='orca', prompt='review only')
+            probs = D.validate({'pieces': [edit, ro]}, 'claude')
+            self.assertTrue(any('p-ro' in p and 'p-ed' in p and 'read-only Orca' in p for p in probs), probs)
+            pdir = Path(tmp) / 'out' / 'p-ro'
+            pdir.mkdir(parents=True)
+            ro.update(files=[], _others=['A.md'])
+            changed = [TestWhoChanged.change('A.md')]
+            with mock.patch.object(D, 'ledger'):
+                res = D.finish(ro, str(pdir), 'prompt', changed, '', '', 'done', {}, 'gemini-4-carbon-high',
+                               '', 0, False, 1.0, 'sid-ro')
+            self.assertEqual(res['status'], 'scope-review')
+            self.assertEqual(res['outside_scope'], ['A.md'])
 
     def test_windows_orca_argument_passing_byte_identical(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake_exe = build_fake_orca_exe(tmp)
             if not fake_exe:
                 self.skipTest('no native compiler available to build fake_orca.exe')
-            out_dir = os.path.join(tmp, '.dispatch', 'run-win')
-            pdir = os.path.join(out_dir, 'p-agy')
-            os.makedirs(pdir, exist_ok=True)
             argv_out = os.path.join(tmp, 'argv.json')
             tricky_body = (
                 'Keep "only this" and {"host": "agy", "nested": ["a", "b"]}\n'
                 "Line 2 with 'single quotes' and $env:TEMP and C:\\path\\to\\file\\\n"
                 'Line 3: trailing quotes "end" and Korean 한글 점검\n'
             )
-            piece = {'id': 'p-agy', 'host': 'agy', 'via': 'orca', 'tier': 1,
-                     'model': 'gemini-4-carbon-high', 'dir': tmp, 'files': [], 'read_only': True}
-            D.exclude_out(out_dir)
-            res = D.prepare_orca(piece, pdir, D.framing(piece) + tricky_body)
+            res = self.orca_case(tmp, 'run-win', 'p-agy', tricky_body)
+            pdir = self.folder
             self.assertNotIn('Get-Content', res['orca'])
             self.assertNotIn('$(cat', res['orca'])
             self.assertIn('orca-launch', res['orca'])
@@ -379,71 +397,23 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
 
         # collect refuses empty report and non-done session JSON, accepts done + non-empty
         with tempfile.TemporaryDirectory() as tmp:
-            out_dir = os.path.join(tmp, '.dispatch', 'run-agy')
-            pdir = os.path.join(out_dir, 'ro-piece')
-            os.makedirs(pdir, exist_ok=True)
-            tracked = os.path.join(tmp, 'note.txt')
-            with open(tracked, 'w', encoding='utf-8') as f:
-                f.write('before\n')
-
-            piece = {'id': 'ro-piece', 'host': 'agy', 'via': 'orca', 'tier': 1, 'model': 'gemini-4-carbon-high',
-                     'dir': tmp, 'files': [], 'read_only': True}
-            D.exclude_out(out_dir)
-            res = D.prepare_orca(piece, pdir, D.framing(piece) + 'review only')
-            with open(os.path.join(out_dir, 'results.json'), 'w', encoding='utf-8') as f:
-                json.dump([res], f)
-
-            # Collect refuses missing launch record even with valid report and done JSON
-            report_file = os.path.join(out_dir, 'report.md')
-            with open(report_file, 'w', encoding='utf-8') as f:
-                f.write('검토 결과: 이상 없음\n')
-            done_json = os.path.join(out_dir, 'done.json')
-            with open(done_json, 'w', encoding='utf-8') as f:
-                json.dump({'id': 'rpc-req-1', 'ok': True, 'result': {
-                    'orcaSessionId': '123', 'state': 'done', 'lastAssistantMessage': '검토 완료'}}, f)
-            args_nolaunch = argparse.Namespace(out=out_dir, id='ro-piece', final_file=report_file,
-                                               dispatch='orca_session_id:123', session_json=done_json,
-                                               verify_orca=False, failed=None, again=False)
-            self.assertEqual(D.cmd_collect(args_nolaunch), 2)
-
-            # Write a valid launch record (as written by orca-launch)
-            with open(os.path.join(pdir, 'launch.json'), 'w', encoding='utf-8') as f:
-                json.dump({'ok': True, 'session_id': 'orca_session_id:123', 'error': ''}, f)
-            with open(os.path.join(pdir, 'pending.json'), encoding='utf-8') as f:
-                pend = json.load(f)
-            pend['launch'] = {'ok': True, 'session_id': 'orca_session_id:123', 'error': ''}
-            with open(os.path.join(pdir, 'pending.json'), 'w', encoding='utf-8') as f:
-                json.dump(pend, f)
-
-            empty_report = os.path.join(out_dir, 'empty.md')
-            with open(empty_report, 'w', encoding='utf-8') as f:
-                f.write('   \n\t\n')
-            args_empty = argparse.Namespace(out=out_dir, id='ro-piece', final_file=empty_report,
-                                            dispatch='orca_session_id:123', session_json=done_json,
-                                            verify_orca=False, failed=None, again=False)
-            self.assertEqual(D.cmd_collect(args_empty), 2)
-
-            working_json = os.path.join(out_dir, 'working.json')
-            with open(working_json, 'w', encoding='utf-8') as f:
-                json.dump({'ok': True, 'result': {
-                    'orcaSessionId': '123', 'state': 'working', 'lastAssistantMessage': 'partial'}}, f)
-            args_working = argparse.Namespace(out=out_dir, id='ro-piece', final_file=report_file,
-                                              dispatch='orca_session_id:123', session_json=working_json,
-                                              verify_orca=False, failed=None, again=False)
-            self.assertEqual(D.cmd_collect(args_working), 2)
-
-            # Simulate read-only agy touching a file + matching done session JSON -> collect flags it for review
-            with open(tracked, 'w', encoding='utf-8') as f:
-                f.write('modified!\n')
-            args_ok = argparse.Namespace(out=out_dir, id='ro-piece', final_file=report_file,
-                                         dispatch='orca_session_id:123', session_json=done_json,
-                                         verify_orca=False, failed=None, again=False)
-            with mock.patch.object(D, 'ledger'), mock.patch.object(D, 'write_log', return_value=os.path.join(out_dir, 'log.md')):
-                rc = D.cmd_collect(args_ok)
-            self.assertEqual(rc, 1)
-            with open(os.path.join(pdir, 'result.json'), encoding='utf-8') as f:
-                collected = json.load(f)
-            self.assertEqual(collected['status'], 'scope-review')  # an Orca chat leaves no edit events to attribute
+            tracked = Path(tmp) / 'note.txt'
+            put(tracked, 'before\n')
+            self.orca_case(tmp, 'run-agy', 'ro-piece', 'review only')
+            report = put(self.out / 'report.md', '검토 결과: 이상 없음\n')
+            done = put(self.out / 'done.json', dict(session('123', '검토 완료'), id='rpc-req-1'))
+            sid = 'orca_session_id:123'
+            self.assertEqual(self.collect(report, done, sid), 2)
+            self.record_launch('123')
+            empty = put(self.out / 'empty.md', '   \n\t\n')
+            working = put(self.out / 'working.json', session('123', 'partial', 'working'))
+            for file, state in ((empty, done), (report, working)):
+                with self.subTest(file=file, state=state):
+                    self.assertEqual(self.collect(file, state, sid), 2)
+            put(tracked, 'modified!\n')
+            self.assertEqual(self.collect(report, done, sid), 1)
+            collected = json.loads((self.folder / 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(collected['status'], 'scope-review')
             self.assertEqual(collected['outside_scope'], ['note.txt'])
 
     def test_needs_db_false_on_orca_brief(self):
@@ -465,80 +435,126 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
         self.assertNotIn('처리:', text)
 
     def test_tier_required_models_json_warning_unlisted_refusal_and_reports(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            old_cwd = os.getcwd()
-            os.chdir(tmp)
-            try:
-                mcfg = os.path.join(tmp, 'models.json')
-                with open(mcfg, 'w', encoding='utf-8') as f:
-                    json.dump({
-                        'agy': {'1': 'gemini-4-carbon-high', '2': 'gemini-4-neon-high',
-                                '3': 'gemini-4-hydrogen-medium', '4': 'gemini-4-hydrogen-low'},
-                        'codex': {'1': 'gpt-6.2-sol:xhigh', '2': 'gpt-6.2-sol:high',
-                                  '3': 'gpt-6.2-sol:medium', '4': 'gpt-6.2-sol:low'},
-                        'claude': {'1': 'claude-opus-5-5', '2': 'claude-opus-5-5',
-                                   '3': 'claude-sonnet-5-5', '4': 'claude-haiku-5-5'},
-                    }, f)
-                with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'orca', 'ACE_MODELS_JSON': mcfg}), \
-                        mock.patch.object(D, 'host_models', side_effect=fake_host_models), \
-                        mock.patch.object(D.U, 'find_codex', return_value='codex'), \
-                        mock.patch.object(D.U, 'find_claude', return_value='claude'):
-                    # Missing tier refused
-                    p_notier = {'pieces': [{'id': 'p1', 'host': 'codex', 'dir': tmp, 'files': ['a.py'], 'prompt': 'x'}]}
-                    self.assertTrue(any('tier' in x for x in D.validate(p_notier, 'claude')))
+        with tempfile.TemporaryDirectory() as tmp, workspace(tmp):
+            def tiers(*models):
+                return dict(zip('1234', models))
 
-                    # Invalid tier refused
-                    p_badtier = {'pieces': [{'id': 'p1', 'host': 'codex', 'tier': 5, 'dir': tmp, 'files': ['a.py'], 'prompt': 'x'}]}
-                    self.assertTrue(any('tier' in x for x in D.validate(p_badtier, 'claude')))
+            mcfg = put(Path(tmp) / 'models.json', {
+                'agy': tiers('gemini-4-carbon-high', 'gemini-4-neon-high', 'gemini-4-hydrogen-medium',
+                             'gemini-4-hydrogen-low'),
+                'codex': tiers(*('gpt-6.2-sol:' + e for e in ('xhigh', 'high', 'medium', 'low'))),
+                'claude': tiers('claude-opus-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'),
+            })
+            with mock.patch.dict(os.environ, {'ACE_MODELS_JSON': mcfg}), \
+                    mock.patch.object(D, 'host_models', fake_host_models), \
+                    mock.patch.object(D.U, 'find_codex', return_value='codex'), \
+                    mock.patch.object(D.U, 'find_claude', return_value='claude'):
+                cx = piece(tmp, 'p-cx', 'codex', 2, files=['a.py'])
+                for tier in (None, 5):
+                    invalid = dict(cx, id='p1', tier=tier)
+                    if tier is None:
+                        del invalid['tier']
+                    with self.subTest(tier=tier):
+                        self.assertTrue(any('tier' in x for x in D.validate({'pieces': [invalid]}, 'claude')))
+                ag = piece(tmp, 'p-ag', files=['b.py'], prompt='y')
+                warns = []
+                self.assertEqual(D.validate({'pieces': [cx, ag]}, 'claude', warnings=warns), [])
+                self.assertEqual(warns, [])
+                self.assertEqual(cx['model'], 'gpt-6.2-sol')
+                self.assertEqual(cx['effort'], 'high')
+                self.assertEqual(ag['model'], 'gemini-4-carbon-high')
+                explicit = piece(tmp, 'p-w', model='gemini-4-hydrogen-low')
+                self.assertEqual(D.validate({'pieces': [explicit]}, 'claude', warnings=warns), [])
+                self.assertEqual(len(warns), 1)
+                self.assertIn('disagrees with tier 1', warns[0])
+                missing = piece(tmp, 'p-u', tier=4, model='gemini-4-helium-low')
+                probs = D.validate({'pieces': [missing]}, 'claude')
+                self.assertTrue(any('not listed' in x for x in probs), probs)
 
-                    # Auto-fill model + effort from models.json
-                    p_auto = {'pieces': [
-                        {'id': 'p-cx', 'host': 'codex', 'tier': 2, 'dir': tmp, 'files': ['a.py'], 'prompt': 'x'},
-                        {'id': 'p-ag', 'host': 'agy', 'tier': 1, 'dir': tmp, 'files': ['b.py'], 'prompt': 'y'},
-                    ]}
-                    warns = []
-                    self.assertEqual(D.validate(p_auto, 'claude', warnings=warns), [])
-                    self.assertEqual(warns, [])
-                    self.assertEqual(p_auto['pieces'][0]['model'], 'gpt-6.2-sol')
-                    self.assertEqual(p_auto['pieces'][0]['effort'], 'high')
-                    self.assertEqual(p_auto['pieces'][1]['model'], 'gemini-4-carbon-high')
+            # Reports show tier and English agent-facing Orca instructions
+            res_sample = [{
+                'id': 'p-ag', 'task': 'demo', 'host': 'agy', 'via': 'orca', 'tier': 1,
+                'model': 'gemini-4-carbon-high', 'effort': 'high', 'dir': tmp, 'files': [],
+                'read_only': True, 'status': 'orca-pending', 'error': '', 'duration_s': 0,
+                'tokens': {},
+                'changed': [], 'outside_scope': [], 'review': 'pending', 'session_id': None,
+                'resume': '', 'prompt': 'hi', 'final': '', 'orca': 'python -B dispatch.py orca-launch out p-ag',
+            }]
+            s = D.summary('demo', res_sample, 'claude')
+            self.assertIn('| 티어 |', s)
+            self.assertIn('| T1 |', s)
+            self.assertIn('Pieces to start as Orca chats', s)
+            self.assertNotIn('Orca 채팅으로 시작할 조각', s)
+            lg = D.log_text(tmp, 'demo', res_sample, 'claude')
+            self.assertIn('- 티어: T1', lg)
 
-                    # Explicit model disagrees with tier -> allowed with warning
-                    p_warn = {'pieces': [
-                        {'id': 'p-w', 'host': 'agy', 'tier': 1, 'model': 'gemini-4-hydrogen-low',
-                         'dir': tmp, 'read_only': True, 'prompt': 'x'},
-                    ]}
-                    warns2 = []
-                    self.assertEqual(D.validate(p_warn, 'claude', warnings=warns2), [])
-                    self.assertEqual(len(warns2), 1)
-                    self.assertIn('disagrees with tier 1', warns2[0])
+    def test_usage_cache_and_table(self):
+        sample = {'host': 'claude', 'status': 'ok', 'as_of': '12:00',
+                  'windows': [{'window': '5h', 'used_percent': 20, 'resets': '13:00'}]}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(D.U, 'CACHE', os.path.join(tmp, '%s.json')):
+            read = D.U.cached(mock.Mock(side_effect=[sample, {'status': 'unknown', 'reason': 'offline'}]), 'claude')
+            self.assertEqual(read(), sample)
+            cached = read()
+            self.assertEqual(cached, dict(sample, cached=True, reason='offline'))
+            self.assertEqual(D.U.table([cached]).splitlines()[-1], '| claude | cached 12:00 | 5h | 20 | 13:00 |')
 
-                    # Model not listed by host -> refused
-                    p_unlisted = {'pieces': [
-                        {'id': 'p-u', 'host': 'agy', 'tier': 4, 'model': 'gemini-4-helium-low',
-                         'dir': tmp, 'read_only': True, 'prompt': 'x'},
-                    ]}
-                    probs_u = D.validate(p_unlisted, 'claude')
-                    self.assertTrue(any('not listed' in x for x in probs_u), probs_u)
+    def test_codex_skips_unstartable_candidate(self):
+        with mock.patch.dict(os.environ, ACE_CODEX=''), mock.patch.object(D.U.glob, 'glob', return_value=['app']), \
+                mock.patch.object(os.path, 'getmtime', return_value=1), \
+                mock.patch.object(D.U.shutil, 'which', return_value='path'), \
+                mock.patch.object(D.U, 'run_tree', side_effect=[PermissionError(5, 'denied'), ('v', '', 0, False)]) as run:
+            self.assertEqual(D.U.find_codex(), 'path')
+            self.assertEqual([c.args[0] for c in run.call_args_list], [['app', '--version'], ['path', '--version']])
 
-                    # Reports show tier and English agent-facing Orca instructions
-                    res_sample = [{
-                        'id': 'p-ag', 'task': 'demo', 'host': 'agy', 'via': 'orca', 'tier': 1,
-                        'model': 'gemini-4-carbon-high', 'effort': 'high', 'dir': tmp, 'files': [],
-                        'read_only': True, 'status': 'orca-pending', 'error': '', 'duration_s': 0,
-                        'tokens': {},
-                        'changed': [], 'outside_scope': [], 'review': 'pending', 'session_id': None,
-                        'resume': '', 'prompt': 'hi', 'final': '', 'orca': 'python -B dispatch.py orca-launch out p-ag',
-                    }]
-                    s = D.summary('demo', res_sample, 'claude')
-                    self.assertIn('| 티어 |', s)
-                    self.assertIn('| T1 |', s)
-                    self.assertIn('Pieces to start as Orca chats', s)
-                    self.assertNotIn('Orca 채팅으로 시작할 조각', s)
-                    lg = D.log_text(tmp, 'demo', res_sample, 'claude')
-                    self.assertIn('- 티어: T1', lg)
-            finally:
-                os.chdir(old_cwd)
+    def test_worker_start_failure_preserves_siblings(self):
+        def run(cmd, *args, **kwargs):
+            if cmd[0] == 'codex':
+                raise PermissionError(5, 'access denied')
+            return '{"type":"result","result":"done"}', '', 0, False
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, ACE_DISPATCH_CHILD='', ACE_TEST_NO_USAGE='1'), \
+                mock.patch.object(D, 'host_models', fake_host_models), mock.patch.object(D, 'whoami', return_value='agy'), \
+                mock.patch.object(D, 'orchestrator_context', return_value={}), mock.patch.object(D, 'ledger'), \
+                mock.patch.object(D, 'LOG_DIR', tmp), mock.patch.object(D, 'ACTIVE_DIR', os.path.join(tmp, 'active')), \
+                mock.patch.object(D.U, 'find_codex', return_value='codex') as find, \
+                mock.patch.object(D.U, 'find_claude', return_value='claude'), mock.patch.object(D.U, 'run_tree', run):
+            plan = put(Path(tmp) / 'plan.json', {'pieces': [piece(tmp, h, h, 2, model=m) for h, m in
+                                                           [('codex', 'gpt-6.2-sol'), ('claude', 'opus')]]})
+            out = Path(tmp) / 'out'
+            self.assertEqual(D.main(['run', plan, '--out', str(out)]), 1)
+            failed, done = json.loads((out / 'results.json').read_text(encoding='utf-8'))
+            self.assertEqual((failed['status'], done['status']), ('error', 'done'))
+            self.assertIn('access denied', failed['error'])
+            find.assert_called_once()
+
+    def test_job_closed_on_spawn_failure(self):
+        with mock.patch.object(D.U, '_Job') as job, mock.patch.object(D.subprocess, 'Popen', side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                D.U.run_tree(['fake'])
+            job.return_value.close.assert_called_once()
+
+    def test_worker_rules_on_every_transport(self):
+        base = Path(SCRIPTS).parent / 'base' / 'worker.md'
+        rules = base.read_text(encoding='utf-8').strip()
+        self.assertTrue(rules)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(D.U, 'find_codex', return_value='codex'), \
+                mock.patch.object(D.U, 'find_claude', return_value='claude'):
+            for host in ('claude', 'codex', 'agy'):
+                with self.subTest(host=host):
+                    work = piece(tmp, host, host, files=['a.py'], via='orca')
+                    folder = Path(tmp) / 'out' / host
+                    folder.mkdir(parents=True)
+                    D.exclude_out(str(folder.parent))
+                    D.prepare_orca(work, str(folder), 'task')
+                    self.assertTrue((folder / 'prompt.md').read_text(encoding='utf-8').startswith(
+                        '## Worker rules (ACE)\n\n' + rules + '\n\ntask'))
+                    if host == 'agy':
+                        continue
+                    cmd, _, _ = D.build(dict(work, via='cli'), 'task')
+                    if host == 'codex':
+                        self.assertIn("model_instructions_file='%s'" % base.as_posix(), cmd)
+                    else:
+                        self.assertEqual(cmd[cmd.index('--append-system-prompt') + 1], rules)
 
     def test_agy_build_blocked(self):
         with self.assertRaises(ValueError):
@@ -546,174 +562,61 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
 
     def test_collect_requires_launch_record_and_matching_done_session(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out_dir = os.path.join(tmp, '.dispatch', 'run-id')
-            pdir = os.path.join(out_dir, 'p1')
-            os.makedirs(pdir, exist_ok=True)
-            piece = {'id': 'p1', 'host': 'agy', 'via': 'orca', 'tier': 1,
-                     'model': 'gemini-4-carbon-high', 'dir': tmp, 'files': [], 'read_only': True}
-            D.exclude_out(out_dir)
-            res = D.prepare_orca(piece, pdir, D.framing(piece) + 'check')
-            with open(os.path.join(out_dir, 'results.json'), 'w', encoding='utf-8') as f:
-                json.dump([res], f)
-            report = os.path.join(out_dir, 'report.md')
-            with open(report, 'w', encoding='utf-8') as f:
-                f.write('검토 완료\n')
-
-            # 1) Missing launch record -> exit 2 even when done JSON exists
-            done_match = os.path.join(out_dir, 'done-match.json')
-            with open(done_match, 'w', encoding='utf-8') as f:
-                json.dump({'id': 'rpc-999', 'ok': True, 'result': {
-                    'orcaSessionId': 'sess-abc', 'state': 'done', 'lastAssistantMessage': '완료'}}, f)
-            self.assertEqual(D.cmd_collect(argparse.Namespace(
-                out=out_dir, id='p1', final_file=report, dispatch=None,
-                session_json=done_match, verify_orca=False, failed=None, again=False)), 2)
-
-            # Record successful launch for orca_session_id:sess-abc
-            with open(os.path.join(pdir, 'launch.json'), 'w', encoding='utf-8') as f:
-                json.dump({'ok': True, 'session_id': 'orca_session_id:sess-abc', 'error': ''}, f)
-            with open(os.path.join(pdir, 'pending.json'), encoding='utf-8') as f:
-                pend = json.load(f)
-            pend['launch'] = {'ok': True, 'session_id': 'orca_session_id:sess-abc', 'error': ''}
-            with open(os.path.join(pdir, 'pending.json'), 'w', encoding='utf-8') as f:
-                json.dump(pend, f)
-
-            # 2) Missing done verification (neither --session-json nor --verify-orca) -> exit 2
-            self.assertEqual(D.cmd_collect(argparse.Namespace(
-                out=out_dir, id='p1', final_file=report, dispatch=None,
-                session_json=None, verify_orca=False, failed=None, again=False)), 2)
-
-            # 3) Done JSON missing session id (only top-level RPC id) -> exit 2
-            done_nosid = os.path.join(out_dir, 'done-nosid.json')
-            with open(done_nosid, 'w', encoding='utf-8') as f:
-                json.dump({'id': 'sess-abc', 'ok': True, 'result': {
-                    'state': 'done', 'lastAssistantMessage': '완료'}}, f)
-            self.assertEqual(D.cmd_collect(argparse.Namespace(
-                out=out_dir, id='p1', final_file=report, dispatch=None,
-                session_json=done_nosid, verify_orca=False, failed=None, again=False)), 2)
-
-            # 4) Done JSON from a DIFFERENT session -> exit 2
-            done_other = os.path.join(out_dir, 'done-other.json')
-            with open(done_other, 'w', encoding='utf-8') as f:
-                json.dump({'ok': True, 'result': {
-                    'orcaSessionId': 'sess-other', 'state': 'done', 'lastAssistantMessage': '완료'}}, f)
-            self.assertEqual(D.cmd_collect(argparse.Namespace(
-                out=out_dir, id='p1', final_file=report, dispatch=None,
-                session_json=done_other, verify_orca=False, failed=None, again=False)), 2)
-
-            # 5) Mismatched --dispatch -> exit 2
-            self.assertEqual(D.cmd_collect(argparse.Namespace(
-                out=out_dir, id='p1', final_file=report, dispatch='orca_session_id:sess-other',
-                session_json=done_match, verify_orca=False, failed=None, again=False)), 2)
-
-            # 6) Matching launch record + matching done JSON -> exit 0
-            with mock.patch.object(D, 'ledger'), \
-                    mock.patch.object(D, 'write_log', return_value=os.path.join(out_dir, 'log.md')):
-                rc = D.cmd_collect(argparse.Namespace(
-                    out=out_dir, id='p1', final_file=report, dispatch=None,
-                    session_json=done_match, verify_orca=False, failed=None, again=False))
-            self.assertEqual(rc, 0)
+            self.orca_case(tmp, 'run-id')
+            report = put(self.out / 'report.md', '검토 완료\n')
+            done = put(self.out / 'done-match.json', dict(session('sess-abc'), id='rpc-999'))
+            self.assertEqual(self.collect(report, done), 2)
+            self.record_launch('sess-abc')
+            rpc = put(self.out / 'done-nosid.json', dict(session(None), id='sess-abc'))
+            other = put(self.out / 'done-other.json', session('sess-other'))
+            for state, dispatch in ((None, None), (rpc, None), (other, None), (done, 'orca_session_id:sess-other')):
+                with self.subTest(state=state, dispatch=dispatch):
+                    self.assertEqual(self.collect(report, state, dispatch), 2)
+            self.assertEqual(self.collect(report, done), 0)
 
     def test_orca_launch_reuses_successful_record_unless_again(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out_dir = os.path.join(tmp, '.dispatch', 'run-reuse')
-            pdir = os.path.join(out_dir, 'p1')
-            os.makedirs(pdir, exist_ok=True)
-            piece = {'id': 'p1', 'host': 'agy', 'via': 'orca', 'tier': 1,
-                     'model': 'gemini-4-carbon-high', 'dir': tmp, 'files': [], 'read_only': True}
-            D.exclude_out(out_dir)
-            D.prepare_orca(piece, pdir, D.framing(piece) + 'short brief')
-
-            replies = [
-                subprocess.CompletedProcess(['orca'], 0, json.dumps({
-                    'ok': True, 'result': {'launch': {
-                        'outcome': {'kind': 'structured', 'handle': 'orca_session_id:first-1'},
-                        'prompt': {'outcome': 'journaled'}}}}), ''),
-                subprocess.CompletedProcess(['orca'], 0, json.dumps({
-                    'ok': True, 'result': {'launch': {
-                        'outcome': {'kind': 'structured', 'handle': 'orca_session_id:second-2'},
-                        'prompt': {'outcome': 'journaled'}}}}), ''),
-            ]
+            self.orca_case(tmp, 'run-reuse', body='short brief', framed=False)
+            replies = [launch_reply('orca_session_id:' + sid) for sid in ('first-1', 'second-2')]
             with mock.patch.object(D.subprocess, 'run', side_effect=replies) as mrun:
-                rc1 = D.cmd_orca_launch(argparse.Namespace(out=out_dir, id='p1', again=False))
-                self.assertEqual(rc1, 0)
-                self.assertEqual(mrun.call_count, 1)
-
-                # Re-running without --again reuses existing record without invoking subprocess
-                rc2 = D.cmd_orca_launch(argparse.Namespace(out=out_dir, id='p1', again=False))
-                self.assertEqual(rc2, 0)
-                self.assertEqual(mrun.call_count, 1)
-                with open(os.path.join(pdir, 'launch.json'), encoding='utf-8') as f:
-                    self.assertEqual(json.load(f)['session_id'], 'orca_session_id:first-1')
-
-                # With --again, relaunches and updates record
-                rc3 = D.cmd_orca_launch(argparse.Namespace(out=out_dir, id='p1', again=True))
-                self.assertEqual(rc3, 0)
-                self.assertEqual(mrun.call_count, 2)
-                with open(os.path.join(pdir, 'launch.json'), encoding='utf-8') as f:
-                    self.assertEqual(json.load(f)['session_id'], 'orca_session_id:second-2')
+                for again, count, sid in ((False, 1, None), (False, 1, 'first-1'), (True, 2, 'second-2')):
+                    with self.subTest(again=again, sid=sid):
+                        self.launch_args.again = again
+                        self.assertEqual(D.cmd_orca_launch(self.launch_args), 0)
+                        self.assertEqual(mrun.call_count, count)
+                        if sid:
+                            record = json.loads((self.folder / 'launch.json').read_text(encoding='utf-8'))
+                            self.assertEqual(record['session_id'], 'orca_session_id:' + sid)
 
     def test_orca_launch_refuses_long_prompt_over_windows_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out_dir = os.path.join(tmp, '.dispatch', 'run-long')
-            pdir = os.path.join(out_dir, 'p-long')
-            os.makedirs(pdir, exist_ok=True)
-            piece = {'id': 'p-long', 'host': 'agy', 'via': 'orca', 'tier': 1,
-                     'model': 'gemini-4-carbon-high', 'dir': tmp, 'files': [], 'read_only': True}
-            D.exclude_out(out_dir)
-            D.prepare_orca(piece, pdir, 'X' * 33000)
-
-            argv = D.orca_launch_argv(piece, 'X' * 33000)
+            self.orca_case(tmp, 'run-long', 'p-long', 'X' * 33000, framed=False)
+            argv = D.orca_launch_argv(self.piece, 'X' * 33000)
             err = D.check_orca_cmdline_limit(argv, is_windows=True)
             self.assertIsNotNone(err)
             self.assertIn('Windows limit', err)
 
             with mock.patch.object(D, 'check_orca_cmdline_limit', return_value=err), \
                     mock.patch.object(D.subprocess, 'run') as mrun:
-                rc = D.cmd_orca_launch(argparse.Namespace(out=out_dir, id='p-long', again=False))
+                rc = D.cmd_orca_launch(self.launch_args)
             self.assertEqual(rc, 2)
             self.assertEqual(mrun.call_count, 0)
 
     def test_collect_reads_utf8_bom_session_json(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out_dir = os.path.join(tmp, '.dispatch', 'run-bom')
-            pdir = os.path.join(out_dir, 'p-bom')
-            os.makedirs(pdir, exist_ok=True)
-            piece = {'id': 'p-bom', 'host': 'agy', 'via': 'orca', 'tier': 1,
-                     'model': 'gemini-4-carbon-high', 'dir': tmp, 'files': [], 'read_only': True}
-            D.exclude_out(out_dir)
-            res = D.prepare_orca(piece, pdir, D.framing(piece) + 'check bom')
-            with open(os.path.join(out_dir, 'results.json'), 'w', encoding='utf-8') as f:
-                json.dump([res], f)
-            with open(os.path.join(pdir, 'launch.json'), 'w', encoding='utf-8-sig') as f:
-                json.dump({'ok': True, 'session_id': 'orca_session_id:bom-1', 'error': ''}, f)
-            with open(os.path.join(pdir, 'pending.json'), encoding='utf-8') as f:
-                pend = json.load(f)
-            pend['launch'] = {'ok': True, 'session_id': 'orca_session_id:bom-1', 'error': ''}
-            with open(os.path.join(pdir, 'pending.json'), 'w', encoding='utf-8') as f:
-                json.dump(pend, f)
-            report = os.path.join(out_dir, 'report.md')
-            with open(report, 'w', encoding='utf-8-sig') as f:
-                f.write('BOM 보고서 통과\n')
-            bom_json = os.path.join(out_dir, 'session-bom.json')
-            with open(bom_json, 'w', encoding='utf-8-sig') as f:
-                json.dump({'ok': True, 'result': {
-                    'orcaSessionId': 'bom-1', 'state': 'done', 'lastAssistantMessage': '완료'}}, f)
-            with mock.patch.object(D, 'ledger'), \
-                    mock.patch.object(D, 'write_log', return_value=os.path.join(out_dir, 'log.md')):
-                rc = D.cmd_collect(argparse.Namespace(
-                    out=out_dir, id='p-bom', final_file=report, dispatch=None,
-                    session_json=bom_json, verify_orca=False, failed=None, again=False))
-            self.assertEqual(rc, 0)
+            self.orca_case(tmp, 'run-bom', 'p-bom', 'check bom')
+            self.record_launch('bom-1', bom=True)
+            report = put(self.out / 'report.md', 'BOM 보고서 통과\n', bom=True)
+            done = put(self.out / 'session-bom.json', session('bom-1'), bom=True)
+            self.assertEqual(self.collect(report, done), 0)
 
     def test_claude_model_validation_ignores_models_json_and_reads_settings_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
-            mcfg = os.path.join(tmp, 'models.json')
-            with open(mcfg, 'w', encoding='utf-8') as f:
-                json.dump({'claude': {'1': 'claude-fake-999'}}, f)
+            mcfg = put(Path(tmp) / 'models.json', {'claude': {'1': 'claude-fake-999'}})
             claude_dir = os.path.join(tmp, 'claude_cfg')
-            os.makedirs(claude_dir, exist_ok=True)
-            with open(os.path.join(claude_dir, 'settings.json'), 'w', encoding='utf-8') as f:
-                json.dump({'model': 'claude-opus-4-6[1m]', 'availableModels': ['claude-haiku-4-5', 'not-claude']}, f)
+            os.makedirs(claude_dir)
+            put(Path(claude_dir) / 'settings.json', {'model': 'claude-opus-4-6[1m]',
+                                                    'availableModels': ['claude-haiku-4-5', 'not-claude']})
 
             with mock.patch.dict(os.environ, {'ACE_MODELS_JSON': mcfg, 'CLAUDE_CONFIG_DIR': claude_dir,
                                               'ACE_MODEL_TIERS': os.path.join(tmp, 'no-tiers.json')}), \
@@ -741,78 +644,40 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
                     self.assertEqual(D.validate(p_ok, 'codex'), [], m)
 
     def test_unreadable_host_model_list_refuses_explicit_unknown_models(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            old_cwd = os.getcwd()
-            os.chdir(tmp)
-            try:
-                empty_cx = os.path.join(tmp, 'empty_codex')
-                os.makedirs(empty_cx, exist_ok=True)
-                with mock.patch.dict(os.environ, {'CODEX_HOME': empty_cx, 'ORCA_CLI_COMMAND': 'orca'}), \
-                        mock.patch.object(D.U, 'find_codex', return_value='codex'), \
-                        mock.patch.object(D.U, 'find_agy', return_value=None):
-                    # Unknown explicit Codex model refused with reason when models_cache.json is missing
-                    p_cx_bad = {'pieces': [{'id': 'cx1', 'host': 'codex', 'tier': 2, 'model': 'gpt-99-fake',
-                                            'dir': tmp, 'files': ['a.py'], 'prompt': 'x'}]}
-                    probs_cx = D.validate(p_cx_bad, 'claude')
-                    self.assertTrue(any('gpt-99-fake' in x and 'models_cache.json' in x for x in probs_cx), probs_cx)
-
-                    # Unknown explicit Agy model refused with reason when agy CLI is missing
-                    p_ag_bad = {'pieces': [{'id': 'ag1', 'host': 'agy', 'via': 'orca', 'tier': 1,
-                                            'model': 'gemini-4-fake', 'dir': tmp, 'read_only': True, 'prompt': 'x'}]}
-                    probs_ag = D.validate(p_ag_bad, 'claude')
-                    self.assertTrue(any('gemini-4-fake' in x and 'agy CLI not found' in x for x in probs_ag), probs_ag)
-
-                    # Built-in default still allowed with warning when host list cannot be read
-                    warns = []
-                    p_cx_def = {'pieces': [{'id': 'cx2', 'host': 'codex', 'tier': 2,
-                                            'dir': tmp, 'files': ['a.py'], 'prompt': 'x'}]}
-                    self.assertEqual(D.validate(p_cx_def, 'claude', warnings=warns), [])
-                    self.assertTrue(any('could not verify' in w for w in warns), warns)
-            finally:
-                os.chdir(old_cwd)
+        with tempfile.TemporaryDirectory() as tmp, workspace(tmp), \
+                mock.patch.dict(os.environ, {'CODEX_HOME': os.path.join(tmp, 'empty_codex')}), \
+                mock.patch.object(D.U, 'find_codex', return_value='codex'), \
+                mock.patch.object(D.U, 'find_agy', return_value=None):
+            os.makedirs(os.environ['CODEX_HOME'])
+            cx = piece(tmp, 'cx1', 'codex', 2, files=['a.py'], model='gpt-99-fake')
+            ag = piece(tmp, 'ag1', via='orca', model='gemini-4-fake')
+            for work, reason in ((cx, 'models_cache.json'), (ag, 'agy CLI not found')):
+                with self.subTest(host=work['host']):
+                    probs = D.validate({'pieces': [work]}, 'claude')
+                    self.assertTrue(any(work['model'] in x and reason in x for x in probs), probs)
+            default = piece(tmp, 'cx2', 'codex', 2, files=['a.py'])
+            warns = []
+            self.assertEqual(D.validate({'pieces': [default]}, 'claude', warnings=warns), [])
+            self.assertTrue(any('could not verify' in w for w in warns), warns)
 
     def test_read_only_orca_overlap_same_parent_child_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            parent = os.path.join(tmp, 'repo')
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(D, 'host_models', fake_host_models), \
+                mock.patch.object(D.U, 'find_codex', return_value='codex'):
+            parent, sibling = os.path.join(tmp, 'repo'), os.path.join(tmp, 'repo2')
             child = os.path.join(parent, 'sub')
-            sibling = os.path.join(tmp, 'repo2')
-            os.makedirs(child, exist_ok=True)
-            os.makedirs(sibling, exist_ok=True)
-            old_cwd = os.getcwd()
-            try:
-                with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'orca'}), \
-                        mock.patch.object(D, 'host_models', side_effect=fake_host_models), \
-                        mock.patch.object(D.U, 'find_codex', return_value='codex'):
-                    # Editing child dir + read-only Orca in parent dir -> refused
-                    os.chdir(parent)
-                    plan_child = {'pieces': [
-                        {'id': 'ed-child', 'host': 'codex', 'tier': 2, 'dir': child, 'files': ['a.py'], 'prompt': 'edit'},
-                        {'id': 'ro-parent', 'host': 'agy', 'via': 'orca', 'tier': 1, 'dir': parent,
-                         'read_only': True, 'prompt': 'review'},
-                    ]}
-                    probs_child = D.validate(plan_child, 'claude')
-                    self.assertTrue(any('ro-parent' in x and 'ed-child' in x for x in probs_child), probs_child)
-
-                    # Editing parent dir + read-only Orca in child dir -> refused
-                    os.chdir(child)
-                    plan_parent = {'pieces': [
-                        {'id': 'ed-parent', 'host': 'codex', 'tier': 2, 'dir': parent, 'files': ['a.py'], 'prompt': 'edit'},
-                        {'id': 'ro-child', 'host': 'agy', 'via': 'orca', 'tier': 1, 'dir': child,
-                         'read_only': True, 'prompt': 'review'},
-                    ]}
-                    probs_parent = D.validate(plan_parent, 'claude')
-                    self.assertTrue(any('ro-child' in x and 'ed-parent' in x for x in probs_parent), probs_parent)
-
-                    # Sibling folder with shared prefix (repo vs repo2) -> allowed
-                    os.chdir(parent)
-                    plan_sib = {'pieces': [
-                        {'id': 'ed-sib', 'host': 'codex', 'tier': 2, 'dir': sibling, 'files': ['a.py'], 'prompt': 'edit'},
-                        {'id': 'ro-parent', 'host': 'agy', 'via': 'orca', 'tier': 1, 'dir': parent,
-                         'read_only': True, 'prompt': 'review'},
-                    ]}
-                    self.assertEqual(D.validate(plan_sib, 'claude'), [])
-            finally:
-                os.chdir(old_cwd)
+            os.makedirs(child)
+            os.makedirs(sibling)
+            for edit, ro, conflict in ((child, parent, True), (parent, child, True), (sibling, parent, False)):
+                with self.subTest(edit=edit, ro=ro), workspace(ro):
+                    ed_id = 'ed-child' if edit == child else 'ed-parent' if edit == parent else 'ed-sib'
+                    ro_id = 'ro-child' if ro == child else 'ro-parent'
+                    plan = {'pieces': [piece(edit, ed_id, 'codex', 2, files=['a.py'], prompt='edit'),
+                                       piece(ro, ro_id, via='orca', prompt='review')]}
+                    probs = D.validate(plan, 'claude')
+                    if conflict:
+                        self.assertTrue(any(ro_id in p and ed_id in p for p in probs), probs)
+                    else:
+                        self.assertEqual(probs, [])
 
 
 if __name__ == '__main__':

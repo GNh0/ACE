@@ -1,23 +1,11 @@
 """Model tiers for ACE dispatch: objective scores, host model lists, agent upkeep and outcome evidence.
-
-Pure functions plus small file helpers; dispatch.py gathers the host lists (local commands, no model turn) and
-calls in here. Nothing here starts a model turn. Network: only `fetch_leaderboard` (one `models --refresh`).
-
-Evidence per model, strongest first (references/models.md):
-  1. agent/user mapping in models.json "models" (`models --map`, with why/source/date; pinned never overwritten)
-  2. leaderboard score: Artificial Analysis free API (coding index when published, else intelligence index)
-  3. host hint: Codex models_cache.json description, Claude CLI alias rank (fable > opus > sonnet > haiku)
-  4. token price from the leaderboard (output price) when the model has no score
-  5. configured slots: models.json slots, then the built-in defaults (a family keeps the tier it was configured for)
-  otherwise the model is "unmapped" and `run` asks the orchestrator to map it.
-Only current general-purpose models are ranked: hidden, superseded (codex `upgrade`, "previous generation"/"legacy",
-an older version of the same family) and specialised (visual, computer use, review, orchestrator) models are excluded.
+See ../references/models.md for evidence and maintenance.
 """
 import json
 import os
 import re
 import time
-import urllib.request
+from dispatch_io import dump, header, json_rows, load, row
 
 HOME = os.path.expanduser('~')
 TIERS_FILE = os.path.join(HOME, '.claude', 'ace', 'model-tiers.json')
@@ -58,8 +46,7 @@ def models_cfg_path():
 
 def read_json(path, default=None):
     try:
-        with open(path, encoding='utf-8-sig') as f:
-            return json.load(f)
+        return load(path)
     except (OSError, ValueError):
         return default
 
@@ -67,8 +54,7 @@ def read_json(path, default=None):
 def write_json(path, data):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
+    dump(tmp, data)
     os.replace(tmp, path)
 
 
@@ -138,6 +124,7 @@ def _score(row):
 
 def fetch_leaderboard(key, opener=None, max_pages=5, timeout=30):
     """Read the Artificial Analysis free language-model list (key in x-api-key). Returns parsed rows."""
+    import urllib.request
     opener = opener or urllib.request.urlopen
     items, page = [], 1
     while page <= max_pages:
@@ -189,7 +176,7 @@ def codex_entries(cache):
 
 def follow_upgrade(entries, model_id):
     """Follow the codex `upgrade` successor chain to the current model (cycle-safe)."""
-    by = {e['id']: e for e in entries}
+    by = entries if isinstance(entries, dict) else {e['id']: e for e in entries}
     seen, cur = set(), model_id
     while cur in by and by[cur].get('upgrade') and cur not in seen:
         seen.add(cur)
@@ -204,6 +191,7 @@ def candidates(host, ids, codex_cache=None):
     entries = codex_entries(codex_cache) if host == 'codex' else [{'id': i} for i in sorted(ids or [])]
     if host == 'codex' and ids is not None:
         entries = [e for e in entries if e['id'] in ids] or entries
+    by_id = {e['id']: e for e in entries}
     for e in entries:
         mid = e['id']
         if host == 'claude' and mid in CLAUDE_ALIAS_RANK:
@@ -213,7 +201,7 @@ def candidates(host, ids, codex_cache=None):
         if e.get('hidden'):
             excluded[mid] = 'hidden'
         elif e.get('upgrade'):
-            excluded[mid] = 'superseded by %s' % follow_upgrade(entries, mid)
+            excluded[mid] = 'superseded by %s' % follow_upgrade(by_id, mid)
         elif SPECIAL_RE.search(mid) or SPECIAL_RE.search(desc):
             excluded[mid] = 'specialised'
         elif SUPERSEDED_RE.search(desc):
@@ -280,9 +268,10 @@ def compute(host_lists, rows, cfg, defaults, source, codex_cache=None, previous=
                 doc['hosts'][h] = dict(previous['hosts'][h], note='host list unreadable; kept %s' % previous.get('updated'))
             continue
         found[h] = candidates(h, ids, codex_cache if h == 'codex' else None)
-    scored = {(h, b): _score(match_row(rows, b)) for h, (cur, _) in found.items() for b in cur}
-    best = max([s for s in scored.values() if s] or [0])
-    prices = {(h, b): (match_row(rows, b) or {}).get('price_out') for h, (cur, _) in found.items() for b in cur}
+    matches = {(h, b): match_row(rows, b) or {} for h, (cur, _) in found.items() for b in cur}
+    scored = {k: _score(v) for k, v in matches.items()}
+    best = max((s for s in scored.values() if s), default=0)
+    prices = {k: v.get('price_out') for k, v in matches.items()}
     top_price = max([p for p in prices.values() if isinstance(p, (int, float))] or [0])
     for h, (cur, excl) in found.items():
         maps = ((cfg or {}).get(h) or {}).get('models') or {}
@@ -342,15 +331,19 @@ def _rank(models, tier):
     return sorted(models.items(), key=key)
 
 
+def _slot(host, models, tier, listed=None):
+    ranked = _rank(models, tier)
+    if not ranked:
+        return None
+    info = ranked[0][1]
+    mid, eff = _variant(host, info, SLOT_EFFORT.get(host, {}).get(str(tier)))
+    if listed is not None and mid not in listed:
+        mid = next((v for v in info['variants'].values() if v in listed), mid)
+    return mid + (':' + eff if eff else '')
+
+
 def assign_slots(h, models):
-    slots = {}
-    for t in SLOTS:
-        ranked = _rank(models, int(t))
-        if not ranked:
-            continue
-        mid, eff = _variant(h, ranked[0][1], SLOT_EFFORT.get(h, {}).get(t))
-        slots[t] = mid + (':' + eff if eff else '')
-    return slots
+    return {t: _slot(h, models, int(t)) for t in SLOTS} if models else {}
 
 
 def apply_slots(cfg, doc):
@@ -427,13 +420,7 @@ def nearest(doc, host, tier, listed, configured=None):
         succ = reason[len('superseded by '):] if reason.startswith('superseded by ') else None
         if succ and succ in models:
             models = {succ: models[succ]}
-    ranked = _rank(models, tier)
-    if not ranked:
-        return None
-    mid, eff = _variant(host, ranked[0][1], SLOT_EFFORT.get(host, {}).get(str(tier)))
-    if listed is not None and mid not in listed:
-        mid = next((v for v in ranked[0][1]['variants'].values() if v in listed), mid)
-    return mid + (':' + eff if eff else '')
+    return _slot(host, models, tier, listed)
 
 
 # ---------------------------------------------------------------- outcome evidence
@@ -451,11 +438,7 @@ def ledger_rows(path, days=90, now=None):
     rows = []
     try:
         with open(path, encoding='utf-8') as f:
-            for line in f:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
+            for r in json_rows(f):
                 try:
                     at = time.mktime(time.strptime(r.get('at') or '', '%Y-%m-%d %H:%M:%S'))
                 except ValueError:
@@ -510,6 +493,8 @@ def stats(rows):
 def record_score(s):
     """Recent record of one host/model/kind, or None with fewer than 3 reviewed runs:
     (통과 + 0.5 × 수정 후 통과) / reviewed, minus 0.1 per rework and 0.2 per scope-violation or error per run."""
+    if not s:
+        return None
     reviewed = s['pass'] + s['pass_fixed'] + s['rejected']
     if reviewed < 3:
         return None
@@ -518,13 +503,14 @@ def record_score(s):
 
 
 def stats_table(st):
-    lines = ['| 호스트 | 모델 | 조각 종류 | 실행 | done | 범위 위반 | 오류 | 통과 | 수정 후 통과 | 반려 | 미검사 | 재작업 | 토큰 | 비용 | 기록 점수 |',
-             '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+    lines = header(['호스트', '모델', '조각 종류', '실행', 'done', '범위 위반', '오류', '통과', '수정 후 통과',
+                    '반려', '미검사', '재작업', '토큰', '비용', '기록 점수'])
     for (h, m, k), s in sorted(st.items(), key=lambda x: tuple(str(v) for v in x[0])):
         sc = record_score(s)
-        lines.append('| %s | %s | %s | %d | %d | %d | %d | %d | %d | %d | %d | %d | %s | $%.2f | %s |' % (
-            h, m or '(기본)', k, s['runs'], s['done'], s['scope'], s['error'], s['pass'], s['pass_fixed'],
-            s['rejected'], s['pending'], s['rework'], f"{s['tokens']:,}", s['cost'], '-' if sc is None else sc))
+        counts = (s[name] for name in ('runs', 'done', 'scope', 'error', 'pass', 'pass_fixed',
+                                         'rejected', 'pending', 'rework'))
+        lines.append(row(h, m or '(기본)', k, *counts, f"{s['tokens']:,}", '$%.2f' % s['cost'],
+                         '-' if sc is None else sc))
     return '\n'.join(lines)
 
 
@@ -533,15 +519,14 @@ def routing_notes(pieces, st, doc):
     notes = []
     for p in pieces:
         kind = piece_kind(p)
-        mine = record_score(st.get((p.get('host'), p.get('model'), kind)) or {'pass': 0, 'pass_fixed': 0,
-                                                                                 'rejected': 0})
+        mine = record_score(st.get((p.get('host'), p.get('model'), kind)))
         best = None
         for h, hd in ((doc or {}).get('hosts') or {}).items():
             spec = (hd.get('slots') or {}).get(str(p.get('tier')))
             if not spec or h == p.get('host'):
                 continue
             m = spec.split(':', 1)[0]
-            sc = record_score(st.get((h, m, kind)) or {'pass': 0, 'pass_fixed': 0, 'rejected': 0})
+            sc = record_score(st.get((h, m, kind)))
             if sc is not None and (best is None or sc > best[0]):
                 best = (sc, h, m)
         if best and (mine is None and best[0] >= 0.8 or mine is not None and best[0] - mine >= 0.15):
@@ -553,14 +538,13 @@ def routing_notes(pieces, st, doc):
 
 
 def tier_table(doc):
-    lines = ['| 호스트 | T1 | T2 | T3 | T4 | 미매핑 |', '| --- | --- | --- | --- | --- | --- |']
+    lines = header('호스트 T1 T2 T3 T4 미매핑'.split())
     for h in sorted((doc or {}).get('hosts') or {}):
         hd = doc['hosts'][h]
         sl = hd.get('slots') or {}
-        lines.append('| %s | %s | %s | %s | %s | %s |' % (h, sl.get('1', '-'), sl.get('2', '-'), sl.get('3', '-'),
-                                                         sl.get('4', '-'), ', '.join(hd.get('unmapped') or []) or '-'))
-    lines += ['', '| 호스트 | 모델 | 티어 | 근거 |', '| --- | --- | --- | --- |']
+        lines.append(row(h, *(sl.get(t, '-') for t in SLOTS), ', '.join(hd.get('unmapped') or []) or '-'))
+    lines += [''] + header('호스트 모델 티어 근거'.split())
     for h in sorted((doc or {}).get('hosts') or {}):
         for b, m in sorted(doc['hosts'][h].get('models', {}).items(), key=lambda x: (x[1]['tier'], x[0])):
-            lines.append('| %s | %s | T%d | %s |' % (h, b, m['tier'], m['basis']))
+            lines.append(row(h, b, 'T%d' % m['tier'], m['basis']))
     return '\n'.join(lines)

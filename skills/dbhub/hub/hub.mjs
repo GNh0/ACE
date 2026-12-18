@@ -46,9 +46,8 @@ fs.watch(DIR, (ev, file) => {
     if (!file || !String(file).startsWith("connections.json")) return;
     clearTimeout(watchTimer);
     watchTimer = setTimeout(async () => {
-        const before = JSON.stringify(conf.connections);
         const old = conf.connections;
-        if (!loadConf() || JSON.stringify(conf.connections) === before) return;
+        if (!loadConf()) return;
         for (const name of Object.keys(old)) {
             if (JSON.stringify(old[name]) !== JSON.stringify(conf.connections[name])) await db.closeNamed(name);
         }
@@ -58,13 +57,10 @@ fs.watch(DIR, (ev, file) => {
 const NO_AUTOCONNECT = new Set(["mssql_connect_database", "mssql_disconnect_database", "mssql_connection_status"]);
 const ALLOWED_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
-function readBody(req) {
-    return new Promise((resolve, reject) => {
-        const chunks = [];
-        req.on("data", (c) => chunks.push(c));
-        req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-        req.on("error", reject);
-    });
+async function readBody(req) {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    return Buffer.concat(chunks).toString("utf8");
 }
 function sendJson(res, code, obj) {
     res.writeHead(code, { "content-type": "application/json; charset=utf-8" });
