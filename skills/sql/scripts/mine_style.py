@@ -1,15 +1,4 @@
-"""ACE style mining: count the user's SQL habits in a set of SP files (idea from ECC inherit-legacy-style, MIT).
-
-  python -B mine_style.py <folder or .sql files...> [--author <name>] [--md out.md]
-
-For each dimension it counts files/occurrences that follow form A versus form B and labels the split:
-  rule   one form dominates (minority < 5% and < 10 hits, or >= 90% with 50+ files): write it as a rule
-  dont   the dominant form is the absence of B: B goes to the DON'T list
-  ask    near-even (35-65%) or a small corpus (< 50 files) without a clear majority: ask the user, one at a time
-It also lists golden files (most conforming, largest) to cite as exemplars. Counts are on masked code
-(comments and literals blanked by check_sql.mask). Dump definitions first, e.g. one file per SP from
-sys.sql_modules of the reference DB (PROJECT_B for framework).
-"""
+"""Count SQL habits in masked procedures (idea from ECC inherit-legacy-style, MIT)."""
 import argparse
 import glob
 import io
@@ -25,48 +14,39 @@ MASTER = '(?:' + check_sql.MASTER + ')' if check_sql.MASTER else r'(?!x)x'  # lo
 
 
 def case_counts(up):
-    with_else = without = 0
-    for m in re.finditer(r'\bCASE\b', up):
-        depth, has_else = 1, False
-        for w in re.finditer(r'\b(CASE|END|ELSE)\b', up[m.end():]):
-            if w.group(1) == 'CASE':
-                depth += 1
-            elif w.group(1) == 'END':
-                depth -= 1
-                if depth == 0:
-                    break
-            elif depth == 1:
-                has_else = True
-        with_else += has_else
-        without += not has_else
-    return with_else, without
+    forms = [has_else for _, has_else in check_sql.cases(up)]
+    return forms.count(True), forms.count(False)
 
 
 def n(p, up):
     return len(re.findall(p, up))
 
 
+def forms(a, b):
+    return lambda up: (n(a, up) if a else 0, n(b, up))
+
+
 # (id, question, form A, form B, counter(up) -> (a, b))
 DIMS = [
     ('case-else', 'CASE has ELSE', 'with ELSE', 'without ELSE', case_counts),
     ('left-outer', 'LEFT JOIN spelling', 'LEFT OUTER JOIN', 'LEFT JOIN',
-     lambda u: (n(r'\bLEFT\s+OUTER\s+JOIN\b', u), n(r'\bLEFT\s+JOIN\b', u))),
+     forms(r'\bLEFT\s+OUTER\s+JOIN\b', r'\bLEFT\s+JOIN\b')),
     ('master-join', 'master tables (profile master_table_regex) join', 'LEFT OUTER JOIN', 'INNER JOIN',
      lambda u: (n(r'\bLEFT\s+(?:OUTER\s+)?JOIN\s+' + MASTER, u),
                 n(r'\bJOIN\s+' + MASTER, u) - n(r'\b(?:LEFT|RIGHT|FULL)\s+(?:OUTER\s+)?JOIN\s+' + MASTER, u))),
     ('empty-check', 'empty check in conditions', "ISNULL(X, '') <> ''/= ''", 'IS [NOT] NULL / NULLIF … IS',
-     lambda u: (n(r"\bISNULL\s*\([^()]*,\s*'_*'\s*\)\s*(<>|=|!=)\s*'", u), n(r'\bIS\s+(NOT\s+)?NULL\b', u))),
-    ('cte', 'CTE', 'no CTE', 'WITH … AS (', lambda u: (0, n(r'(^|;)\s*WITH\s+\w+\s*(\([^)]*\))?\s+AS\s*\(', u))),
+     forms(r"\bISNULL\s*\([^()]*,\s*'_*'\s*\)\s*(<>|=|!=)\s*'", r'\bIS\s+(NOT\s+)?NULL\b')),
+    ('cte', 'CTE', 'no CTE', 'WITH … AS (', forms(None, r'(^|;)\s*WITH\s+\w+\s*(\([^)]*\))?\s+AS\s*\(')),
     ('temp', 'temp tables', '@table variables', '#temp tables',
-     lambda u: (n(r'\bDECLARE\s+@\w+\s+TABLE\b', u), n(r'\b(?:CREATE\s+TABLE|INTO)\s+#\w+', u))),
-    ('format', 'number/date to text', 'CONVERT', 'FORMAT(', lambda u: (n(r'\bCONVERT\s*\(\s*N?VARCHAR', u), n(r'\bFORMAT\s*\(', u))),
-    ('having', 'aggregate filter', 'outer WHERE', 'HAVING', lambda u: (0, n(r'\bHAVING\b', u))),
+     forms(r'\bDECLARE\s+@\w+\s+TABLE\b', r'\b(?:CREATE\s+TABLE|INTO)\s+#\w+')),
+    ('format', 'number/date to text', 'CONVERT', 'FORMAT(', forms(r'\bCONVERT\s*\(\s*N?VARCHAR', r'\bFORMAT\s*\(')),
+    ('having', 'aggregate filter', 'outer WHERE', 'HAVING', forms(None, r'\bHAVING\b')),
     ('exists', 'existence filter in WHERE', 'LEFT JOIN + key check', 'WHERE [NOT] EXISTS/IN (SELECT',
      lambda u: (0, n(r'\b(?:NOT\s+)?(?:EXISTS|IN)\s*\(\s*SELECT\b', u) - n(r'\bIF\s+(?:NOT\s+)?EXISTS\s*\(\s*SELECT\b', u))),
     ('comma', 'column list commas', 'leading comma', 'trailing comma',
-     lambda u: (n(r'(?m)^\s*,\s*\S', u), n(r'(?m)\S\s*,\s*$', u))),
-    ('dbo', 'schema prefix on tables', 'no DBO.', 'DBO.table', lambda u: (0, n(r'\b(?:FROM|JOIN)\s+DBO\.\w+', u))),
-    ('loop', 'loops', 'set-based', 'WHILE / CURSOR', lambda u: (0, n(r'\bWHILE\b|\bCURSOR\b', u))),
+     forms(r'(?m)^\s*,\s*\S', r'(?m)\S\s*,\s*$')),
+    ('dbo', 'schema prefix on tables', 'no DBO.', 'DBO.table', forms(None, r'\b(?:FROM|JOIN)\s+DBO\.\w+')),
+    ('loop', 'loops', 'set-based', 'WHILE / CURSOR', forms(None, r'\bWHILE\b|\bCURSOR\b')),
 ]
 
 

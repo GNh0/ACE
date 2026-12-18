@@ -1,28 +1,13 @@
-"""PowerBuilder source tools for ACE, served by the ace MCP server (mcp/ace_mcp.py) and as a CLI.
-
-CLI fallback:
-    python -B pb_mcp.py list   <pbl> [--filter d_order*]
-    python -B pb_mcp.py export <pbl> [object ...]
-    python -B pb_mcp.py search <pattern> <pbl-or-folder> [...] [--regex] [--type srw ...]
-    python -B pb_mcp.py object <pbl> <object>
-
-Object source is read straight from the PBL file (no PowerBuilder install needed):
-a PBL keeps each object's source text (.srw, .srd, .sru ...) as an entry in its
-directory tree. When that read fails, the bundled x86 helper (PblExporter.exe)
-exports through an installed PowerBuilder ORCA DLL (PB 12.5, 10.5, 7.0).
-The source PBL is only read. Source files go to a cache under %TEMP%\\ace-pb;
-unchanged PBLs (same path, size and mtime) reuse it, and entries unused for
-CACHE_DAYS are removed.
+"""Read PBL source directly, falling back to the bundled x86 ORCA helper.
+Unchanged libraries reuse cached exports; never write to the source PBL.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import shutil
 import struct
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -32,18 +17,18 @@ CACHE_DAYS = 3
 EXPORT_TIMEOUT = 900
 READER_VERSION = 2  # bump when the cached output format changes
 
-VERSIONS = {
-    "125": {"dirs": [r"C:\Program Files\Sybase\Shared\PowerBuilder"], "orca": "PBORC125.DLL", "vm": "PBVM125.DLL", "api": "unicode"},
-    "105": {"dirs": [r"C:\Program Files\Sybase\Shared\PowerBuilder"], "orca": "PBORC105.DLL", "vm": "PBVM105.DLL", "api": "unicode"},
-    "70": {"dirs": [r"C:\Program Files (x86)\Sybase\Shared\PowerBuilder", r"C:\Program Files\Sybase\Shared\PowerBuilder"],
-           "orca": "pborc70.dll", "vm": "pbvm70.dll", "api": "ansi"},
-}
+SHARED = r"C:\Program Files\Sybase\Shared\PowerBuilder"
 ORDER = ["125", "105", "70"]
-TYPES = {".sra": "Application", ".srd": "DataWindow", ".srf": "Function", ".srm": "Menu", ".srq": "Query",
-         ".srs": "Structure", ".sru": "UserObject", ".srw": "Window", ".srp": "Pipeline", ".srj": "Project",
-         ".srx": "ProxyObject"}
-COMPILED = {".sra": ".apl", ".srd": ".dwo", ".srf": ".fun", ".srm": ".men", ".srq": ".qry", ".srs": ".str",
-            ".sru": ".udo", ".srw": ".win", ".srp": ".pip", ".srj": ".prj", ".srx": ".prx"}
+VERSIONS = {v: ([SHARED], f"PBORC{v}.DLL", f"PBVM{v}.DLL", "unicode") for v in ORDER[:2]}
+VERSIONS["70"] = ([r"C:\Program Files (x86)\Sybase\Shared\PowerBuilder", SHARED], "pborc70.dll", "pbvm70.dll", "ansi")
+FORMATS = {
+    ".sra": ("Application", ".apl"), ".srd": ("DataWindow", ".dwo"), ".srf": ("Function", ".fun"),
+    ".srm": ("Menu", ".men"), ".srq": ("Query", ".qry"), ".srs": ("Structure", ".str"),
+    ".sru": ("UserObject", ".udo"), ".srw": ("Window", ".win"), ".srp": ("Pipeline", ".pip"),
+    ".srj": ("Project", ".prj"), ".srx": ("ProxyObject", ".prx"),
+}
+TYPES = {ext: name for ext, (name, _) in FORMATS.items()}
+COMPILED = {ext: compiled for ext, (_, compiled) in FORMATS.items()}
 # Helper messages that mean "this runtime cannot read the library; try the next version".
 WRONG_VERSION = ("Session open failed", "Bad library", "SySAM", "license", "LibraryDirectory failed")
 
@@ -191,18 +176,19 @@ def helper_command() -> list[str]:
 
 def runtime(version: str) -> tuple[str, list[str], str] | None:
     """Return (orca dll, runtime dirs, api mode) when this PB version is installed."""
-    spec = VERSIONS[version]
+    defaults, dll, vm_dll, api = VERSIONS[version]
     override = os.environ.get(f"ACE_PB{version}_DIR")
-    dirs = [override] if override else spec["dirs"]
+    dirs = [override] if override else defaults
     dirs = [d for d in dirs if os.path.isdir(d)]
-    orca = next((os.path.join(d, spec["orca"]) for d in dirs if os.path.isfile(os.path.join(d, spec["orca"]))), None)
-    vm = any(os.path.isfile(os.path.join(d, spec["vm"])) for d in dirs)
+    orca = next((os.path.join(d, dll) for d in dirs if os.path.isfile(os.path.join(d, dll))), None)
+    vm = any(os.path.isfile(os.path.join(d, vm_dll)) for d in dirs)
     if not orca or not vm:
         return None
-    return orca, dirs, spec["api"]
+    return orca, dirs, api
 
 
 def pbl_key(pbl: Path) -> str:
+    import hashlib
     st = pbl.stat()
     settings = f"{READER_VERSION}|{os.environ.get('ACE_PB_ANSI', '')}|{os.environ.get('ACE_PB_READER', '')}"
     raw = f"{settings}|{os.path.normcase(str(pbl))}|{st.st_size}|{st.st_mtime_ns}"
@@ -226,6 +212,7 @@ def run_helper(version: str, lib: Path, out: Path) -> tuple[bool, str, list[str]
         return False, f"PB {version} needs an ANSI-safe cache path (set ACE_PB_CACHE)", []
     env = dict(os.environ)
     env["PATH"] = os.pathsep.join(dirs + [env.get("PATH", "")])
+    import subprocess
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         proc = subprocess.run(helper_command() + [orca, str(lib), "exportall", str(out), api], env=env,
@@ -453,22 +440,15 @@ def tool_object(pbl: str, name: str) -> dict:
 # ---------------------------------------------------------------- DataWindow parser
 
 def unescape(value: str) -> str:
-    out, i = [], 0
     table = {'"': '"', "'": "'", "~": "~", "t": "\t", "r": "\r", "n": "\n"}
-    while i < len(value):
-        ch = value[i]
-        if ch == "~" and i + 1 < len(value):
-            nxt = value[i + 1]
-            out.append(table.get(nxt.lower(), "~" + nxt) if nxt.lower() in table else "~" + nxt)
-            i += 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    return re.sub(r"~(.)", lambda m: table.get(m[1].lower(), m[0]), value, flags=re.S) if "~" in value else value
 
 
 class Scanner:
     """Tokenizer for DataWindow syntax: name(attr=value ...) with quoted strings and nested groups."""
+
+    WORD = re.compile(r"[\w.$#\[\]-]+")
+    BARE = re.compile(r"[^\s()]+(?:\([^()]*\))?")
 
     def __init__(self, text: str, line: int = 1):
         self.text, self.i, self.line = text, 0, line
@@ -482,15 +462,13 @@ class Scanner:
         self.i += count
         return chunk
 
-    def skip_space(self) -> None:
-        while self.peek() and self.peek() in " \t\r\n,":
+    def skip_space(self, chars=" \t\r\n,") -> None:
+        while self.peek() and self.peek() in chars:
             self.advance()
 
-    def word(self) -> str:
-        m = re.compile(r"[\w.$#\[\]-]+").match(self.text, self.i)
-        if not m:
-            return ""
-        return self.advance(m.end() - self.i)
+    def word(self, pattern=WORD) -> str:
+        m = pattern.match(self.text, self.i)
+        return self.advance(m.end() - self.i) if m else ""
 
     def quoted(self) -> str:
         quote = self.advance()
@@ -540,30 +518,20 @@ class Scanner:
             if not key:
                 self.advance()
                 continue
-            self.skip_space_only()
-            if self.peek() == "(" :
-                inner, gline = self.group()
-                items.append((key, ("group", inner, gline), line))
-                continue
-            if self.peek() != "=":
-                items.append((key, "", line))
-                continue
-            self.advance()
-            self.skip_space_only()
-            ch = self.peek()
-            if ch in "\"'":
-                items.append((key, unescape(self.quoted()), line))
-            elif ch == "(":
-                inner, gline = self.group()
-                items.append((key, ("group", inner, gline), line))
+            self.skip_space(" \t")
+            assigned = self.peek() == "="
+            if assigned:
+                self.advance()
+                self.skip_space(" \t")
+            if self.peek() == "(":
+                value = ("group", *self.group())
+            elif not assigned:
+                value = ""
+            elif self.peek() in "\"'":
+                value = unescape(self.quoted())
             else:
-                m = re.compile(r"[^\s()]+(?:\([^()]*\))?").match(self.text, self.i)
-                value = self.advance(m.end() - self.i) if m else ""
-                items.append((key, value, line))
-
-    def skip_space_only(self) -> None:
-        while self.peek() and self.peek() in " \t":
-            self.advance()
+                value = self.word(self.BARE)
+            items.append((key, value, line))
 
 
 def top_objects(text: str) -> list[tuple[str, str, int]]:
@@ -586,14 +554,6 @@ def top_objects(text: str) -> list[tuple[str, str, int]]:
             while scanner.peek() and scanner.peek() != "\n":
                 scanner.advance()
     return objects
-
-
-def attr_map(inner: str, line: int) -> tuple[dict, list[tuple[str, object, int]]]:
-    items = Scanner(inner, line).attrs()
-    flat = {}
-    for key, value, _ in items:
-        flat.setdefault(key, value)
-    return flat, items
 
 
 def parse_values(raw: str) -> list[dict]:
@@ -625,26 +585,26 @@ def parse_pbselect(sql: str) -> dict:
         fields = {k.upper(): v for k, v, _ in Scanner(value[1]).attrs() if not isinstance(v, tuple)}
         parts.setdefault(key.upper(), []).append(fields)
     result = {}
-    if "TABLE" in parts:
-        result["tables"] = [t.get("NAME", "") for t in parts["TABLE"]]
-    if "COLUMN" in parts:
-        result["columns"] = [c.get("NAME", "") for c in parts["COLUMN"]]
-    if "COMPUTE" in parts:
-        result["computes"] = [c.get("NAME", "") for c in parts["COMPUTE"]]
-    if "JOIN" in parts:
-        result["joins"] = [f'{j.get("LEFT", "")} {j.get("OP", "")} {j.get("RIGHT", "")}'.strip()
-                           + (f' (outer {j["OUTER1"]})' if j.get("OUTER1") else "") for j in parts["JOIN"]]
-    if "WHERE" in parts:
-        result["where"] = [" ".join(x for x in (w.get("EXP1", ""), w.get("OP", ""), w.get("EXP2", ""), w.get("LOGIC", "")) if x)
-                           for w in parts["WHERE"]]
-    if "ORDER" in parts:
-        result["order"] = [o.get("NAME", "") + (" desc" if o.get("ASC", "yes").lower() == "no" else "") for o in parts["ORDER"]]
-    if "GROUP" in parts:
-        result["group"] = [g.get("NAME", "") for g in parts["GROUP"]]
-    if "ARG" in parts:
-        result["args"] = [f'{a.get("NAME", "")} {a.get("TYPE", "")}'.strip() for a in parts["ARG"]]
+    # Output order is independent of the order of groups in the export.
+    for key, dest in (("TABLE", "tables"), ("COLUMN", "columns"), ("COMPUTE", "computes"), ("JOIN", "joins"),
+                      ("WHERE", "where"), ("ORDER", "order"), ("GROUP", "group"), ("ARG", "args")):
+        if key in parts:
+            result[dest] = [select_part(key, fields) for fields in parts[key]]
     return result
 
+
+def select_part(key, fields):
+    name = fields.get("NAME", "")
+    if key == "JOIN":
+        return " ".join(fields.get(k, "") for k in ("LEFT", "OP", "RIGHT")).strip() + (
+            f' (outer {fields["OUTER1"]})' if fields.get("OUTER1") else "")
+    if key == "WHERE":
+        return " ".join(fields[k] for k in ("EXP1", "OP", "EXP2", "LOGIC") if fields.get(k))
+    if key == "ORDER" and fields.get("ASC", "yes").lower() == "no":
+        return name + " desc"
+    if key == "ARG":
+        return f'{name} {fields.get("TYPE", "")}'.strip()
+    return name
 
 UPDATE_WHERE = {"0": "key columns", "1": "key and updatable columns", "2": "key and modified columns"}
 EDIT_KEYS = ("dddw.name", "dddw.displaycolumn", "dddw.datacolumn", "ddlb.limit", "checkbox.on", "checkbox.off",
@@ -652,14 +612,15 @@ EDIT_KEYS = ("dddw.name", "dddw.displaycolumn", "dddw.datacolumn", "ddlb.limit",
 
 
 def control_style(flat: dict) -> dict:
-    style = {}
-    for key in EDIT_KEYS:
-        if key in flat and flat[key] not in ("", "0", "no") or key in ("checkbox.on", "checkbox.off") and key in flat:
-            style[key] = flat[key]
+    style = {k: flat[k] for k in EDIT_KEYS if k in flat and
+             (flat[k] not in ("", "0", "no") or k in ("checkbox.on", "checkbox.off"))}
     if isinstance(flat.get("values"), str) and flat["values"]:
         style["values"] = parse_values(flat["values"])
     return style
 
+
+CONTROL_FIELDS = {"compute": ("name", "band", "expression"), "report": ("name", "dataobject"),
+                  "group": ("level", "by"), "button": ("name", "text", "action")}
 
 def parse_datawindow(text: str) -> dict:
     header = {}
@@ -670,11 +631,13 @@ def parse_datawindow(text: str) -> dict:
     if m and m.group(1).strip():
         header["comments"] = m.group(1).strip()
     columns, controls, labels = [], {}, {}
-    result: dict = {}
-    computes, reports, groups, dddws, buttons = [], [], [], [], []
+    result = header
+    extras = {k: [] for k in ("computes", "reports", "groups", "dddw", "buttons")}
     for kind, inner, line in top_objects(text):
+        if kind not in CONTROL_FIELDS and kind not in ("table", "column", "text"):
+            continue
+        items = Scanner(inner, line).attrs()
         if kind == "table":
-            _, items = attr_map(inner, line)
             for key, value, iline in items:
                 if key == "column" and isinstance(value, tuple):
                     flat = {k: v for k, v, _ in Scanner(value[1], value[2]).attrs()}
@@ -709,39 +672,33 @@ def parse_datawindow(text: str) -> dict:
                         result.setdefault("update", {})["key_in_place"] = value == "yes"
                 elif key == "procedure" and isinstance(value, str):
                     result["procedure"] = {"line": iline, "text": value.strip()}
-        elif kind == "column":
-            flat, _ = attr_map(inner, line)
+            continue
+        flat = {}  # first occurrence wins on controls, unlike table column attributes
+        for key, value, _ in items:
+            flat.setdefault(key, value)
+        if kind == "column":
             ctl = {"line": line, "band": flat.get("band", "")}
             for key in ("tabsequence", "protect", "visible"):
                 if isinstance(flat.get(key), str) and flat[key] not in ("", "0") and not (key == "visible" and flat[key] == "1"):
                     ctl[key] = flat[key]
             ctl.update(control_style(flat))
             if flat.get("dddw.name"):
-                dddws.append({"column": flat.get("name", ""), "dataobject": flat["dddw.name"], "line": line})
+                extras["dddw"].append({"column": flat.get("name", ""), "dataobject": flat["dddw.name"], "line": line})
             controls[str(flat.get("name") or flat.get("id"))] = ctl
             if flat.get("id") and not flat.get("name"):
                 controls["#" + flat["id"]] = ctl
         elif kind == "text":
-            flat, _ = attr_map(inner, line)
             if flat.get("name"):
                 labels[flat["name"]] = (flat.get("text", ""), line)
-        elif kind == "compute":
-            flat, _ = attr_map(inner, line)
-            computes.append({"name": flat.get("name", ""), "band": flat.get("band", ""),
-                             "expression": flat.get("expression", ""), "line": line})
-        elif kind == "report":
-            flat, _ = attr_map(inner, line)
-            rep = {"name": flat.get("name", ""), "dataobject": flat.get("dataobject", ""), "line": line}
-            if flat.get("nest_arguments"):
-                rep["nest_arguments"] = flat["nest_arguments"][1] if isinstance(flat["nest_arguments"], tuple) else flat["nest_arguments"]
-            reports.append(rep)
-        elif kind == "group":
-            flat, _ = attr_map(inner, line)
-            by = flat.get("by")
-            groups.append({"level": flat.get("level", ""), "by": re.findall(r'"([^"]+)"', by[1]) if isinstance(by, tuple) else by, "line": line})
-        elif kind == "button":
-            flat, _ = attr_map(inner, line)
-            buttons.append({"name": flat.get("name", ""), "text": flat.get("text", ""), "action": flat.get("action", ""), "line": line})
+        else:
+            item = {k: flat.get(k, "") for k in CONTROL_FIELDS[kind]}
+            item["line"] = line
+            if kind == "report" and (args := flat.get("nest_arguments")):
+                item["nest_arguments"] = args[1] if isinstance(args, tuple) else args
+            if kind == "group":
+                by = flat.get("by")
+                item["by"] = re.findall(r'"([^"]+)"', by[1]) if isinstance(by, tuple) else by
+            extras[kind + "s"].append(item)
     for col in columns:
         ctl = controls.get(col["name"]) or controls.get("#" + str(col["id"]))
         if ctl:
@@ -750,17 +707,12 @@ def parse_datawindow(text: str) -> dict:
         if label:
             col["label"] = label[0]
             col["label_line"] = label[1]
-    keys = [c["name"] for c in columns if c.get("key")]
     if "update" in result:
-        result["update"]["key_columns"] = keys
-        result["update"]["updatable_columns"] = [c["name"] for c in columns if c.get("updatable")]
-    out = dict(header)
-    out.update(result)
-    out["columns"] = columns
-    for name, value in (("computes", computes), ("reports", reports), ("groups", groups), ("dddw", dddws), ("buttons", buttons)):
-        if value:
-            out[name] = value
-    return out
+        for flag in ("key", "updatable"):
+            result["update"][flag + "_columns"] = [c["name"] for c in columns if c.get(flag)]
+    result["columns"] = columns
+    result.update((k, v) for k, v in extras.items() if v)
+    return result
 
 
 # ---------------------------------------------------------------- window / user object outline
@@ -879,17 +831,17 @@ def parse_script_object(text: str) -> dict:
 PBL_PROP = {"type": "string", "description": "Absolute path to the .pbl file. It is only read."}
 TOOLS = [
     {"name": "pb_list",
-     "description": "List the objects in a PowerBuilder library (.pbl), grouped by type. Reads the source straight from the PBL file; no PowerBuilder install is needed.",
+     "description": "Browse a PowerBuilder library by object type, optionally filtering names.",
      "inputSchema": {"type": "object", "properties": {"pbl": PBL_PROP,
                      "filter": {"type": "string", "description": "Name filter: substring, or a wildcard like d_order*"}},
                      "required": ["pbl"]}},
     {"name": "pb_export",
-     "description": "Write PowerBuilder objects as source files (.srw window, .srd DataWindow, .sru user object, .srf function, .srm menu ...) and return their paths and line counts. Read the files for line-numbered evidence. Omit objects to get the folder holding the whole library.",
+     "description": "Get source paths and line counts for selected objects, or the export folder and counts for a whole library.",
      "inputSchema": {"type": "object", "properties": {"pbl": PBL_PROP,
                      "objects": {"type": "array", "items": {"type": "string"}, "description": "Object names, e.g. [\"w_order\", \"d_order_list\"]"}},
                      "required": ["pbl"]}},
     {"name": "pb_search",
-     "description": "Search PowerBuilder source (case-insensitive) across libraries for 'where used' questions: a table, column, DataWindow, function or window name. Returns each matching object's file with line numbers.",
+     "description": "Find references across PowerBuilder libraries. Returns matching files and lines, ignoring case.",
      "inputSchema": {"type": "object", "properties": {
          "pattern": {"type": "string", "description": "Text to find; a regular expression when regex is true"},
          "paths": {"type": "array", "items": {"type": "string"}, "description": ".pbl files or folders holding them"},
@@ -899,7 +851,7 @@ TOOLS = [
          "max_results": {"type": "integer", "default": 200, "description": "Maximum matching lines returned"}},
          "required": ["pattern", "paths"]}},
     {"name": "pb_object",
-     "description": "Summarize one PowerBuilder object with source line numbers. DataWindow: retrieve SQL or PBSELECT parts, arguments, columns (db name, type, key, updatable, code values, label, tab order, protect, dropdown), update table and where mode, computed fields, nested reports, groups. Window/user object/menu: ancestor, controls with their dataobject, events and functions with line ranges, runtime dataobject assignments.",
+     "description": "Inspect one object: DataWindow queries, columns, updates and reports, or controls, events, functions and DataObject assignments with line numbers.",
      "inputSchema": {"type": "object", "properties": {"pbl": PBL_PROP,
                      "name": {"type": "string", "description": "Object name, e.g. d_order_list or w_order"}},
                      "required": ["pbl", "name"]}},
@@ -945,16 +897,13 @@ def cli(argv: list[str]) -> int:
     p.add_argument("--regex", action="store_true"); p.add_argument("--type", action="append", dest="types")
     p.add_argument("--recursive", action="store_true"); p.add_argument("--max", type=int, default=200)
     p = sub.add_parser("object"); p.add_argument("pbl"); p.add_argument("name")
-    args = parser.parse_args(argv)
+    args = vars(parser.parse_args(argv))
+    cmd = args.pop("cmd")
     try:
-        if args.cmd == "list":
-            data = tool_list(args.pbl, args.filter)
-        elif args.cmd == "export":
-            data = tool_export(args.pbl, args.objects)
-        elif args.cmd == "search":
-            data = tool_search(args.pattern, args.paths, args.regex, args.types, args.recursive, args.max)
+        if cmd == "search":  # CLI --max 0 is literal; MCP treats zero as the default.
+            data = tool_search(max_results=args.pop("max"), **args)
         else:
-            data = tool_object(args.pbl, args.name)
+            data = HANDLERS["pb_" + cmd](args)
     except PbError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1

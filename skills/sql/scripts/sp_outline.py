@@ -6,7 +6,6 @@ OPENXML sources and WITH columns, written tables, result-set SELECTs and their c
 EXEC calls and OUTPUT assignments. Statements come from a token parser (tsql_parse.py), not line patterns.
 The ace MCP server serves it as `sql_outline`.
 """
-import json
 import bisect
 import os
 import re
@@ -14,8 +13,8 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check_sql import read_sql  # noqa: E402
-from make_rollback_test import parse  # noqa: E402
+from ace_lang import read_sql  # noqa: E402
+from make_rollback_test import metadata  # noqa: E402
 import tsql_parse as T  # noqa: E402
 
 LIST_END = {'FROM', 'INTO', 'WHERE', 'GROUP', 'HAVING', 'ORDER', 'UNION', 'EXCEPT', 'INTERSECT', 'OPTION', 'FOR'}
@@ -32,13 +31,7 @@ def select_items(toks, st):
     d0 = toks[st['head']].depth
     if i < st['b'] and toks[i].up in ('ALL', 'DISTINCT'):
         i += 1
-    if i < st['b'] and toks[i].up == 'TOP':
-        i += 1
-        i = T.close(toks, i) + 1 if i < st['b'] and toks[i].up == '(' else i + 1
-        if i < st['b'] and toks[i].up == 'PERCENT':
-            i += 1
-        if i + 1 < st['b'] and toks[i].up == 'WITH' and toks[i + 1].up == 'TIES':
-            i += 2
+    i = T.skip_top(toks, i, st['b'], select=True)
     items, cur, case, end = [], [], 0, None
     for k in range(i, st['b']):
         t = toks[k]
@@ -141,19 +134,19 @@ def accepts_or_rejects(src, a, b, comps):
     return {'complex': True}
 
 
-def statement_spans(sts):
+def statement_spans(walk):
     """Non-overlapping ranges: a condition or a simple statement, not its enclosing block."""
-    for st, depth, _ in T.walk(sts):
+    for st, depth, _ in walk:
         if 'cond' in st:
             yield *st['cond'], st, depth
         elif st['kind'] not in ('BEGIN', 'BEGIN TRY', 'BEGIN CATCH'):
             yield st['a'], st['b'], st, depth
 
 
-def worktype(src, sts, body):
+def worktype(src, walk, spans):
     toks = src.toks
     checks, facts = [], {}
-    for a, b, st, depth in statement_spans(sts):
+    for a, b, st, depth in spans:
         own = T.comparisons(src, a, b, lambda t: t.up == '@WORKTYPE')
         raised = raises(st.get('then'), toks) if st['kind'] == 'IF' else False
         if st['kind'] == 'IF':
@@ -161,7 +154,7 @@ def worktype(src, sts, body):
         for c in own:
             checks.append({'line': src.line(toks[c['tok']].start), 'op': c['op'], 'values': c['values'],
                            'statement': st['kind'], 'nested': depth > 0, 'raises': raised is True})
-    exits = sorted(st['a'] for st, _, _ in T.walk(sts) if st['kind'] in ('RETURN', 'GOTO', 'BREAK', 'CONTINUE'))
+    exits = sorted(st['a'] for st, _, _ in walk if st['kind'] in ('RETURN', 'GOTO', 'BREAK', 'CONTINUE'))
 
     def guard(st, depth):
         g = {'line': src.line(toks[st['a']].start), 'nested': depth > 0}
@@ -171,7 +164,7 @@ def worktype(src, sts, body):
         return g
 
     guards, chained = [], set()
-    for st, depth, _ in T.walk(sts):
+    for st, depth, _ in walk:
         if st['kind'] != 'IF' or st['a'] in chained:
             continue
         chain, cur = [], st
@@ -215,14 +208,8 @@ def exec_call(src, i, b, outs, assigns):
         if toks[j].up in outs:
             assigns.append({'line': src.line(toks[j].start), 'param': toks[j].up, 'via': 'EXEC RETURN'})
         j += 2
-    names = []
-    while j < b and toks[j].kind in ('word', 'ident'):  # name or schema.name: words joined only by '.'
-        names.append(T.ident(src, toks[j]))
-        j += 1
-        if j + 1 < b and toks[j].up == '.' and toks[j + 1].kind in ('word', 'ident'):
-            j += 1
-        else:
-            break
+    parts, j = T.name_parts(toks, j, b)
+    names = [T.ident(src, part) for part in parts]
     for k in range(j, b - 1):
         if toks[k].up in outs and toks[k + 1].up in ('OUTPUT', 'OUT'):
             assigns.append({'line': src.line(toks[k].start), 'param': toks[k].up, 'via': 'EXEC OUTPUT'})
@@ -249,28 +236,36 @@ def normalization(src, a, b):
     return lits if seen else None
 
 
-def worktype_normalized(src, every):
-    """{position: literals} for SET @WORKTYPE = ISNULL(NULLIF(LTRIM(RTRIM(@WORKTYPE)), ''), 'X') and the like."""
-    toks, out = src.toks, {}
-    for st in every:
-        a, b = st['a'], st['b']
-        if st['kind'] == 'SET' and a + 3 < b and toks[a + 1].up == '@WORKTYPE' and toks[a + 2].up == '=':
-            lits = normalization(src, a + 3, b)
-            if lits is not None:
-                out[toks[a + 1].start] = sorted(set(lits))
-    return out
-
-
-def worktype_assignments(src, every):
-    toks, assigned = src.toks, set()
-    var = '@WORKTYPE'
-    for st in every:
+def analyze(src, walk, outs):
+    """Collect assignments, result sets, writes and calls. Keep SELECT/target facts for GBN tracing."""
+    toks, var = src.toks, '@WORKTYPE'
+    assigned, normalized = set(), {}
+    writes, result, assigns, errors, calls = [], [], [], [], []
+    for st, _, _ in walk:
         k, a, b = st['kind'], st['a'], st['b']
-        if k == 'SET' and a + 2 < b and toks[a + 1].up == var and toks[a + 2].up in T.ASSIGN:
-            assigned.add(toks[a + 1].start)
+        table = st['target'] = T.write_target(src, st)
+        if table:
+            writes.append({'line': src.line(toks[st['head']].start), 'end_line': src.line(toks[b - 1].end - 1),
+                           'kind': k, 'table': table})
+        if k == 'SET' and a + 2 < b and toks[a + 2].up in T.ASSIGN:
+            t = toks[a + 1]
+            if t.up in outs:
+                assigns.append({'line': src.line(toks[a].start), 'param': t.up, 'via': 'SET'})
+            if t.up == var:
+                assigned.add(t.start)
+                if toks[a + 2].up == '=' and (lits := normalization(src, a + 3, b)) is not None:
+                    normalized[t.start] = sorted(set(lits))
         elif k == 'SELECT':
-            items, _ = select_items(toks, st)
+            items, end = select_items(toks, st)
+            st['select_end'] = end
             assigned.update(it[0].start for it in items if len(it) > 1 and it[0].up == var and it[1].up in T.ASSIGN)
+            if items and len(items[0]) > 1 and items[0][0].kind == 'var' and items[0][1].up in T.ASSIGN:
+                for it in items:
+                    if it and it[0].up in outs and len(it) > 1 and it[1].up in T.ASSIGN:
+                        assigns.append({'line': src.line(it[0].start), 'param': it[0].up, 'via': 'SELECT'})
+            elif items and not (end is not None and end.up == 'INTO'):
+                result.append({'line': src.line(toks[st['head']].start),
+                               'columns': [output_name(src, it) or '(no name)' for it in items]})
         elif k == 'UPDATE':
             in_set = False
             for i in range(st['head'] + 1, b - 1):
@@ -285,6 +280,8 @@ def worktype_assignments(src, every):
         elif k in ('EXEC', 'INSERT'):
             for i in range(a, b):
                 if toks[i].up in ('EXEC', 'EXECUTE') and toks[i].depth == toks[a].depth:
+                    if toks[i].kind == 'word':
+                        calls.append(exec_call(src, i, b, outs, assigns))
                     for j in range(i + 1, b - 1):
                         if toks[j].up == var and (toks[j + 1].up in ('OUTPUT', 'OUT') or
                                                  j == i + 1 and toks[j + 1].up == '='):
@@ -292,13 +289,24 @@ def worktype_assignments(src, every):
         elif k == 'FETCH':
             into = next((i for i in range(a + 1, b) if toks[i].up == 'INTO'), b)
             assigned.update(t.start for t in toks[into:b] if t.up == var)
-    return sorted({src.line(pos) for pos in assigned})
+        elif k in ('RAISERROR', 'THROW'):
+            lit = None
+            if k == 'RAISERROR' and a + 2 < b and toks[a + 1].up == '(' and toks[a + 2].kind == 'str':
+                lit = src.literal(toks[a + 2])
+            elif k == 'THROW' and a + 3 < b and toks[a + 3].kind == 'str':
+                lit = src.literal(toks[a + 3])
+            errors.append({'line': src.line(toks[a].start), 'statement': k, 'message': lit})
+    return {
+        'worktype_assigned': sorted({src.line(pos) for pos in assigned}),
+        'worktype_normalized': [{'line': src.line(p), 'literals': v} for p, v in sorted(normalized.items())],
+        'writes': writes, 'result_sets': result, 'errors': errors, 'exec_calls': calls,
+        'output_assignments': sorted(assigns, key=lambda x: x['line']),
+    }
 
 
-def gbn_checks(src, sts, xmls):
+def gbn_checks(src, spans, xmls):
     """Tie row-state comparisons to XML row sources, not to unrelated table or variable checks."""
     toks = src.toks
-    spans = list(statement_spans(sts))
     xml_at = {x['pos']: x['node'] for x in xmls if x['node']}
     tables = {}
     # First trace destinations filled directly from OPENXML, regardless of use order in the procedure.
@@ -308,9 +316,9 @@ def gbn_checks(src, sts, xmls):
             continue
         dest = None
         if st['kind'] == 'INSERT':
-            dest = T.write_target(src, st)
+            dest = st['target']
         elif st['kind'] == 'SELECT':
-            _, end = select_items(toks, st)
+            end = st['select_end']
             if end and end.up == 'INTO':
                 i = next(i for i in range(a, b) if toks[i] is end)
                 parts, _ = T.qualified(src, i + 1, b)
@@ -365,26 +373,27 @@ def gbn_checks(src, sts, xmls):
 
 
 def outline(path, name=None):
-    raw = read_sql(path)
-    src, hd, others = T.procedure(T.Source(raw), name)
+    return describe(path, *T.procedure(T.Source(read_sql(path)), name))
+
+
+def describe(path, src, hd, others):
     toks = src.toks
-    info = parse(raw, src)
-    body = hd['body']
-    sts = T.statements(toks, body)
-    every = [st for st, _, _ in T.walk(sts)]
+    info = metadata(src, hd, others)
+    walk = list(T.walk(T.statements(toks, hd['body'])))
+    spans = list(statement_spans(walk))
     res = {'file': os.path.abspath(path), 'name': info['name'], 'schema': info['schema'],
-           'lines': raw.count('\n') + 1, 'body_line': info['body_line'], 'end_line': info['end_line']}
+           'lines': len(src.newlines) + 1, 'body_line': info['body_line'], 'end_line': info['end_line']}
     if others:
         res['other_procedures'] = others
     res['params'] = [{'name': p['name'], 'type': p['type'], 'default': p['default'], 'output': p['output'],
                       'line': src.line(p['pos'])} for p in info['params']]
-    res['worktype_checks'], res['worktype_guards'] = worktype(src, sts, body)
-    res['worktype_assigned'] = worktype_assignments(src, every)
-    res['worktype_normalized'] = [{'line': src.line(p), 'literals': v}
-                                  for p, v in sorted(worktype_normalized(src, every).items())]
-    res['gbn_checks'] = gbn_checks(src, sts, info['xmls'])
+    res['worktype_checks'], res['worktype_guards'] = worktype(src, walk, spans)
+    facts = analyze(src, walk, {p['name'] for p in info['params'] if p['output']})
+    res['worktype_assigned'] = facts.pop('worktype_assigned')
+    res['worktype_normalized'] = facts.pop('worktype_normalized')
+    res['gbn_checks'] = gbn_checks(src, spans, info['xmls'])
     tran = []
-    for st in every:
+    for st, _, _ in walk:
         k, a = st['kind'], st['a']
         words = [t.up for t in toks[a:min(a + 3, st['b'])]]
         if k in ('BEGIN TRAN', 'BEGIN TRY', 'BEGIN CATCH'):
@@ -399,44 +408,7 @@ def outline(path, name=None):
     res['xml_sources'] = [{'line': x['line'], 'param': x['param'], 'path': x['path'], 'node': x['node'],
                            'columns': [dict(c, type=t) for c, (_, t) in zip(x['columns'], x['cols'])]}
                           for x in info['xmls']]
-    writes = []
-    for st in every:
-        table = T.write_target(src, st)
-        if table:
-            writes.append({'line': src.line(toks[st['head']].start),
-                           'end_line': src.line(toks[st['b'] - 1].end - 1),
-                           'kind': st['kind'], 'table': table})
-    res['writes'] = writes
-    outs = {p['name'] for p in info['params'] if p['output']}
-    result, assigns, errors, calls = [], [], [], []
-    for st in every:
-        k, a = st['kind'], st['a']
-        if k == 'SELECT':
-            items, end = select_items(toks, st)
-            if items and len(items[0]) > 1 and items[0][0].kind == 'var' and items[0][1].up in T.ASSIGN:
-                for it in items:
-                    if it and it[0].up in outs and len(it) > 1 and it[1].up in T.ASSIGN:
-                        assigns.append({'line': src.line(it[0].start), 'param': it[0].up, 'via': 'SELECT'})
-            elif items and not (end is not None and end.up == 'INTO'):
-                result.append({'line': src.line(toks[st['head']].start),
-                               'columns': [output_name(src, it) or '(no name)' for it in items]})
-        elif k == 'SET' and a + 2 < st['b'] and toks[a + 1].up in outs and toks[a + 2].up in T.ASSIGN:
-            assigns.append({'line': src.line(toks[a].start), 'param': toks[a + 1].up, 'via': 'SET'})
-        elif k in ('RAISERROR', 'THROW'):
-            lit = None
-            if k == 'RAISERROR' and a + 2 < st['b'] and toks[a + 1].up == '(' and toks[a + 2].kind == 'str':
-                lit = src.literal(toks[a + 2])
-            elif k == 'THROW' and a + 3 < st['b'] and toks[a + 3].kind == 'str':
-                lit = src.literal(toks[a + 3])
-            errors.append({'line': src.line(toks[a].start), 'statement': k, 'message': lit})
-        if k in ('EXEC', 'INSERT'):
-            for i in range(a, st['b']):
-                if toks[i].up in ('EXEC', 'EXECUTE') and toks[i].kind == 'word' and toks[i].depth == toks[a].depth:
-                    calls.append(exec_call(src, i, st['b'], outs, assigns))
-    res['result_sets'] = result
-    res['errors'] = errors
-    res['exec_calls'] = calls
-    res['output_assignments'] = sorted(assigns, key=lambda x: x['line'])
+    res.update(facts)
     return res
 
 
@@ -444,5 +416,6 @@ if __name__ == '__main__':
     if len(sys.argv) != 2:
         print(__doc__)
         sys.exit(2)
-    sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
-    print(json.dumps(outline(sys.argv[1]), ensure_ascii=False, indent=1))
+    from ace_lang import json_output, print_json
+    json_output()
+    print_json(outline(sys.argv[1]))

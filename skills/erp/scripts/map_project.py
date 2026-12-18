@@ -1,13 +1,4 @@
-"""Draft a framework profile for an unfamiliar WinForms solution (ideas from ECC codebase-onboarding / code-explorer, MIT).
-
-  python map_project.py <solution folder> [--name <PROJECT>] [--md <out.md>]
-
-Scans .cs / .Designer.cs files (bin, obj, backup folders skipped) and counts what the screens actually use:
-base form class, edit-mode enum, control types and their prefix, DB call methods, grid→XML helper, message
-methods, code-binding helper, SP names and modules. Prints a Markdown draft of the role table in
-<profile>/profile.md plus a <profile>/projects/<PROJECT>.md skeleton (local only, never in the repo). Counts are evidence; check the top file of each row
-before writing names into rules.
-"""
+"""Draft a WinForms framework profile (ideas from ECC codebase-onboarding / code-explorer, MIT)."""
 import argparse
 import collections
 import io
@@ -51,7 +42,17 @@ def main(argv):
     root = os.path.abspath(a.root)
     name = a.name or os.path.basename(root.rstrip('\\/'))
     C = collections.Counter
-    base, ctypes, prefixes, dbcalls, xml, msgs, binds, sps, mods, enums, users = C(), C(), C(), C(), C(), C(), C(), C(), C(), {}, C()
+    base, ctypes, prefixes, mods = C(), C(), C(), C()
+    dbcalls, xml, msgs, binds, sps, users = C(), C(), C(), C(), C(), C()
+    enums = {}
+    patterns = (
+        (dbcalls, r'\b(\w+\.(?:Exec\w*|GetDataSet\w*|GetDataTable\w*|ExecuteNonQuery|Fill))\s*\('),
+        (xml, r'\b(\w+\.\w*ToXml\w*|\w*ToXml\w*)\s*\('),
+        (msgs, r'\b((?:Show)?(?:Message|Msg)\w*|MessageBox\.Show|XtraMessageBox\.Show)\s*\('),
+        (binds, r'\b(\w+\.Binding\w*Code|\w+\.Bind\w*Code\w*)\s*\('),
+        (sps, r'"((?:sp|SP|usp|USP)_\w+)"'),
+        (users, r'\b(userInfo\.\w+|UserInfo\.\w+|LoginInfo\.\w+)'),
+    )
     screens, files = 0, 0
     for p in walk(root):
         files += 1
@@ -72,14 +73,9 @@ def main(argv):
                 mods[rel[1] if len(rel) > 1 and rel[0].lower() == 'programs' else rel[0]] += 1
         for en, body in re.findall(r'\benum\s+(\w*(?:Mode|Edit)\w*)\s*\{([^}]*)\}', t):
             enums.setdefault(en, (p, ' '.join(x.strip() for x in body.split(',') if x.strip())))
-        for obj, meth in re.findall(r'\b(\w+)\.(Exec\w*|GetDataSet\w*|GetDataTable\w*|ExecuteNonQuery|Fill)\s*\(', t):
-            dbcalls['%s.%s' % (obj, meth)] += 1
-        xml.update(re.findall(r'\b(\w+\.\w*ToXml\w*|\w*ToXml\w*)\s*\(', t))
-        msgs.update(re.findall(r'\b((?:Show)?(?:Message|Msg)\w*|MessageBox\.Show|XtraMessageBox\.Show)\s*\(', t))
-        binds.update(re.findall(r'\b(\w+\.Binding\w*Code|\w+\.Bind\w*Code\w*)\s*\(', t))
-        sps.update(re.findall(r'"((?:sp|SP|usp|USP)_\w+)"', t))
-        users.update(re.findall(r'\b(userInfo\.\w+|UserInfo\.\w+|LoginInfo\.\w+)', t))
-    sp_pref = C(re.sub(r'_(SELECT|SAVE|SEL|INS|UPD|DEL)$', r'_<\1>', s, flags=re.I).split('_')[0] for s in sps)
+        for counts, pattern in patterns:
+            counts.update(re.findall(pattern, t))
+    sp_pref = C(s.split('_')[0] for s in sps)
     lines = ['# %s: framework profile draft' % name, '',
              '%s, %d .cs files, %d screens (class with a Designer). Counts = uses; check the top file before using a name.' % (root, files, screens), '',
              '| Role | Found | Count/evidence |', '| --- | --- | --- |',
@@ -87,12 +83,9 @@ def main(argv):
              '| Edit-mode enum | %s | %s |' % (', '.join('`%s`' % k for k in list(enums)[:2]) or '없음',
                                            '; '.join('%s: %s' % (k, v[1][:80]) for k, v in list(enums.items())[:2]) or ''),
              '| Control library prefix | %s | Designer field types |' % top(prefixes, 2),
-             '| Most used control types | %s | |' % top(ctypes, 6),
-             '| DB calls | %s | |' % top(dbcalls, 4),
-             '| Grid → XML | %s | |' % top(xml, 2),
-             '| Messages | %s | |' % top(msgs, 4),
-             '| Code binding | %s | |' % top(binds, 2),
-             '| User/session info | %s | |' % top(users, 3),
+             *('| %s | %s | |' % (role, top(counts, limit)) for role, counts, limit in (
+                 ('Most used control types', ctypes, 6), ('DB calls', dbcalls, 4), ('Grid → XML', xml, 2),
+                 ('Messages', msgs, 4), ('Code binding', binds, 2), ('User/session info', users, 3))),
              '| SP name prefix | %s | %d SP names in code |' % (top(sp_pref, 2), len(sps)),
              '| Modules (screens) | %s | |' % top(mods, 8),
              '', '## projects/%s.md skeleton' % name, '',

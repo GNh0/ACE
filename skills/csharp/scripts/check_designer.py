@@ -1,36 +1,16 @@
-"""ACE csharp static checker. Usage:
-python check_designer.py <X.Designer.cs | X.cs> [--original <orig_copy>] [--project <solution_root>]
-                         [--sibling <sibling.Designer.cs> ...]
-*.Designer.cs runs Designer checks; other .cs files run code-behind checks. With --original, only newly added/changed items are judged.
-Final line: 'ACE-CHECK: PASS <passed>/<judged>' or 'ACE-CHECK: FAIL <passed>/<judged>'. Exits 1 on any failure.
-"""
-import argparse
+"""Static checks for Designer files and code-behind changes."""
 from collections import Counter
-import difflib
-import io
-import json
 import os
 import re
 import sys
 
-PASS, FAIL, CHECK = '통과', '실패', '확인'
-
-
-def profile_dir():
-    """Local framework profile (real names never ship in the repo): $ACE_PROFILE_DIR or ~/.claude/ace/profile."""
-    return os.environ.get('ACE_PROFILE_DIR') or os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'profile')
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../../sql/scripts')))
+import ace_lang
+from ace_lang import CHECK, FAIL, PASS, profile_dir, read_text
 
 
 def load_framework():
-    """프로필의 컨트롤 값(<profile>/designer.json, 형식은 skills/erp/data/designer.example.json). 없으면 빈 값:
-    컨트롤 라이브러리 크기·블록·역할·접두어 점검을 건너뛴다."""
-    p = os.path.join(profile_dir(), 'designer.json')
-    try:
-        with io.open(p, encoding='utf-8') as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return ace_lang.load_profile('designer.json')
 
 
 FW = load_framework()
@@ -58,71 +38,47 @@ USUAL = {k: tuple(v) for k, v in FW.get('usual', {}).items()}
 SKIP_LAYOUT = {'TableLayoutPanel', 'FlowLayoutPanel', 'LayoutControl'}
 
 
-def read_text(path):
-    with io.open(path, 'rb') as f:
-        data = f.read()
-    encs = ['utf-8-sig', 'cp949']
-    if data[:2] in (b'\xff\xfe', b'\xfe\xff') or b'\x00' in data[:200]:  # UTF-16 with BOM or NUL bytes
-        encs.insert(0, 'utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-16-le')
-    for enc in encs:
-        try:
-            return data.decode(enc).replace('\r\n', '\n').replace('\r', '\n')
-        except UnicodeError:
-            continue
-    raise ValueError('Cannot decode file: ' + path)
+def pair(v, kind='Size'):
+    m = re.search(kind + r'\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)', v or '')
+    return tuple(map(int, m.groups())) if m else None
 
 
-def size_of(v):
-    m = re.search(r'Size\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)', v or '')
-    return (int(m.group(1)), int(m.group(2))) if m else None
-
-
-def point_of(v):
-    m = re.search(r'Point\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)', v or '')
-    return (int(m.group(1)), int(m.group(2))) if m else None
+def summary_has_count(text):
+    return 'SummaryItemType.Count' in text or re.search(r'\bCount\s*,', text)
 
 
 class Designer(object):
     def __init__(self, text):
         self.types, self.props, self.parent, self.cols, self.events, self.main = {}, {}, {}, {}, [], {}
         self.parent_line = {}
-        self.summ = {c: s for c, s in re.findall(r'this\.(\w+)\.Summary\.AddRange\((.*?)\}\);', text, re.S)}
+        self.summ = dict(re.findall(r'this\.(\w+)\.Summary\.AddRange\((.*?)\}\);', text, re.S))
         self.has_count = 'SummaryItemType.Count' in text
         lines = text.split('\n')
         start = next((i for i, l in enumerate(lines) if 'void InitializeComponent' in l), 0)
         view = owner = None
         for i in range(start, len(lines)):
             l, n = lines[i], i + 1
-            if view:
+            if not (view or owner):
+                m = re.match(r'\s*this\.(?:(\w+)\.Columns|(?:(\w+)\.)?Controls)\.AddRange\(', l)
+                if m:
+                    view = m.group(1)
+                    if view:
+                        self.cols[view] = []
+                    else:
+                        owner = m.group(2) or 'this'
+                    l = l.split('{', 1)[-1]
+            if view or owner:
                 for c in re.findall(r'this\.(\w+)', l):
-                    self.cols[view].append((c, n))
+                    if view:
+                        self.cols[view].append((c, n))
+                    else:
+                        self.parent[c], self.parent_line[c] = owner, n
                 if '}' in l:
-                    view = None
-                continue
-            if owner:  # inside Controls.AddRange(new Control[] { ... })
-                for c in re.findall(r'this\.(\w+)', l):
-                    self.parent[c], self.parent_line[c] = owner, n
-                if '}' in l:
-                    owner = None
+                    view = owner = None
                 continue
             m = re.match(r'\s*this\.(\w+)\s*=\s*new\s+([\w.]+)\s*\(', l)
             if m:
                 self.types[m.group(1)] = (m.group(2).split('.')[-1], n)
-                continue
-            m = re.match(r'\s*this\.(\w+)\.Columns\.AddRange\(', l)
-            if m:
-                view = m.group(1)
-                self.cols[view] = [(c, n) for c in re.findall(r'this\.(\w+)', l.split('{', 1)[-1])]
-                if '}' in l:
-                    view = None
-                continue
-            m = re.match(r'\s*this\.(?:(\w+)\.)?Controls\.AddRange\(', l)
-            if m:
-                owner = m.group(1) or 'this'
-                for c in re.findall(r'this\.(\w+)', l.split('{', 1)[-1]):
-                    self.parent[c], self.parent_line[c] = owner, n
-                if '}' in l:
-                    owner = None
                 continue
             m = re.match(r'\s*this\.(?:(\w+)\.)?Controls\.Add\(this\.(\w+)\)', l)
             if m:
@@ -148,7 +104,7 @@ class Designer(object):
         return self.types.get(name, ('', 0))[1]
 
     def size(self, name, defaults):
-        s = size_of(self.prop(name, 'Size')[0]) or defaults.get(self.typ(name))
+        s = pair(self.prop(name, 'Size')[0]) or defaults.get(self.typ(name))
         w, h = self.prop(name, 'Width')[0], self.prop(name, 'Height')[0]
         if s and (w or h):
             s = (int(w) if w and w.isdigit() else s[0], int(h) if h and h.isdigit() else s[1])
@@ -158,24 +114,15 @@ class Designer(object):
         return {g[3:] for g in self.main if g.startswith('grd')}
 
     def view_has_count(self, v):
-        """True when view `v` has a Count summary item on any of its columns."""
-        return any(
-            'SummaryItemType.Count' in self.summ.get(c, '') or re.search(r'\bCount\s*,', self.summ.get(c, ''))
-            for c, _ in self.cols.get(v, [])
-        )
+        return any(summary_has_count(self.summ.get(c, '')) for c, _ in self.cols.get(v, []))
 
     def role_has_count(self, g, single_grid=False):
-        """True when this Designer has a same-role grid for `g` whose view has a Count summary."""
-        sfx = g[3:] if g.startswith('grd') else g
-        role = sfx.lower()
-        for og, ov in self.main.items():
-            osfx = og[3:] if og.startswith('grd') else og
-            if osfx.lower() == role:
-                if self.view_has_count(ov):
-                    return True
-            elif single_grid and len(self.main) == 1 and TABLE.match(sfx) and TABLE.match(osfx):
-                if self.view_has_count(ov):
-                    return True
+        sfx = g.removeprefix('grd')
+        single = single_grid and len(self.main) == 1 and TABLE.match(sfx)
+        for grid, view in self.main.items():
+            other = grid.removeprefix('grd')
+            if (other.lower() == sfx.lower() or single and TABLE.match(other)) and self.view_has_count(view):
+                return True
         return False
 
 
@@ -194,21 +141,33 @@ def find_project(path):
 _PROJECTS = {}  # one solution scan per run: the Stop hook checks several files of the same solution
 
 
+def file_evidence(path):
+    text = read_text(path)
+    name = os.path.basename(os.path.normcase(path))
+    suffixes, size = set(), {}
+    if name.lower().endswith('.designer.cs'):
+        suffixes.update(re.findall(r'this\.grd(\w+)\.MainView\s*=', text))
+    elif CTRL_PREFIX and name.lower().startswith(CTRL_PREFIX.lower()):
+        m = re.search(r'^\s*base\.Size\s*=\s*new\s+(?:System\.Drawing\.)?Size\((\d+),\s*(\d+)\)', text, re.M)
+        if m:
+            size[os.path.splitext(name)[0]] = tuple(map(int, m.groups()))
+    return set(re.findall(r'\w+', text)), suffixes, size
+
 def scan_project(root):
-    """{path: text} of the solution's .cs files (no backups or build folders) and whether any could not be read."""
+    """Cache per-file evidence, not source text: each target excludes itself."""
     key = os.path.normcase(os.path.abspath(root))
     if key not in _PROJECTS:
-        texts, broken = {}, []
+        evidence, broken = {}, []
         for d, dirs, files in os.walk(root, onerror=broken.append):
             dirs[:] = [x for x in dirs if x.lower() not in ('bin', 'obj', 'backup', '.svn', '.git', 'packages')]
             for f in files:
                 if f.lower().endswith('.cs') and 'BAK' not in f.upper():
                     p = os.path.join(d, f)
                     try:
-                        texts[os.path.normcase(os.path.abspath(p))] = read_text(p)
+                        evidence[os.path.normcase(os.path.abspath(p))] = file_evidence(p)
                     except (OSError, ValueError):
                         broken.append(p)
-        _PROJECTS[key] = (texts, bool(broken))
+        _PROJECTS[key] = (evidence, bool(broken))
     return _PROJECTS[key]
 
 
@@ -218,20 +177,14 @@ def project_info(root, self_path):
     defaults, suffixes = {}, set()
     if not root:
         return defaults, suffixes, None
-    texts, broken = scan_project(root)
+    evidence, broken = scan_project(root)
     me = os.path.normcase(os.path.abspath(self_path))
     words = set()
-    for p, text in texts.items():
-        f = os.path.basename(p)
-        if p == me:
-            continue
-        words.update(re.findall(r'\w+', text))
-        if CTRL_PREFIX and f.lower().startswith(CTRL_PREFIX.lower()) and not f.lower().endswith('.designer.cs'):
-            m = re.search(r'^\s*base\.Size\s*=\s*new\s+(?:System\.Drawing\.)?Size\((\d+),\s*(\d+)\)', text, re.M)
-            if m:  # 프로필의 컨트롤 라이브러리 소스
-                defaults[os.path.splitext(f)[0]] = (int(m.group(1)), int(m.group(2)))
-        elif f.lower().endswith('.designer.cs'):
-            suffixes |= set(re.findall(r'this\.grd(\w+)\.MainView\s*=', text))
+    for p, (names, grids, size) in evidence.items():
+        if p != me:
+            words.update(names)
+            suffixes.update(grids)
+            defaults.update(size)
     return defaults, suffixes, None if broken else words
 
 
@@ -255,12 +208,20 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
     o = Designer(orig) if orig is not None else None
     # 이름은 새 컨트롤만, 배치·크기·정렬은 새 컨트롤과 속성을 바꾼 기존 컨트롤만 판정한다
     vals = lambda x, n: {k: v[0] for k, v in x.props.get(n, {}).items()}
-    added = [n for n in d.types if o is None or n not in o.types]
-    new = [n for n in d.types if n in added or vals(o, n) != vals(d, n) or o.parent.get(n) != d.parent.get(n)]
+    added = {n: None for n in d.types if not o or n not in o.types}
+    new = {n: None for n in d.types if n in added or vals(o, n) != vals(d, n) or o.parent.get(n) != d.parent.get(n)}
     r = []
 
     def item(name, ls, note='', st=FAIL):
         r.append((st if ls else PASS, name, sorted(set(ls)), note))
+
+    def details(name, rows, limit=6, review=False, suffix=''):
+        lines = [ln for ln, _ in rows]
+        note = ', '.join(msg for _, msg in rows[:limit]) + suffix
+        if not review:
+            item(name, lines, note)
+        elif rows:  # Notices retain order and duplicate lines.
+            r.append((CHECK, name, lines, note))
 
     # Phantom members (a regenerated Designer kept a property the library does not have): on the project's own control
     # types, a property name found in no other .cs file of the solution and not in the original fails; when the
@@ -275,11 +236,8 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
             leaf = k.split('.')[-1]
             if leaf not in known and (proj_words is None or leaf not in proj_words):
                 (bad if proj_words is not None else unsure).append((ln, '%s.%s' % (n, k)))
-    item('No phantom members (absent from the target solution and the original)', [x[0] for x in bad],
-         ', '.join(x[1] for x in bad[:8]))
-    if unsure:
-        r.append((CHECK, 'Unverified members (solution not scanned or not fully readable)', [x[0] for x in unsure],
-                  ', '.join(x[1] for x in unsure[:8])))
+    details('No phantom members (absent from the target solution and the original)', bad, 8)
+    details('Unverified members (solution not scanned or not fully readable)', unsure, 8, True)
 
     bad, notes = [], []
     for n in new:
@@ -306,10 +264,9 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
             notes.append('%s height %d' % (n, s[1]))
         for key, free in (('MaximumSize', 65535), ('MinimumSize', 0)):  # free = constructor default (unbounded)
             v, ln = d.prop(n, key)
-            ov = size_of(o.prop(n, key)[0]) if o is not None and n in o.types else None
-            if size_of(v) and ov and ov[1] == size_of(v)[1]:
-                continue
-            if size_of(v) and size_of(v)[1] not in (25, free):
+            ov = pair(o.prop(n, key)[0]) if o is not None and n in o.types else None
+            size = pair(v)
+            if size and size[1] not in (25, free) and not (ov and ov[1] == size[1]):
                 bad.append(ln)
                 notes.append('%s.%s' % (n, key))
     # CHECK item: user may request a taller height; hook does not block, verify against user request in report
@@ -319,14 +276,15 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
         r.append((CHECK, 'Multi-line label height', tall, 'Verify whether this label intentionally spans multiple rows'))
 
     accepted = {t: {w} | EXTRA_W.get(t, set()) for t, (w, h) in defaults.items()}
-    for other in sibs + ([o] if o else []):
+    refs = sibs + ([o] if o else [])
+    for other in refs:
         for n in other.types:
-            s = size_of(other.prop(n, 'Size')[0])
+            s = pair(other.prop(n, 'Size')[0])
             if s and other.typ(n) in accepted:
                 accepted[other.typ(n)].add(s[0])
     odd = []
     for n in new:
-        t, s = d.typ(n), size_of(d.prop(n, 'Size')[0])
+        t, s = d.typ(n), pair(d.prop(n, 'Size')[0])
         if t in accepted and s and s[0] not in accepted[t] and d.prop(n, 'Visible')[0] != 'false':
             odd.append((n, t, s[0], d.prop(n, 'Size')[1]))
     groups = {}
@@ -339,8 +297,9 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
         if len(g) >= 3 and LABEL in kinds and kinds & SINGLE:
             shrunk += g
     item('Do not shrink multiple controls to one width (keep default sizes)', [ln for _, _, ln in shrunk],
-         ', '.join('%s %d<%d' % (n, size_of(d.prop(n, 'Size')[0])[0], defaults[t][0]) for n, t, _ in shrunk[:8]))
-    rest = [x for x in odd if x[0] not in {n for n, _, _ in shrunk}]
+         ', '.join('%s %d<%d' % (n, pair(d.prop(n, 'Size')[0])[0], defaults[t][0]) for n, t, _ in shrunk[:8]))
+    reduced = {n for n, _, _ in shrunk}
+    rest = [x for x in odd if x[0] not in reduced]
     if rest:
         r.append((CHECK, 'New control size differs from default', [x[3] for x in rest],
                   ', '.join('%s %d(default %d)' % (n, w, defaults[t][0]) for n, t, w, _ in rest[:8])
@@ -350,7 +309,7 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
     kids = {}
     for n, p in d.parent.items():
         dock, vis = d.prop(n, 'Dock')[0], d.prop(n, 'Visible')[0]
-        loc, s = point_of(d.prop(n, 'Location')[0]), d.size(n, defaults)
+        loc, s = pair(d.prop(n, 'Location')[0], 'Point'), d.size(n, defaults)
         if d.typ(p) in SKIP_LAYOUT or (dock and not dock.endswith('None')) or vis == 'false' or not loc or not s:
             continue
         kids.setdefault(p, []).append((n, loc[0], loc[1], s[0], s[1]))
@@ -394,7 +353,7 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
         if st == FAIL or bad:
             item(name, bad, '; '.join(notes[:5]), st)
 
-    roles = ROLES | proj_suffixes | {x for s in sibs for x in s.grid_suffixes()} | (o.grid_suffixes() if o else set())
+    roles = ROLES | proj_suffixes | {x for s in refs for x in s.grid_suffixes()}
     bad, notes, odd_role = [], [], []
     for g, v in d.main.items():
         sfx = g[3:] if g.startswith('grd') else None
@@ -437,7 +396,6 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
     att = {v[0].replace('this.', '') for p in d.props.values() for k, v in p.items() if k == 'ColumnEdit'}
     edit_bad, edit_chk, foot_bad, sum_chk, cnt_chk, cnt_bad = [], [], [], [], [], []
     o_summ = o.summ if o else {}
-    refs = sibs + ([o] if o else [])
     single_grid = len(d.main) == 1
     for g, v in d.main.items():
         cols = [c for c, _ in d.cols.get(v, []) if c in added and d.prop(c, 'Visible')[0] == 'true']
@@ -462,8 +420,7 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
         # Newly added Count summary: must sit on first non-editable visible column and end with '건'
         for c, _ in d.cols.get(v, []):
             s = summ.get(c, '')
-            if ('SummaryItemType.Count' not in s and not re.search(r'\bCount\s*,', s)) or (
-                    o is not None and ('SummaryItemType.Count' in o_summ.get(c, '') or re.search(r'\bCount\s*,', o_summ.get(c, '')))):
+            if not summary_has_count(s) or summary_has_count(o_summ.get(c, '')):
                 continue
             target = first_locked(d, v)
             m = re.search(r'Count\s*,\s*"[^"]*"\s*,\s*"([^"]*)"', s)
@@ -474,18 +431,15 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
     for rp in added:
         if d.typ(rp).startswith(('RepositoryItem',) + ((CTRL_PREFIX + 'rps',) if CTRL_PREFIX else ())) and (rp not in reg or rp not in att):
             edit_bad.append((d.line(rp), '%s %s' % (rp, 'not in RepositoryItems' if rp not in reg else 'no ColumnEdit link')))
-    item('Numeric rpsSpin / code rpscbo, Repository registration & ColumnEdit link', [x[0] for x in edit_bad],
-         ', '.join(x[1] for x in edit_bad[:6]))
-    if edit_chk:
-        r.append((CHECK, 'Code column (DIV/EMP/MAN) without rpscbo', [x[0] for x in edit_chk], ', '.join(x[1] for x in edit_chk[:6])))
-    item('Grid footer (ShowFooter when summary exists; Count when same-role sibling has it)', [x[0] for x in foot_bad], ', '.join(x[1] for x in foot_bad[:4]))
-    item('Grid Count column & format (first non-editable column, "...건")', [x[0] for x in cnt_bad], ', '.join(x[1] for x in cnt_bad[:4]))
-    if cnt_chk:
-        r.append((CHECK, 'No Count summary on grid', [x[0] for x in cnt_chk], ', '.join(x[1] for x in cnt_chk[:4])
-                  + ': add Count "{0:#,##0}건" on the first non-editable column only for record grids when the same-role sibling has one; omit on aggregate/statistics grids or when the sibling has none'))
-    if sum_chk:
-        r.append((CHECK, 'No Sum summary on QTY/AMT column', [x[0] for x in sum_chk], ', '.join(x[1] for x in sum_chk[:6])
-                  + '. Check same-role sibling (user screens put Sum on 69% of QTY and 85% of AMT columns)'))
+    details('Numeric rpsSpin / code rpscbo, Repository registration & ColumnEdit link', edit_bad)
+    details('Code column (DIV/EMP/MAN) without rpscbo', edit_chk, review=True)
+    details('Grid footer (ShowFooter when summary exists; Count when same-role sibling has it)', foot_bad, 4)
+    details('Grid Count column & format (first non-editable column, "...건")', cnt_bad, 4)
+    details('No Count summary on grid', cnt_chk, 4, True,
+            ': add Count "{0:#,##0}건" on the first non-editable column only for record grids when the same-role '
+            'sibling has one; omit on aggregate/statistics grids or when the sibling has none')
+    details('No Sum summary on QTY/AMT column', sum_chk, review=True,
+            suffix='. Check same-role sibling (user screens put Sum on 69% of QTY and 85% of AMT columns)')
 
     old_ev = {e for e, _ in o.events} if o else set()
     item('No new event subscriptions in InitializeComponent (wire in constructor)', [ln for e, ln in d.events if e not in old_ev],
@@ -497,12 +451,17 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
         moved, crossed, resized = [], [], []
         groups = [g for g in o.types if g in d.types and re.search(r'Group|Panel|Tab', o.typ(g))]
 
+        def bounds(x, n):
+            loc, size = pair(x.prop(n, 'Location')[0], 'Point'), x.size(n, defaults)
+            if loc and size:
+                return loc[0], loc[1], loc[0] + size[0], loc[1] + size[1]
+
+        boxes = {(x, n): bounds(x, n) for x in (o, d) for n in x.types} if groups else {}
+
         def inside(x, n, g):
-            a, b = point_of(x.prop(n, 'Location')[0]), x.size(n, defaults)
-            ga, gb = point_of(x.prop(g, 'Location')[0]), x.size(g, defaults)
-            if not (a and b and ga and gb) or x.parent.get(n) != x.parent.get(g):
-                return None
-            return ga[0] <= a[0] and a[0] + b[0] <= ga[0] + gb[0] and ga[1] <= a[1] and a[1] + b[1] <= ga[1] + gb[1]
+            a, b = boxes[x, n], boxes[x, g]
+            if a and b and x.parent.get(n) == x.parent.get(g):
+                return b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3]
         for n in d.types:
             if n not in o.types:
                 continue
@@ -518,9 +477,7 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
         for name, rows in (('Existing control moved to another parent', moved),
                            ('Existing control crossed a group boundary', crossed),
                            ('Existing control size changed', resized)):
-            if rows:
-                r.append((CHECK, name, [x[0] for x in rows], ', '.join(x[1] for x in rows[:6])
-                          + '. Keep unless the user asked for it'))
+            details(name, rows, review=True, suffix='. Keep unless the user asked for it')
         for n in d.types:
             if n not in o.types:
                 continue
@@ -559,6 +516,7 @@ def check_cs(raw, orig):
     if orig is None:
         added = [i for i, l in enumerate(lines) if not l.strip().startswith('//')]
     else:
+        import difflib
         old, new = [x.strip() for x in orig.split('\n')], [x.strip() for x in lines]
         left, kept = Counter(old), set()
         for tag, _, _, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
@@ -589,15 +547,7 @@ def fmt_lines(ls, limit=12):
 
 
 def report(results):
-    out = []
-    for st, name, ls, note in results:
-        tail = ' / '.join(x for x in (fmt_lines(ls), note) if x)
-        out.append('[%s] %s%s' % (st, name, (': ' + tail) if tail else ''))
-    judged = [x for x in results if x[0] in (PASS, FAIL)]
-    ok = sum(1 for x in judged if x[0] == PASS)
-    verdict = 'PASS' if ok == len(judged) else 'FAIL'
-    out.append('ACE-CHECK: %s %d/%d' % (verdict, ok, len(judged)))
-    return out, verdict == 'PASS'
+    return ace_lang.report(results, fmt_lines)
 
 
 def run(path, original=None, project=None, siblings=(), orig_text=None):
@@ -615,6 +565,7 @@ def run(path, original=None, project=None, siblings=(), orig_text=None):
 
 
 def main(argv=None):
+    import argparse
     ap = argparse.ArgumentParser(description='ACE csharp static checker')
     ap.add_argument('file')
     ap.add_argument('--original')
