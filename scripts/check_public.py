@@ -1,4 +1,4 @@
-"""Refuse real names in the public ACE repository. Prints the hits; exit 1 when any.
+"""Refuse real names in the public ACE repository. Prints the hits; exit 1 on hits or git failure.
 
   python -B scripts/check_public.py [--staged]
 
@@ -30,54 +30,76 @@ def load(path):
         return {}
 
 
-def words():
-    prof = load(os.path.join(PROFILE, 'profile.json'))
+def words(prof=None):
+    if prof is None:
+        prof = load(os.path.join(PROFILE, 'profile.json'))
     des = load(os.path.join(PROFILE, 'designer.json'))
     cfg = load(os.path.join(HOME, '.claude', 'ace', 'config.json'))
     w = set()
-    for key in ('base_forms', 'framework_markers', 'private_words'):
-        w.update(prof.get(key) or [])
-    for key in ('number_table', 'numbering_sp', 'profile'):
-        if prof.get(key):
-            w.add(prof[key])
-    w.update((prof.get('save_calls') or {}).keys())
-    w.update((des.get('name_prefix') or {}).keys())
-    if des.get('label_type'):
-        w.add(des['label_type'])
-    w.update(cfg.get('protected_db') or [])
+    for data, arrays, scalars, mappings in (
+        (prof, ('base_forms', 'framework_markers', 'private_words'),
+         ('number_table', 'numbering_sp', 'profile'), ('save_calls',)),
+        (des, (), ('label_type',), ('name_prefix',)),
+        (cfg, ('protected_db',), (), ()),
+    ):
+        for key in arrays:
+            w.update(data.get(key) or [])
+        for key in scalars:
+            if data.get(key):
+                w.add(data[key])
+        for key in mappings:
+            w.update((data.get(key) or {}).keys())
     pdir = os.path.join(PROFILE, 'projects')
     if os.path.isdir(pdir):
         w.update(os.path.splitext(f)[0] for f in os.listdir(pdir) if f.endswith('.md'))
     return sorted((x.strip('.') for x in w if x and len(x.strip('.')) >= 3), key=len, reverse=True)
 
 
+def git(*args):
+    return subprocess.run(['git', '-C', ROOT, *args], capture_output=True, check=True).stdout
+
+
 def tracked(staged):
-    cmd = ['git', '-C', ROOT, 'diff', '--cached', '--name-only', '--diff-filter=ACMR'] if staged else \
-        ['git', '-C', ROOT, 'ls-files', '-co', '--exclude-standard']
-    out = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8').stdout
-    return [l.strip() for l in out.split('\n') if l.strip()]
+    args = ('diff', '--cached', '--name-only', '--diff-filter=ACMR') if staged else (
+        'ls-files', '-co', '--exclude-standard')
+    return [path for path in git(*args, '-z').decode('utf-8').split('\0') if path]
 
 
 def main(argv):
-    ws = words()
+    prof = load(os.path.join(PROFILE, 'profile.json'))
+    ws = words(prof)
     if not ws:
         print('check_public: no local profile, nothing checked')
         return 0
-    extra = load(os.path.join(PROFILE, 'profile.json')).get('private_regex') or []
+    extra = prof.get('private_regex') or []
     rx = re.compile('|'.join([r'(?<![A-Za-z0-9])' + re.escape(x) + r'(?![a-z0-9])' for x in ws] + extra), re.I)
     hits = []
-    for rel in tracked('--staged' in argv):
-        p = os.path.join(ROOT, rel)
-        if not os.path.isfile(p):
-            continue
-        try:
-            text = io.open(p, encoding='utf-8').read()
-        except (UnicodeDecodeError, OSError):
-            continue
-        for i, line in enumerate(text.split('\n'), 1):
-            m = rx.search(line)
-            if m:
-                hits.append('%s:%d: %s' % (rel, i, m.group(0)))
+    staged = '--staged' in argv
+    try:
+        for rel in tracked(staged):
+            p = os.path.join(ROOT, rel)
+            raw = git('show', ':' + rel) if staged else None
+            try:
+                if staged:
+                    text = raw.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+                elif os.path.isfile(p):
+                    with io.open(p, encoding='utf-8') as f:
+                        text = f.read()
+                else:
+                    continue
+            except (UnicodeDecodeError, OSError):
+                continue
+            for i, line in enumerate(text.split('\n'), 1):
+                m = rx.search(line)
+                if m:
+                    hits.append('%s:%d: %s' % (rel, i, m.group(0)))
+    except subprocess.CalledProcessError as exc:
+        print('check_public: git failed (%d): %s' % (exc.returncode, exc.stderr.decode('utf-8', 'replace').strip()),
+              file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print('check_public: git failed: %s' % exc, file=sys.stderr)
+        return 1
     if hits:
         print('check_public: real names from the local profile in the repository (use the example profile):')
         print('\n'.join(hits[:50]) + ('\n... %d more' % (len(hits) - 50) if len(hits) > 50 else ''))
