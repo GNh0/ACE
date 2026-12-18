@@ -4,6 +4,8 @@ framework strings for the generic contract table ([csharp verify.md](../../cshar
 
 ## Contract rows
 
+`contract_diff` (`ace` MCP server; shell: `python -B <ACE>/skills/erp/scripts/contract_diff.py <screen.cs> <sp.sql> [--source <select.sql>]`) fills rows 1-7 and 12 from source with line numbers. Read every cited line before writing the verdict, and finish its `check` rows yourself.
+
 | # | Screen side (framework) | SP side | Verdict |
 | --- | --- | --- | --- |
 | 1 | `SaveTrn(` / `SaveNoTrn(` | transaction code or not | `SaveTrn` + no SP transaction, or `SaveNoTrn` + `BEGIN TRAN`/`COMMIT`/`CATCH` rollback = match; crossed = mismatch. Never drop the SP transaction of an `SaveNoTrn` save ([save-flow.md](save-flow.md#saving-rules)); quote the call line |

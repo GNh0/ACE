@@ -18,7 +18,8 @@ Follow [work](../work/SKILL.md). Framework projects (the base library, base form
 | Adding or changing grid columns | [grid](references/grid.md) |
 | Connecting logic to an existing screen | [screen-change](references/screen-change.md); framework save/delete/events: erp skill |
 | Syntax, event wiring, formats, banned APIs, assembly references or DLL errors | [coding-style](references/coding-style.md) |
-| Screen ↔ SP contract check | [verify](references/verify.md), [verify-evidence](references/verify-evidence.md); framework rows: erp skill |
+| Screen ↔ SP contract check | `ace` MCP `contract_diff` first, then [verify](references/verify.md), [verify-evidence](references/verify-evidence.md); framework rows: erp skill |
+| Reading a screen you did not write (SP calls and their parameters, grid columns, binding fields, where a field is used) | `ace` MCP `cs_outline`, `cs_field_usage` (shell: `python -B <skill folder>/scripts/cs_outline.py`); read the cited lines before editing |
 | Migration, UserControls/timers, XtraReports or workbook exports | [designer](references/designer.md); [screen-behavior](references/screen-behavior.md); [reports](references/reports.md) |
 
 ## Always-keep rules

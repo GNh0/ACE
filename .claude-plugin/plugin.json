@@ -13,7 +13,7 @@
   "mcpServers": {
     "ace": {
       "command": "python",
-      "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/skills/pb/scripts/pb_mcp.py"]
+      "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/mcp/ace_mcp.py"]
     }
   }
 }

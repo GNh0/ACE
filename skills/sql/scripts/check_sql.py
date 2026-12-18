@@ -73,7 +73,7 @@ def read_sql(path):
         data = f.read()
     encs = ['utf-8-sig', 'cp949']
     if data[:2] in (b'\xff\xfe', b'\xfe\xff') or b'\x00' in data[:200]:
-        encs.insert(1, 'utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-16-le')
+        encs.insert(0, 'utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-16-le')
     for enc in encs:
         try:
             return data.decode(enc).replace('\r\n', '\n').replace('\r', '\n')

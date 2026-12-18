@@ -19,6 +19,7 @@ Follow [work](../work/SKILL.md) (contract, [task types](../work/SKILL.md#scope),
 | New SAVE SP | [save](references/save.md) |
 | Change a SAVE SP (allocation, quantity limits: [save-stock](references/save-stock.md)) | [save](references/save.md), [save-edit](references/save-edit.md) |
 | Run checks on a DB | [verify](references/verify.md), [verify-save](references/verify-save.md), [verify-report](references/verify-report.md) |
+| Reading an SP you did not write (parameters, @WORKTYPE branches, OPENXML columns, writes, result sets) | `ace` MCP `sql_outline` (shell: `python -B <skill folder>/scripts/sp_outline.py <file.sql>`); then read the cited lines whole |
 | Compare an existing SP before/after | `python <skill folder>/scripts/make_compare_test.py --sp dbo.<SP> --new <new.sql> --cases <cases.json>` → SAME/DIFF in rollback ([verify-save](references/verify-save.md#shape)) |
 | New project or style reference DB | `python <skill folder>/scripts/mine_style.py <SP folder> [--author <name>]`; `rule`/`dont` → rules, `ask` → ask one at a time |
 

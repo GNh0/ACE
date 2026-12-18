@@ -26,7 +26,7 @@ Review a change against the ACE rules with fresh eyes. **Find, don't fix**: repo
 - Empty `catch { }`, a `catch` that only logs; `QuerySP(...).Tables[0]` without a null check; a save path that returns `true` after a failed call.
 - A debug `SELECT` left in a SAVE (the screen reads the wrong result set).
 
-**Screen ↔ SP contract** ([contract](../erp/references/contract.md)):
+**Screen ↔ SP contract** ([contract](../erp/references/contract.md)). Start with the `ace` MCP tool `contract_diff` (screen `.cs` + SP `.sql`, SELECT SPs as `sources`; shell: `python -B <ACE>/skills/erp/scripts/contract_diff.py`): `mismatch` rows are findings once you read the cited lines; `check` rows need your reading; `match` is static only. Then cover what it cannot see:
 - Every `DbParameter` name exists in the SP with a compatible type; arguments the screen may send as null have `= NULL`.
 - `dt.TableName` = the SP's `OPENXML` path; row states sent (`TableToXml` mask) = the GBN values the SP handles.
 - `@WORKTYPE` values the screen sends = the SP's branches (project mode names).

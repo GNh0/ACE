@@ -61,7 +61,10 @@ SKIP_LAYOUT = {'TableLayoutPanel', 'FlowLayoutPanel', 'LayoutControl'}
 def read_text(path):
     with io.open(path, 'rb') as f:
         data = f.read()
-    for enc in ('utf-8-sig', 'cp949'):
+    encs = ['utf-8-sig', 'cp949']
+    if data[:2] in (b'\xff\xfe', b'\xfe\xff') or b'\x00' in data[:200]:  # UTF-16 with BOM or NUL bytes
+        encs.insert(0, 'utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-16-le')
+    for enc in encs:
         try:
             return data.decode(enc).replace('\r\n', '\n').replace('\r', '\n')
         except UnicodeError:

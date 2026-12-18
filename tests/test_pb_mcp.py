@@ -13,8 +13,8 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / 'skills' / 'pb' / 'scripts' / 'pb_mcp.py'
-sys.path.insert(0, str(SCRIPT.parent))
+SCRIPT = ROOT / 'mcp' / 'ace_mcp.py'
+sys.path.insert(0, str(ROOT / 'skills' / 'pb' / 'scripts'))
 import pb_mcp  # noqa: E402
 
 DW = '''release 12.5;
@@ -318,7 +318,9 @@ class ProtocolTests(PbTestCase):
         replies = {r['id']: r for r in map(json.loads, proc.stdout.splitlines())}
         self.assertEqual(sorted(replies), [1, 2, 3, 4, 5, 6])  # a bad argument type does not end the server
         self.assertEqual(replies[1]['result']['serverInfo']['name'], 'ace')
-        self.assertEqual([t['name'] for t in replies[2]['result']['tools']], ['pb_list', 'pb_export', 'pb_search', 'pb_object'])
+        self.assertEqual([t['name'] for t in replies[2]['result']['tools']],
+                         ['pb_list', 'pb_export', 'pb_search', 'pb_object', 'sql_outline', 'cs_outline',
+                          'cs_field_usage', 'contract_diff'])
         summary = json.loads(replies[3]['result']['content'][0]['text'])
         self.assertEqual(summary['update']['table'], 'orders')
         self.assertTrue(replies[4]['result']['isError'])
@@ -326,7 +328,7 @@ class ProtocolTests(PbTestCase):
 
     def test_every_host_registers_the_server(self):
         claude = json.loads((ROOT / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))
-        self.assertIn('skills/pb/scripts/pb_mcp.py', claude['mcpServers']['ace']['args'][-1])
+        self.assertIn('mcp/ace_mcp.py', claude['mcpServers']['ace']['args'][-1])
         codex = json.loads((ROOT / '.codex-plugin' / 'plugin.json').read_text(encoding='utf-8'))
         codex_mcp = json.loads((ROOT / codex['mcpServers']).read_text(encoding='utf-8'))
         self.assertTrue((ROOT / codex_mcp['mcpServers']['ace']['args'][-1]).is_file())

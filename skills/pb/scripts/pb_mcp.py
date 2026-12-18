@@ -1,6 +1,6 @@
-"""PowerBuilder source tools for ACE: an MCP stdio server and a CLI over the same functions.
+"""PowerBuilder source tools for ACE, served by the ace MCP server (mcp/ace_mcp.py) and as a CLI.
 
-Run with no arguments to serve MCP on stdio. CLI fallback:
+CLI fallback:
     python -B pb_mcp.py list   <pbl> [--filter d_order*]
     python -B pb_mcp.py export <pbl> [object ...]
     python -B pb_mcp.py search <pattern> <pbl-or-folder> [...] [--regex] [--type srw ...]
@@ -27,8 +27,6 @@ import sys
 import time
 from pathlib import Path
 
-SERVER_NAME = "ace"
-SERVER_VERSION = "1.0.0"
 HERE = Path(__file__).resolve().parent
 CACHE_DAYS = 3
 EXPORT_TIMEOUT = 900
@@ -878,8 +876,6 @@ HANDLERS = {
                                        bool(a.get("recursive")), int(a.get("max_results") or 200)),
     "pb_object": lambda a: tool_object(a["pbl"], a["name"]),
 }
-INSTRUCTIONS = ("PowerBuilder library tools. Read the real source before describing PB behavior, "
-                "and cite the returned file paths and line numbers.")
 
 
 def compact(value, indent: int = 0, width: int = 160) -> str:
@@ -902,56 +898,6 @@ def compact(value, indent: int = 0, width: int = 160) -> str:
         return "[\n" + ",\n".join(inner + r for r in rows) + "\n" + pad + "]"
     body = ",\n".join(inner + compact(v, indent + 1, width) for v in value)
     return "[\n" + body + "\n" + pad + "]"
-
-
-def handle(message: dict) -> dict | None:
-    method, msg_id = message.get("method"), message.get("id")
-    if msg_id is None:
-        return None
-    if method == "initialize":
-        version = (message.get("params") or {}).get("protocolVersion") or "2025-06-18"
-        result = {"protocolVersion": version, "capabilities": {"tools": {}},
-                  "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION}, "instructions": INSTRUCTIONS}
-    elif method == "ping":
-        result = {}
-    elif method == "tools/list":
-        result = {"tools": TOOLS}
-    elif method == "tools/call":
-        params = message.get("params") or {}
-        handler = HANDLERS.get(params.get("name"))
-        if handler is None:
-            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": f"unknown tool {params.get('name')}"}}
-        try:
-            data = handler(params.get("arguments") or {})
-            result = {"content": [{"type": "text", "text": compact(data)}]}
-        except Exception as exc:  # a tool failure must never end the server
-            if isinstance(exc, PbError):
-                text = str(exc)
-            elif isinstance(exc, KeyError):
-                text = f"missing argument {exc}"
-            else:
-                text = f"{type(exc).__name__}: {exc}"
-            result = {"content": [{"type": "text", "text": text}], "isError": True}
-    else:
-        return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"method not found: {method}"}}
-    return {"jsonrpc": "2.0", "id": msg_id, "result": result}
-
-
-def serve() -> None:
-    stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
-    for raw in stdin:
-        raw = raw.strip()
-        if not raw:
-            continue
-        try:
-            message = json.loads(raw.decode("utf-8"))
-        except ValueError:
-            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
-        else:
-            reply = handle(message) if isinstance(message, dict) else None
-        if reply is not None:
-            stdout.write(json.dumps(reply, ensure_ascii=False).encode("utf-8") + b"\n")
-            stdout.flush()
 
 
 def cli(argv: list[str]) -> int:
@@ -985,4 +931,6 @@ def cli(argv: list[str]) -> int:
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         sys.exit(cli(sys.argv[1:]))
-    serve()
+    sys.path.insert(0, str(HERE.parents[2] / "mcp"))  # an older registration pointing here still gets the full server
+    import ace_mcp
+    ace_mcp.serve()

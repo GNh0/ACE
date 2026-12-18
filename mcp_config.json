@@ -4,7 +4,7 @@
       "command": "python",
       "args": [
         "-B",
-        "skills/pb/scripts/pb_mcp.py"
+        "mcp/ace_mcp.py"
       ]
     }
   }

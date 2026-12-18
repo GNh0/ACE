@@ -9,6 +9,7 @@ ACE helps agents follow a target project's own SQL Server, WinForms/DevExpress, 
 | `skills/` | Task routing, work rules, project-profile examples, and language checkers |
 | `hooks/` | Session bootstrap, conditional hints, protected-DB gate, and Stop checks; adapters translate host payloads |
 | `scripts/` | Repository checks and read-only installation diagnostics |
+| `mcp/` | The `ace` MCP server; each tool lives next to its skill and runs as a CLI there. Read-only, no DB |
 | `comply/` | Isolated fixtures, host runners, and deterministic grading |
 
 ## Change safely
