@@ -484,7 +484,7 @@ def stats(rows):
         st = r.get('status')
         if st == 'done':
             s['done'] += 1
-        elif st == 'scope-violation':
+        elif st == 'scope-violation' and r.get('scope_v'):  # older rows flagged any change in the folder: not evidence
             s['scope'] += 1
         elif st in ('error', 'timeout'):
             s['error'] += 1

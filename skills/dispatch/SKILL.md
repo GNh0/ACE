@@ -47,7 +47,7 @@ Write `plan.json` (`task`, `decisions`, `cwd`, `pieces` with `"tier"`). Read [ru
 3. `via: orca`: `agy` → `dispatch.py orca-launch <out> <id>`; `claude`/`codex` → `orca orchestration worker-start`; wait for `done` with a non-empty report, then `dispatch.py collect` ([runner](references/runner.md#via-orca-via-orca)).
 
 ## 5. Check every returned diff
-Accept only after: `status == done` (`scope-violation` → revert/explain outside-scope edits first); cross-review by another host (skip only for a small change per work with no logic/contract change, stating why); full `diff.patch` read; [review](../review/SKILL.md) (same skip) + `check_sql.py`/`check_designer.py` (`--original` from `a/`); SQL verification here; then `dispatch.py review <out> <id> "통과" | "수정 후 통과" | "반려 (이유)"`.
+Accept only after: `status == done`, or the outside files explained first. `scope-violation`: the worker's own edit events wrote the files marked `(작업자)`; revert those after reading them. `scope-review`: the folder changed outside the scope during the run with no such event; match each file to your own edits, another run, or build output. A file nothing explains may be a shell write by the worker: ask the user, never revert it unasked (it can be someone else's work). cross-review by another host (skip only for a small change per work with no logic/contract change, stating why); full `diff.patch` read; [review](../review/SKILL.md) (same skip) + `check_sql.py`/`check_designer.py` (`--original` from `a/`); SQL verification here; then `dispatch.py review <out> <id> "통과" | "수정 후 통과" | "반려 (이유)"`.
 
 ## 6. Report (Korean)
 | 조각 | 호스트 (via) / 티어 / 모델 / 추론 | 결과 | 변경 파일 | 토큰 | 검사 | 세션 |

@@ -358,13 +358,22 @@ def whoami():
 # ---------------------------------------------------------------- snapshot / diff
 
 EXCLUDE = []  # run folders (--out) and their .log siblings inside a piece's dir: dispatch's own files, never a worker's change
+OUT_MARK = '.ace-dispatch-out'  # marks a run folder on disk, so every process (another run, a later collect) skips it
 
 
 def exclude_out(out):
-    """Exclude a run's --out folder and its .log sibling from snapshots."""
+    """Exclude a run's --out folder and its .log sibling from snapshots, and mark the folder for other processes."""
     if not out:
         return
     abs_out = os.path.abspath(out)
+    try:
+        os.makedirs(abs_out, exist_ok=True)
+        mark = os.path.join(abs_out, OUT_MARK)
+        if not os.path.exists(mark):
+            with open(mark, 'w', encoding='utf-8') as f:
+                f.write('ACE dispatch output; snapshots skip this folder and its .log sibling\n')
+    except OSError:
+        pass
     for item in (abs_out, abs_out + '.log'):
         if item not in EXCLUDE:
             EXCLUDE.append(item)
@@ -379,9 +388,12 @@ def snapshot(root, exclude=None):
         if any(dp_abs == s or dp_abs.startswith(s + os.sep) for s in skip):
             dns[:] = []
             continue
-        dns[:] = [d for d in dns if d not in SKIP_DIRS
+        runs = {d for d in dns if os.path.isfile(os.path.join(dp, d, OUT_MARK))}  # any process's run folder
+        dns[:] = [d for d in dns if d not in SKIP_DIRS and d not in runs
                   and os.path.normcase(os.path.abspath(os.path.join(dp, d))) not in skip]
         for fn in fns:
+            if fn.endswith('.log') and fn[:-4] in runs:
+                continue
             p = os.path.join(dp, fn)
             p_abs = os.path.normcase(os.path.abspath(p))
             if any(p_abs == s or p_abs.startswith(s + os.sep) for s in skip):
@@ -433,6 +445,113 @@ def _norm_glob(g):
 def in_scope(rel, globs):
     rel = rel.replace('\\', '/')
     return any(fnmatch.fnmatch(rel, _norm_glob(g)) for g in globs)
+
+
+# ---------------------------------------------------------------- who changed a file
+# A snapshot sees every change in the folder during the run: the orchestrator's own work, other runs, other sessions
+# and build output land there too. A file counts as the worker's only with evidence from its own transcript;
+# the rest is listed for the orchestrator to explain (status scope-review), never scored against the model.
+EDIT_TOOLS = {'Edit', 'Write', 'MultiEdit', 'NotebookEdit'}
+ACTIVE_DIR = os.path.join(os.path.dirname(LEDGER), 'active')
+_ACTIVE_OWN = []
+
+
+def _rel(path, root):
+    path = str(path or '').strip()
+    if not path:
+        return ''
+    full = os.path.normpath(path if os.path.isabs(path) else os.path.join(root, path))
+    try:
+        rel = os.path.relpath(full, root)
+    except ValueError:  # another drive
+        return ''
+    return '' if rel.startswith('..') else rel.replace('\\', '/')
+
+
+def worker_writes(stdout, root):
+    """Files the worker's own edit events name (Claude Edit/Write/MultiEdit/NotebookEdit, Codex file_change),
+    relative to root and case-folded. Shell writes leave no such event and stay unattributed."""
+    found = set()
+    for line in (stdout or '').splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        paths = []
+        msg = ev.get('message') if ev.get('type') == 'assistant' else None
+        for c in (msg.get('content') if isinstance(msg, dict) else None) or []:
+            if isinstance(c, dict) and c.get('type') == 'tool_use' and c.get('name') in EDIT_TOOLS:
+                inp = c.get('input') or {}
+                paths.append(inp.get('file_path') or inp.get('notebook_path'))
+        item = ev.get('item')
+        if isinstance(item, dict) and item.get('type') == 'file_change':
+            paths += [ch.get('path') for ch in item.get('changes') or [] if isinstance(ch, dict)]
+        for path in paths:
+            rel = _rel(path, root)
+            if rel:
+                found.add(os.path.normcase(rel))
+    return found
+
+
+def register_run(pieces, timeout):
+    """Record this run's editing scopes so a run started separately in the same folder does not take them as its own
+    piece's change. Entries expire on their own; nothing has to clean up after a crash."""
+    try:
+        os.makedirs(ACTIVE_DIR, exist_ok=True)
+        now = time.time()
+        for fn in os.listdir(ACTIVE_DIR):
+            path = os.path.join(ACTIVE_DIR, fn)
+            try:
+                with open(path, encoding='utf-8') as f:
+                    if json.load(f).get('until', 0) < now:
+                        os.remove(path)
+            except (OSError, ValueError, AttributeError):
+                pass
+        path = os.path.join(ACTIVE_DIR, '%d-%d.json' % (os.getpid(), int(now * 1000)))
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump({'until': now + timeout + 600, 'pieces': [
+                {'dir': os.path.normcase(p['dir']), 'files': p.get('files') or []}
+                for p in pieces if not p.get('read_only') and p.get('dir')]}, f)
+        _ACTIVE_OWN.append(path)
+        return path
+    except OSError:
+        return None
+
+
+def unregister_run(path):
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        if path in _ACTIVE_OWN:
+            _ACTIVE_OWN.remove(path)
+
+
+def active_scopes(folder):
+    """Editing scopes of other live runs in the same folder."""
+    out, now = [], time.time()
+    try:
+        names = os.listdir(ACTIVE_DIR)
+    except OSError:
+        return out
+    own = {os.path.normcase(os.path.abspath(x)) for x in _ACTIVE_OWN}
+    for fn in names:
+        path = os.path.join(ACTIVE_DIR, fn)
+        if os.path.normcase(os.path.abspath(path)) in own:
+            continue
+        try:
+            with open(path, encoding='utf-8') as f:
+                entry = json.load(f)
+            if entry.get('until', 0) < now:
+                continue
+            out += [g for p in entry.get('pieces') or [] if p.get('dir') == os.path.normcase(folder)
+                    for g in p.get('files') or []]
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+    return out
 
 
 # ---------------------------------------------------------------- hosts
@@ -613,27 +732,33 @@ def finish(piece, pdir, prompt, changed, stdout, stderr, final, tokens, model_us
            note=''):
     """Scope check, files, result.json and the ledger line for a finished piece (headless or Orca)."""
     scope = piece.get('files') or []
-    # Pieces running at the same time in the same dir: their files are theirs, not this piece's violation.
-    # Read-only Orca pieces have no sandbox enforcement and run on a clean baseline, so never filter changes via _others.
-    others = [] if (piece.get('read_only') and piece.get('via') == 'orca') else (piece.get('_others') or [])
-    mine = [c for c in changed if piece.get('read_only') and not in_scope(c['file'], others)
+    wrote = worker_writes(stdout, piece['dir'])  # the worker's own edit events: evidence, checked before any filter
+    by_worker = lambda f: os.path.normcase(f) in wrote
+    # Pieces running at the same time in the same dir (this plan or another live run): their files are theirs.
+    # Read-only Orca pieces have no sandbox enforcement and run on a clean baseline, so never filter changes via others.
+    others = [] if (piece.get('read_only') and piece.get('via') == 'orca') else (
+        (piece.get('_others') or []) + active_scopes(piece['dir']))
+    mine = [c for c in changed if by_worker(c['file'])
+            or piece.get('read_only') and not in_scope(c['file'], others)
             or not piece.get('read_only') and (in_scope(c['file'], scope) or not in_scope(c['file'], others))]
     patch = note + ''.join(c.pop('patch') for c in mine)  # only this piece's files, not a concurrent piece's
     changed = [{k: v for k, v in c.items() if k != 'patch'} for c in mine]
     outside = [c['file'] for c in changed if piece.get('read_only') or not in_scope(c['file'], scope)]
+    outside_worker = [f for f in outside if by_worker(f)]
     stdout, stderr, final, err, prompt = (redact(x) for x in (stdout, stderr, final, err, prompt))
     for name, text in (('raw.jsonl', stdout), ('stderr.txt', stderr), ('final.md', final), ('diff.patch', patch)):
         with open(os.path.join(pdir, name), 'w', encoding='utf-8') as f:
             f.write(text or '')
-    status = 'timeout' if timed_out else 'error' if (err or rc) else 'scope-violation' if outside else 'done'
+    status = ('timeout' if timed_out else 'error' if (err or rc) else 'scope-violation' if outside_worker
+              else 'scope-review' if outside else 'done')
     res = {'id': piece['id'], 'task': piece.get('_task'), 'host': piece['host'], 'tier': piece.get('tier'),
            'model': model_used or piece.get('model') or default_model(piece['host']),
            'effort': piece.get('effort') or default_effort(piece['host'], piece.get('model')), 'dir': piece['dir'], 'files': scope,
            'read_only': bool(piece.get('read_only')), 'status': status, 'returncode': rc, 'timed_out': timed_out,
            'error': err or (stderr.strip()[-300:] if rc else ''), 'duration_s': dur, 'tokens': tokens,
            'via': piece.get('via') or 'cli',
-           'changed': changed, 'outside_scope': outside, 'out': pdir, 'review': 'pending',
-           'session_id': sid, 'resume': piece.get('_resume') or resume_cmd(piece['host'], sid, piece['dir']),
+           'changed': changed, 'outside_scope': outside, 'outside_worker': outside_worker, 'out': pdir,
+           'review': 'pending', 'session_id': sid, 'resume': piece.get('_resume') or resume_cmd(piece['host'], sid, piece['dir']),
            'prompt': prompt, 'final': final, 'at': time.strftime('%Y-%m-%d %H:%M:%S'),
            'kind': piece.get('kind'), 'followup': bool(piece.get('resume'))}
     with open(os.path.join(pdir, 'result.json'), 'w', encoding='utf-8') as f:
@@ -1086,7 +1211,7 @@ def _collect(a):
     task = results[0].get('task') if results else None
     with open(os.path.join(a.out, 'summary.md'), 'w', encoding='utf-8') as f:
         f.write(summary(task, results, whoami()))
-    extra = ', outside scope: ' + ', '.join(res['outside_scope']) if res['outside_scope'] else ''
+    extra = ', outside scope: ' + _outside(res) if res['outside_scope'] else ''
     print('%s: %s, %d files changed%s → %s' % (a.id, res['status'], len(res['changed']), extra,
                                                write_log(a.out, task, results, whoami())))
     return 0 if res['status'] == 'done' else 1
@@ -1210,6 +1335,7 @@ def ledger(res):
                                    'dir', 'files', 'out')}
         row.update({k: res.get(k) for k in ('tier', 'via', 'kind', 'read_only', 'followup')})
         row['changed'] = len(res['changed'])
+        row['scope_v'] = 2  # scope-violation needs the worker's own edit event (older rows: any change in the folder)
         with open(LEDGER, 'a', encoding='utf-8') as f:
             f.write(json.dumps(row, ensure_ascii=False) + '\n')
     except OSError:
@@ -1418,6 +1544,12 @@ def tok(t):
     return s + ')'
 
 
+def _outside(r):
+    """Outside-scope files; the ones the worker's own edit events name are marked (작업자), the rest need explaining."""
+    worker = set(r.get('outside_worker') or [])
+    return ', '.join(f + (' (작업자)' if f in worker else '') for f in r.get('outside_scope') or [])
+
+
 def summary(task, results, me):
     head = ['# dispatch: %s' % (task or ''), '', '오케스트레이터: %s' % me, '',
             '| 조각 | 호스트 | 티어 | 모델 | 추론 | 결과 | 변경 파일 | 범위 밖 | 토큰 | 시간(s) | 검사 | 세션 |',
@@ -1427,7 +1559,7 @@ def summary(task, results, me):
             r['id'], r['host'], ' (orca)' if r.get('via') == 'orca' else '', _tier_label(r.get('tier')),
             r['model'] or '(기본)',
             r['effort'] or '(기본)', r['status'], len(r['changed']),
-            ', '.join(r['outside_scope']) or '-', tok(r['tokens']), r['duration_s'], r['review'],
+            _outside(r) or '-', tok(r['tokens']), r['duration_s'], r['review'],
             r.get('session_id') or '-'))
     for r in results:
         if r['error']:
@@ -1459,7 +1591,7 @@ def log_text(out, task, results, me):
                   '- 세션: `%s`' % (r.get('session_id') or '-'),
                   '- 다시 열기: `%s`' % (r.get('resume') or '-'),
                   '- 변경 파일: %s' % (', '.join('%s (%s)' % (c['file'], c['change']) for c in r['changed']) or '없음'),
-                  '- 범위 밖: %s' % (', '.join(r['outside_scope']) or '없음'),
+                  '- 범위 밖: %s' % (_outside(r) or '없음'),
                   '- 토큰: %s, 시간 %ss' % (tok(r['tokens']), r['duration_s']),
                   '- 검사: %s' % r['review'], '']
         if r.get('error'):
@@ -1660,14 +1792,18 @@ def cmd_run(a):
     os.makedirs(out, exist_ok=True)
     exclude_out(out)
     print('dispatch: %d pieces → %s' % (len(plan['pieces']), out), flush=True)
-    with ThreadPoolExecutor(max(1, min(len(plan['pieces']), a.parallel))) as ex:
-        futs = [ex.submit(run_piece, p, out) for p in plan['pieces']]
-        results = []
-        for fu in futs:
-            r = fu.result()
-            results.append(r)
-            print('  %s %s/%s → %s (%ss, %s)' % (r['id'], r['host'], r['model'], r['status'], r['duration_s'],
-                                                tok(r['tokens'])), flush=True)
+    reg = register_run(plan['pieces'], max(int(p.get('timeout') or 1800) for p in plan['pieces']) * len(plan['pieces']))
+    try:
+        with ThreadPoolExecutor(max(1, min(len(plan['pieces']), a.parallel))) as ex:
+            futs = [ex.submit(run_piece, p, out) for p in plan['pieces']]
+            results = []
+            for fu in futs:
+                r = fu.result()
+                results.append(r)
+                print('  %s %s/%s → %s (%ss, %s)' % (r['id'], r['host'], r['model'], r['status'], r['duration_s'],
+                                                    tok(r['tokens'])), flush=True)
+    finally:
+        unregister_run(reg)
     text = summary(plan.get('task'), results, me)
     log = write_log(out, plan.get('task'), results, me)
     with open(os.path.join(out, 'summary.md'), 'w', encoding='utf-8') as f:

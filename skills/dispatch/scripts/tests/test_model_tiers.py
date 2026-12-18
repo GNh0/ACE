@@ -197,11 +197,20 @@ class TestOutcomes(unittest.TestCase):
             rows.append({'type': 'review', 'out': 'o%d/a' % i, 'id': 'a', 'review': '통과'})
             rows.append({'at': time.strftime('%Y-%m-%d %H:%M:%S'), 'task': 't%d' % i, 'id': 'b', 'host': 'claude',
                          'model': 'claude-opus-9-0', 'status': 'scope-violation' if i < 2 else 'done',
-                         'out': 'o%d/b' % i, 'tokens': {'total': 50}, 'cost_usd': 0.5, 'read_only': False})
+                         'out': 'o%d/b' % i, 'tokens': {'total': 50}, 'cost_usd': 0.5, 'read_only': False,
+                         'scope_v': 2})
             rows.append({'type': 'review', 'out': 'o%d/b' % i, 'id': 'b', 'review': '반려 (scope)' if i < 2 else
                          '수정 후 통과'})
         rows.append(dict(rows[2], at=time.strftime('%Y-%m-%d %H:%M:%S'), followup=True, out='o9/b'))
         return rows
+
+    def test_only_evidenced_scope_violations_count(self):
+        row = {'at': time.strftime('%Y-%m-%d %H:%M:%S'), 'task': 't', 'id': 'c', 'host': 'codex',
+               'model': 'gpt-9.1-nova', 'status': 'scope-violation', 'out': 'o/c', 'tokens': {}, 'read_only': False}
+        old = MT.stats([row])[('codex', 'gpt-9.1-nova', 'edit')]
+        new = MT.stats([dict(row, scope_v=2)])[('codex', 'gpt-9.1-nova', 'edit')]
+        review = MT.stats([dict(row, status='scope-review', scope_v=2)])[('codex', 'gpt-9.1-nova', 'edit')]
+        self.assertEqual((old['scope'], new['scope'], review['scope']), (0, 1, 0))
 
     def test_stats_counts_reviews_rework_tokens_cost(self):
         st = MT.stats(self.ledger())

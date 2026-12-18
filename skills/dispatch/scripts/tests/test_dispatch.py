@@ -107,6 +107,77 @@ class FakeOrca {
     return exe_path
 
 
+class TestWhoChanged(unittest.TestCase):
+    """A snapshot sees every change in the folder; only the worker's own edit events make a scope violation."""
+
+    def run_finish(self, tmp, piece, changed, stdout=''):
+        pdir = os.path.join(tmp, 'out', piece['id'])
+        os.makedirs(pdir, exist_ok=True)
+        with mock.patch.object(D, 'ledger'), mock.patch.object(D, 'ACTIVE_DIR', os.path.join(tmp, 'active')):
+            return D.finish(piece, pdir, 'prompt', changed, stdout, '', 'done', {}, 'm', '', 0, False, 1.0, 'sid')
+
+    @staticmethod
+    def change(name):
+        return {'file': name, 'change': 'modified', 'patch': '--- a/%s\n+++ b/%s\n' % (name, name)}
+
+    def test_edit_events_of_both_hosts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            claude = json.dumps({'type': 'assistant', 'message': {'content': [
+                {'type': 'tool_use', 'name': 'Edit', 'input': {'file_path': os.path.join(tmp, 'src', 'a.py')}},
+                {'type': 'tool_use', 'name': 'Read', 'input': {'file_path': os.path.join(tmp, 'notes.md')}}]}})
+            codex = json.dumps({'type': 'item.completed', 'item': {'type': 'file_change', 'changes': [
+                {'path': 'src/b.py', 'kind': 'update'}, {'path': os.path.join(tmp, '..', 'elsewhere.txt')}]}})
+            found = D.worker_writes('\n'.join([claude, 'not json', codex]), tmp)
+            self.assertEqual(found, {os.path.normcase('src/a.py'), os.path.normcase('src/b.py')})
+
+    def test_outside_change_without_evidence_is_for_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            piece = {'id': 'p', 'host': 'codex', 'dir': tmp, 'files': ['src/**']}
+            res = self.run_finish(tmp, piece, [self.change('src/a.py'), self.change('notes/build.log')])
+            self.assertEqual((res['status'], res['outside_scope'], res['outside_worker']),
+                             ('scope-review', ['notes/build.log'], []))
+            self.assertIn('notes/build.log', D.summary('t', [res], 'claude'))
+
+    def test_outside_edit_by_the_worker_is_a_violation_even_in_another_pieces_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ev = json.dumps({'type': 'item.completed', 'item': {'type': 'file_change',
+                                                                 'changes': [{'path': 'docs/b.md'}]}})
+            piece = {'id': 'p', 'host': 'codex', 'dir': tmp, 'files': ['src/**'], '_others': ['docs/**']}
+            res = self.run_finish(tmp, piece, [self.change('docs/b.md')], ev)
+            self.assertEqual((res['status'], res['outside_worker']), ('scope-violation', ['docs/b.md']))
+            self.assertIn('docs/b.md (작업자)', D.summary('t', [res], 'claude'))
+
+    def test_another_live_run_in_the_same_folder_keeps_its_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            active = os.path.join(tmp, 'active')
+            with mock.patch.object(D, 'ACTIVE_DIR', active):
+                other = D.register_run([{'id': 'x', 'dir': tmp, 'files': ['sql/**']}], 60)
+                D._ACTIVE_OWN.remove(other)  # as if a separate `dispatch.py run` wrote it
+                mine = D.register_run([{'id': 'p', 'dir': tmp, 'files': ['src/**']}], 60)
+                self.assertEqual(D.active_scopes(tmp), ['sql/**'])
+                piece = {'id': 'p', 'host': 'codex', 'dir': tmp, 'files': ['src/**']}
+                res = self.run_finish(tmp, piece, [self.change('src/a.py'), self.change('sql/x.sql')])
+                self.assertEqual((res['status'], [c['file'] for c in res['changed']]), ('done', ['src/a.py']))
+                D.unregister_run(mine)
+                with open(other, 'w', encoding='utf-8') as f:
+                    json.dump({'until': 1, 'pieces': [{'dir': os.path.normcase(tmp), 'files': ['sql/**']}]}, f)
+                self.assertEqual(D.active_scopes(tmp), [])  # expired entries are ignored
+
+    def test_marked_run_folder_is_skipped_by_every_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'a.txt'), 'w', encoding='utf-8') as f:
+                f.write('a')
+            other_out = os.path.join(tmp, 'runs', 'r1')
+            with mock.patch.object(D, 'EXCLUDE', []):
+                D.exclude_out(other_out)  # another process marks its run folder
+            with open(os.path.join(other_out, 'results.json'), 'w', encoding='utf-8') as f:
+                f.write('{}')
+            with open(other_out + '.log', 'w', encoding='utf-8') as f:
+                f.write('log')
+            with mock.patch.object(D, 'EXCLUDE', []):
+                self.assertEqual(sorted(D.snapshot(tmp)), ['a.txt'])
+
+
 class TestDispatchScopeAndAgy(unittest.TestCase):
     def setUp(self):
         self._orig_exclude = list(D.EXCLUDE)
@@ -214,7 +285,7 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
                 with mock.patch.object(D, 'ledger'):
                     res = D.finish(piece, pdir, 'prompt', changed, '', '', 'done', {}, 'gemini-4-carbon-high',
                                    '', 0, False, 1.0, 'sid-ro')
-                self.assertEqual(res['status'], 'scope-violation')
+                self.assertEqual(res['status'], 'scope-review')  # flagged for the orchestrator, not hidden
                 self.assertEqual(res['outside_scope'], ['A.md'])
             finally:
                 os.chdir(old_cwd)
@@ -357,7 +428,7 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
                                               verify_orca=False, failed=None, again=False)
             self.assertEqual(D.cmd_collect(args_working), 2)
 
-            # Simulate read-only agy touching a file + matching done session JSON -> collect flags scope-violation
+            # Simulate read-only agy touching a file + matching done session JSON -> collect flags it for review
             with open(tracked, 'w', encoding='utf-8') as f:
                 f.write('modified!\n')
             args_ok = argparse.Namespace(out=out_dir, id='ro-piece', final_file=report_file,
@@ -368,7 +439,7 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
             self.assertEqual(rc, 1)
             with open(os.path.join(pdir, 'result.json'), encoding='utf-8') as f:
                 collected = json.load(f)
-            self.assertEqual(collected['status'], 'scope-violation')
+            self.assertEqual(collected['status'], 'scope-review')  # an Orca chat leaves no edit events to attribute
             self.assertEqual(collected['outside_scope'], ['note.txt'])
 
     def test_needs_db_false_on_orca_brief(self):
