@@ -17,43 +17,44 @@ if SCRIPTS not in sys.path:
 import dispatch as D  # noqa: E402
 import model_tiers as MT  # noqa: E402
 
+def model(slug, description, priority, upgrade=None, visibility='list'):
+    return dict(slug=slug, description=description, priority=priority, upgrade=upgrade, visibility=visibility)
+
+
 FAKE_CODEX_CACHE = {'models': [
-    {'slug': 'gpt-9.1-nova', 'description': 'Fast, go-to model for coding and everyday work.', 'visibility': 'list',
-     'priority': 1, 'upgrade': None},
-    {'slug': 'gpt-9.1-orion', 'description': 'Our most capable model for complex coding and professional work.',
-     'visibility': 'list', 'priority': 2, 'upgrade': None},
-    {'slug': 'gpt-9-pico', 'description': 'Fast and affordable model for easier tasks.', 'visibility': 'list',
-     'priority': 3, 'upgrade': None},
-    {'slug': 'gpt-9-lens', 'description': 'Efficient model that excels at visual understanding and computer use.',
-     'visibility': 'list', 'priority': 4, 'upgrade': None},
-    {'slug': 'gpt-9-nova', 'description': 'Previous generation model for coding and everyday work.',
-     'visibility': 'list', 'priority': 5, 'upgrade': None},
-    {'slug': 'gpt-8-old', 'description': 'Coding model.', 'visibility': 'list', 'priority': 6, 'upgrade': 'gpt-8-mid'},
-    {'slug': 'gpt-8-mid', 'description': 'Coding model.', 'visibility': 'list', 'priority': 7,
-     'upgrade': {'slug': 'gpt-9.1-nova'}},
-    {'slug': 'codex-auto-review', 'description': 'Automatic approval review model.', 'visibility': 'hide',
-     'priority': 8, 'upgrade': None},
+    model('gpt-9.1-nova', 'Fast, go-to model for coding and everyday work.', 1),
+    model('gpt-9.1-orion', 'Our most capable model for complex coding and professional work.', 2),
+    model('gpt-9-pico', 'Fast and affordable model for easier tasks.', 3),
+    model('gpt-9-lens', 'Efficient model that excels at visual understanding and computer use.', 4),
+    model('gpt-9-nova', 'Previous generation model for coding and everyday work.', 5),
+    model('gpt-8-old', 'Coding model.', 6, 'gpt-8-mid'),
+    model('gpt-8-mid', 'Coding model.', 7, {'slug': 'gpt-9.1-nova'}),
+    model('codex-auto-review', 'Automatic approval review model.', 8, visibility='hide'),
 ]}
 FAKE_AGY = {'gemini-7-quartz-high', 'gemini-7-quartz-low', 'gemini-7-quartz-medium', 'gemini-7-slate-high',
             'gemini-7-slate-medium', 'gemini-7-slate-low', 'gemini-7-mica-medium', 'gemini-7-mica-low',
             'gemini-7-feld-high', 'gemini-pro-orchestrator', 'claude-opus-9-high'}
 FAKE_CLAUDE = {'opus', 'sonnet', 'haiku', 'fable', 'claude-fable-9-1', 'claude-opus-9-0', 'claude-opus-8-9',
                'claude-sonnet-9-0', 'claude-haiku-9-0'}
+
+
+def score(slug, name, intelligence, price=None):
+    ev = {} if intelligence is None else {'artificial_analysis_intelligence_index': intelligence}
+    prices = {} if price is None else {'price_1m_output_tokens': price}
+    if slug == 'gpt-9-1-orion':
+        ev['artificial_analysis_coding_index'] = None
+        prices['price_1m_input_tokens'] = 10
+    return dict(slug=slug, name=name, evaluations=ev, pricing=prices)
+
+
 FAKE_LEADERBOARD = {'tier': 'free', 'pagination': {'page': 1, 'has_more': False}, 'data': [
-    {'slug': 'gpt-9-1-orion', 'name': 'GPT-9.1 Orion (max)',
-     'evaluations': {'artificial_analysis_intelligence_index': 60.0, 'artificial_analysis_coding_index': None},
-     'pricing': {'price_1m_input_tokens': 10, 'price_1m_output_tokens': 50}},
-    {'slug': 'gpt-9-1-orion-low', 'name': 'GPT-9.1 Orion (low)',
-     'evaluations': {'artificial_analysis_intelligence_index': 40.0}, 'pricing': {}},
-    {'slug': 'gpt-9-1-nova', 'name': 'GPT-9.1 Nova',
-     'evaluations': {'artificial_analysis_intelligence_index': 51.0}, 'pricing': {'price_1m_output_tokens': 10}},
-    {'slug': 'gemini-7-quartz', 'name': 'Gemini 7 Quartz',
-     'evaluations': {'artificial_analysis_intelligence_index': 58.0}, 'pricing': {'price_1m_output_tokens': 12}},
-    {'slug': 'gemini-7-mica', 'name': 'Gemini 7 Mica',
-     'evaluations': {'artificial_analysis_intelligence_index': 30.0}, 'pricing': {'price_1m_output_tokens': 1}},
-    {'slug': 'gemini-7-feld', 'name': 'Gemini 7 Feld', 'evaluations': {}, 'pricing': {'price_1m_output_tokens': 4}},
-    {'slug': 'claude-opus-9-0', 'name': 'Claude Opus 9.0 (max)',
-     'evaluations': {'artificial_analysis_intelligence_index': 59.0}, 'pricing': {'price_1m_output_tokens': 20}},
+    score('gpt-9-1-orion', 'GPT-9.1 Orion (max)', 60.0, 50),
+    score('gpt-9-1-orion-low', 'GPT-9.1 Orion (low)', 40.0),
+    score('gpt-9-1-nova', 'GPT-9.1 Nova', 51.0, 10),
+    score('gemini-7-quartz', 'Gemini 7 Quartz', 58.0, 12),
+    score('gemini-7-mica', 'Gemini 7 Mica', 30.0, 1),
+    score('gemini-7-feld', 'Gemini 7 Feld', None, 4),
+    score('claude-opus-9-0', 'Claude Opus 9.0 (max)', 59.0, 20),
 ]}
 DEFAULTS = {'agy': {'1': 'gemini-7-quartz-high', '2': 'gemini-7-slate-high', '3': 'gemini-7-mica-medium',
                     '4': 'gemini-7-mica-low'},
@@ -66,6 +67,10 @@ DEFAULTS = {'agy': {'1': 'gemini-7-quartz-high', '2': 'gemini-7-slate-high', '3'
 def lists(codex=True):
     ids = {m['slug'] for m in FAKE_CODEX_CACHE['models']} if codex else None
     return {'codex': ids, 'agy': set(FAKE_AGY), 'claude': set(FAKE_CLAUDE)}
+
+
+def ranked():
+    return MT.compute(lists(), MT.parse_leaderboard(FAKE_LEADERBOARD), {}, DEFAULTS, 'fake', FAKE_CODEX_CACHE)
 
 
 class TestCandidates(unittest.TestCase):
@@ -152,7 +157,7 @@ class TestUpkeep(unittest.TestCase):
 
     def test_upkeep_line_stale_unmapped_and_quiet(self):
         self.assertIn('no tier file', MT.upkeep_line(None, {}))
-        doc = MT.compute(lists(), MT.parse_leaderboard(FAKE_LEADERBOARD), {}, DEFAULTS, 'fake', FAKE_CODEX_CACHE)
+        doc = ranked()
         self.assertEqual(MT.upkeep_line(doc, {'agy': set(FAKE_AGY), 'codex': lists()['codex']}), '')
         line = MT.upkeep_line(doc, {'agy': set(FAKE_AGY) | {'gemini-8-onyx-high'}})
         self.assertIn('unmapped gemini-8-onyx-high', line)
@@ -162,7 +167,7 @@ class TestUpkeep(unittest.TestCase):
         self.assertEqual(line.count('\n'), 0)
 
     def test_nearest_same_tier_and_successor(self):
-        doc = MT.compute(lists(), MT.parse_leaderboard(FAKE_LEADERBOARD), {}, DEFAULTS, 'fake', FAKE_CODEX_CACHE)
+        doc = ranked()
         listed = {'gemini-7-slate-high', 'gemini-7-mica-low', 'gemini-7-mica-medium'}
         self.assertEqual(MT.nearest(doc, 'agy', 1, listed, 'gemini-7-quartz-high'), 'gemini-7-slate-high')
         self.assertEqual(MT.nearest(doc, 'codex', 2, None, 'gpt-8-old'), 'gpt-9.1-nova:high')
@@ -170,8 +175,7 @@ class TestUpkeep(unittest.TestCase):
     def test_validate_swaps_missing_configured_model(self):
         with tempfile.TemporaryDirectory() as tmp:
             tiers = os.path.join(tmp, 'tiers.json')
-            MT.write_json(tiers, MT.compute(lists(), MT.parse_leaderboard(FAKE_LEADERBOARD), {}, DEFAULTS, 'fake',
-                                            FAKE_CODEX_CACHE))
+            MT.write_json(tiers, ranked())
             mcfg = os.path.join(tmp, 'models.json')
             MT.write_json(mcfg, {'agy': {'1': 'gemini-7-quartz-high'}})
             listed = {'gemini-7-slate-high', 'gemini-7-mica-low'}
@@ -191,16 +195,16 @@ class TestOutcomes(unittest.TestCase):
     def ledger(self):
         rows = []
         for i in range(4):
-            rows.append({'at': time.strftime('%Y-%m-%d %H:%M:%S'), 'task': 't%d' % i, 'id': 'a', 'host': 'codex',
-                         'model': 'gpt-9.1-nova', 'status': 'done', 'out': 'o%d/a' % i, 'tokens': {'total': 100},
-                         'cost_usd': None, 'read_only': False})
-            rows.append({'type': 'review', 'out': 'o%d/a' % i, 'id': 'a', 'review': '통과'})
-            rows.append({'at': time.strftime('%Y-%m-%d %H:%M:%S'), 'task': 't%d' % i, 'id': 'b', 'host': 'claude',
-                         'model': 'claude-opus-9-0', 'status': 'scope-violation' if i < 2 else 'done',
-                         'out': 'o%d/b' % i, 'tokens': {'total': 50}, 'cost_usd': 0.5, 'read_only': False,
-                         'scope_v': 2})
-            rows.append({'type': 'review', 'out': 'o%d/b' % i, 'id': 'b', 'review': '반려 (scope)' if i < 2 else
-                         '수정 후 통과'})
+            common = dict(at=time.strftime('%Y-%m-%d %H:%M:%S'), task='t%d' % i, read_only=False)
+            for pid, host, mid, status, tokens, cost, review in (
+                    ('a', 'codex', 'gpt-9.1-nova', 'done', 100, None, '통과'),
+                    ('b', 'claude', 'claude-opus-9-0', 'scope-violation' if i < 2 else 'done',
+                     50, 0.5, '반려 (scope)' if i < 2 else '수정 후 통과')):
+                key = dict(id=pid, out='o%d/%s' % (i, pid))
+                run = dict(common, **key, host=host, model=mid, status=status, tokens={'total': tokens}, cost_usd=cost)
+                if pid == 'b':
+                    run['scope_v'] = 2
+                rows.extend([run, dict(key, type='review', review=review)])
         rows.append(dict(rows[2], at=time.strftime('%Y-%m-%d %H:%M:%S'), followup=True, out='o9/b'))
         return rows
 
@@ -225,7 +229,7 @@ class TestOutcomes(unittest.TestCase):
         self.assertIn('| codex | gpt-9.1-nova | edit | 4 | 4 |', table)
 
     def test_routing_note_prefers_better_record_within_tier(self):
-        doc = MT.compute(lists(), MT.parse_leaderboard(FAKE_LEADERBOARD), {}, DEFAULTS, 'fake', FAKE_CODEX_CACHE)
+        doc = ranked()
         doc['hosts']['codex']['slots']['2'] = 'gpt-9.1-nova:high'
         doc['hosts']['claude']['slots']['2'] = 'claude-opus-9-0'
         notes = MT.routing_notes([{'id': 'p', 'host': 'claude', 'model': 'claude-opus-9-0', 'tier': 2}],
@@ -260,10 +264,10 @@ class TestCommands(unittest.TestCase):
             with open(plan, 'w', encoding='utf-8') as f:
                 json.dump({'task': 't', 'pieces': [{'id': 'p', 'host': 'codex', 'tier': 2, 'dir': tmp,
                                                     'files': ['a.py'], 'prompt': 'x'}]}, f)
-            env = {'ACE_MODEL_TIERS': os.path.join(tmp, 'none.json'), 'ACE_MODELS_JSON': os.path.join(tmp, 'm.json')}
-            env_drop = {'ACE_DISPATCH_CHILD': ''}
+            env = {'ACE_MODEL_TIERS': os.path.join(tmp, 'none.json'), 'ACE_MODELS_JSON': os.path.join(tmp, 'm.json'),
+                   'ACE_DISPATCH_CHILD': '', 'ACE_TEST_NO_USAGE': '1'}
             buf = io.StringIO()
-            with mock.patch.dict(os.environ, dict(env, **env_drop)), \
+            with mock.patch.dict(os.environ, env), \
                     mock.patch.object(D, 'host_models', return_value={'gpt-6.2-sol', 'gpt-6.3-astra'}), \
                     mock.patch.object(D, 'whoami', return_value='claude'), \
                     mock.patch.object(D, 'LEDGER', os.path.join(tmp, 'ledger.jsonl')), \
@@ -308,16 +312,9 @@ class TestCommands(unittest.TestCase):
                  dict(FAKE_LEADERBOARD, data=FAKE_LEADERBOARD['data'][3:])]
         seen = []
 
-        class Resp(io.BytesIO):
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
         def opener(req, timeout=None):
             seen.append((req.full_url, req.get_header('X-api-key')))
-            return Resp(json.dumps(pages[len(seen) - 1]).encode('utf-8'))
+            return io.BytesIO(json.dumps(pages[len(seen) - 1]).encode('utf-8'))
         rows = MT.fetch_leaderboard('k', opener=opener)
         self.assertEqual([u for u, _ in seen], [MT.AA_URL + '?page=1', MT.AA_URL + '?page=2'])
         self.assertEqual({k for _, k in seen}, {'k'})

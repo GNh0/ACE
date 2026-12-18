@@ -11,6 +11,9 @@ export const ConfigSchema = z.object({
     connectionTimeout: z.number().int().min(1000).max(60000).optional().default(DEFAULT_CONNECTION_TIMEOUT),
     requestTimeout: z.number().int().min(1000).max(300000).optional().default(DEFAULT_REQUEST_TIMEOUT),
 });
+function number(value, fallback) {
+    return value ? parseInt(value, 10) : fallback;
+}
 export function loadConfigFromEnv() {
     // ACE dbhub 패치: 허브가 지금 요청의 연결 설정을 넘겨주면 그것을 쓴다(환경 변수 대신)
     const hub = globalThis.__dbhub?.currentConfig();
@@ -18,26 +21,19 @@ export function loadConfigFromEnv() {
         const { tls, ...rest } = hub;
         return { ...ConfigSchema.parse(rest), tls };
     }
-    const raw = {
-        server: process.env.DB_SERVER,
-        database: process.env.DB_DATABASE,
-        user: process.env.DB_USER,
-        password: process.env.DB_PASSWORD,
-        port: process.env.DB_PORT ? parseInt(process.env.DB_PORT, 10) : DEFAULT_PORT,
-        encrypt: process.env.DB_ENCRYPT !== "false",
-        trustServerCertificate: process.env.DB_TRUST_SERVER_CERTIFICATE === "true",
-        connectionTimeout: process.env.DB_CONNECTION_TIMEOUT
-            ? parseInt(process.env.DB_CONNECTION_TIMEOUT, 10)
-            : DEFAULT_CONNECTION_TIMEOUT,
-        requestTimeout: process.env.DB_REQUEST_TIMEOUT
-            ? parseInt(process.env.DB_REQUEST_TIMEOUT, 10)
-            : DEFAULT_REQUEST_TIMEOUT,
-    };
-    return ConfigSchema.parse(raw);
+    const env = process.env;
+    return ConfigSchema.parse({
+        server: env.DB_SERVER, database: env.DB_DATABASE, user: env.DB_USER, password: env.DB_PASSWORD,
+        port: number(env.DB_PORT, DEFAULT_PORT),
+        encrypt: env.DB_ENCRYPT !== "false",
+        trustServerCertificate: env.DB_TRUST_SERVER_CERTIFICATE === "true",
+        connectionTimeout: number(env.DB_CONNECTION_TIMEOUT, DEFAULT_CONNECTION_TIMEOUT),
+        requestTimeout: number(env.DB_REQUEST_TIMEOUT, DEFAULT_REQUEST_TIMEOUT),
+    });
 }
 export function loadHttpConfig() {
     return {
         host: process.env.MCP_HOST ?? "127.0.0.1",
-        port: process.env.MCP_PORT ? parseInt(process.env.MCP_PORT, 10) : 3001,
+        port: number(process.env.MCP_PORT, 3001),
     };
 }

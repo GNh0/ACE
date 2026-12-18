@@ -8,29 +8,15 @@ function key() {
     return globalThis.__dbhub?.current() ?? "_default";
 }
 async function openPool(name, config) {
-    const old = pools.get(name);
-    if (old) {
-        pools.delete(name);
-        try { await old.pool.close(); } catch { /* ignore */ }
-    }
+    if (pools.has(name)) await closeNamed(name);
     console.error(`[${name}] Connecting to ${config.server}:${config.port}`);
-    const options = {
-        encrypt: config.encrypt,
-        trustServerCertificate: config.trustServerCertificate,
-        enableArithAbort: true,
-        useUTC: false,
-    };
-    // 오래된 서버용 TLS 설정(예: TLS 1.0, SECLEVEL=0). 원래는 NODE_OPTIONS로 프로세스 전체에 걸던 것을 연결별로 건다.
-    if (config.tls) options.cryptoCredentialsDetails = { ...config.tls };
+    const { server, database, user, password, port, encrypt, trustServerCertificate,
+        connectionTimeout, requestTimeout, tls } = config;
+    const options = { encrypt, trustServerCertificate, enableArithAbort: true, useUTC: false };
+    // Keep legacy TLS options local to this connection, not process-wide.
+    if (tls) options.cryptoCredentialsDetails = { ...tls };
     const newPool = new sql.ConnectionPool({
-        server: config.server,
-        database: config.database,
-        user: config.user,
-        password: config.password,
-        port: config.port,
-        options,
-        connectionTimeout: config.connectionTimeout,
-        requestTimeout: config.requestTimeout,
+        server, database, user, password, port, options, connectionTimeout, requestTimeout,
         pool: { max: POOL_MAX, min: POOL_MIN, idleTimeoutMillis: POOL_IDLE_TIMEOUT_MS },
     });
     newPool.on("error", (err) => console.error(`[${name}] Pool error:`, err?.message ?? err));
@@ -60,7 +46,9 @@ export async function ensurePool(config) {
     return connectPool(config);
 }
 export async function disconnectPool() {
-    const name = key();
+    await close(key());
+}
+async function close(name) {
     const e = pools.get(name);
     if (e) {
         pools.delete(name);
@@ -68,11 +56,7 @@ export async function disconnectPool() {
     }
 }
 export async function closeNamed(name) {
-    const e = pools.get(name);
-    if (e) {
-        pools.delete(name);
-        try { await e.pool.close(); } catch { /* ignore */ }
-    }
+    try { await close(name); } catch { /* best effort on reload and shutdown */ }
 }
 export function getPool() {
     return pools.get(key())?.pool ?? null;

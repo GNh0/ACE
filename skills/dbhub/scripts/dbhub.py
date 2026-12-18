@@ -10,7 +10,7 @@
   python -B dbhub.py rename OLD NEW               Rename the connection; updates protected_db and direct_db
   python -B dbhub.py enable|disable NAME ...      Show or hide the connection in clients
   python -B dbhub.py protect|unprotect NAME ...   Manage ACE protected databases (protected_db in ~/.claude/ace/config.json)
-  python -B dbhub.py direct|undirect NAME ...     Dev DBs with no test copy: every chat treats "반영해" as already said
+  python -B dbhub.py direct|undirect NAME ...     Dev DBs without test copies: apply requested DB changes directly
                                                   (direct_db in ~/.claude/ace/config.json; never a protected DB)
   python -B dbhub.py diagnose NAME ... [--fix]    Diagnose DNS, TCP, login, database access and TLS
                                                   (--fix: apply working encryption, TLS or certificate settings)
@@ -25,17 +25,30 @@ Runtime (never in the repository): $ACE_DBHUB_DIR or ~/.claude/ace/dbhub — con
 node_modules, vendor/, hub.log, backup/. Client server names are mssql_<NAME>; the tools keep mssql-mcp 3.0.0's names.
 Managed client entries: names starting with mssql_ and legacy entries that run mssql-mcp. Other MCP servers are untouched.
 """
-import hashlib
-import io
-import json
 import os
+import sys
+
+
+def opt(args, name, default=None):
+    return args[args.index(name) + 1] if name in args[:-1] else default
+
+
+def hook_off():
+    return os.environ.get('ACE_HOOK', '').strip().lower() == 'off'
+
+
+if __name__ == '__main__' and sys.argv[1:2] == ['ensure'] and hook_off():
+    if opt(sys.argv[2:], '--host') == 'antigravity':
+        sys.stdout.write('{}')
+    sys.exit(0)
+
+import hashlib
+import json
 import re
 import shutil
 import socket
 import subprocess
-import sys
 import time
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(os.path.dirname(HERE), 'hub')
@@ -50,6 +63,7 @@ CLAUDE = os.path.join(HOME, '.claude.json')
 CODEX = os.path.join(os.environ.get('CODEX_HOME') or os.path.join(HOME, '.codex'), 'config.toml')
 AGY = os.path.join(HOME, '.gemini', 'config', 'mcp_config.json')
 MSSQL_MCP = '3.0.0'
+LEGACY_TLS = {'minVersion': 'TLSv1', 'ciphers': 'DEFAULT@SECLEVEL=0'}
 
 
 def out(msg=''):
@@ -64,7 +78,7 @@ def out(msg=''):
 
 def read_json(path, default=None):
     try:
-        with io.open(path, encoding='utf-8-sig') as f:
+        with open(path, encoding='utf-8-sig') as f:
             return json.load(f)
     except (OSError, ValueError):
         return default
@@ -72,7 +86,7 @@ def read_json(path, default=None):
 
 def write_text(path, text):
     tmp = path + '.tmp-dbhub'
-    with io.open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
         f.write(text)
     os.replace(tmp, path)
 
@@ -156,7 +170,8 @@ def same_target(a, b):
 
 
 def url(name, port):
-    return 'http://127.0.0.1:%d/mcp/%s' % (port, urllib.request.quote(name))
+    from urllib.parse import quote
+    return 'http://127.0.0.1:%d/mcp/%s' % (port, quote(name))
 
 
 # ---------- legacy discovery ----------
@@ -164,11 +179,8 @@ def url(name, port):
 def legacy_env(v):
     if not isinstance(v, dict):
         return None
-    cmd = ' '.join([str(v.get('command') or '')] + [str(a) for a in (v.get('args') or [])])
     env = v.get('env') or {}
-    if 'mssql-mcp' in cmd or env.get('DB_SERVER'):
-        return env if env.get('DB_SERVER') else None
-    return None
+    return env if env.get('DB_SERVER') else None
 
 
 def codex_envs(text):
@@ -195,29 +207,30 @@ def to_conn(env):
         'trustServerCertificate': str(env.get('DB_TRUST_SERVER_CERTIFICATE', 'false')).lower() == 'true',
     }
     if 'tls-min-v1.0' in str(env.get('NODE_OPTIONS') or ''):
-        c['tls'] = {'minVersion': 'TLSv1', 'ciphers': 'DEFAULT@SECLEVEL=0'}
+        c['tls'] = dict(LEGACY_TLS)
     return c
 
 
+def clients():
+    # Migration priority also determines which connection name survives a duplicate.
+    return (('claude', CLAUDE, lambda u: {'type': 'http', 'url': u}),
+            ('codex', CODEX, None),
+            ('antigravity', AGY, lambda u: {'serverUrl': u}))
+
+
 def discover():
-    """Legacy (per-client npx mssql-mcp) connections in the three clients: [(client, server_name, conn)]."""
     found = []
-    cj = read_json(CLAUDE, {}) or {}
-    for k, v in (cj.get('mcpServers') or {}).items():
-        e = legacy_env(v)
-        if e:
-            found.append(('claude', k, to_conn(e)))
-    try:
-        with io.open(CODEX, encoding='utf-8') as f:
-            for k, e in codex_envs(f.read()).items():
-                found.append(('codex', k, to_conn(e)))
-    except OSError:
-        pass
-    ag = read_json(AGY, {}) or {}
-    for k, v in (ag.get('mcpServers') or {}).items():
-        e = legacy_env(v)
-        if e:
-            found.append(('antigravity', k, to_conn(e)))
+    for label, path, entry in clients():
+        if entry:
+            servers = (read_json(path, {}) or {}).get('mcpServers') or {}
+            envs = {k: legacy_env(v) for k, v in servers.items()}
+        else:
+            try:
+                with open(path, encoding='utf-8') as f:
+                    envs = codex_envs(f.read())
+            except OSError:
+                continue
+        found.extend((label, k, to_conn(env)) for k, env in envs.items() if env)
     return found
 
 
@@ -228,7 +241,7 @@ def ident(c):
 def merge(conns, found):
     """Add discovered connections not already present. Claude/Codex names (mssql_X → X) win over Antigravity ones."""
     seen = {ident(c): n for n, c in conns.items()}
-    order = {'claude': 0, 'codex': 1, 'antigravity': 2}
+    order = {label: i for i, (label, _, _) in enumerate(clients())}
     added = []
     for client, name, c in sorted(found, key=lambda x: order[x[0]]):
         if ident(c) in seen:
@@ -247,6 +260,7 @@ def merge(conns, found):
 # ---------- hub process ----------
 
 def running(port=None):
+    import urllib.request
     port = port or port_of()
     try:
         with urllib.request.urlopen('http://127.0.0.1:%d/status' % port, timeout=1.5) as r:
@@ -362,19 +376,18 @@ def deploy_code():
     """Copy hub code into the runtime and (re)apply the patches. Returns True when something changed."""
     os.makedirs(RT, exist_ok=True)
     changed = False
-    for f in ('hub.mjs', 'diag.mjs', 'package.json'):
-        if file_hash(os.path.join(SRC, f)) != file_hash(os.path.join(RT, f)):
-            shutil.copy2(os.path.join(SRC, f), os.path.join(RT, f))
-            changed = True
     vend = os.path.join(RT, 'vendor', 'mssql-mcp')
     pkg = os.path.join(RT, 'node_modules', 'mssql-mcp')
+    copies = [(os.path.join(SRC, f), os.path.join(RT, f)) for f in ('hub.mjs', 'diag.mjs', 'package.json')]
     if not os.path.isdir(vend) and os.path.isdir(pkg):
         shutil.copytree(pkg, vend)
         changed = True
-    for f, rel in (('connection.js', ('dist', 'src', 'db', 'connection.js')), ('config.js', ('dist', 'src', 'config.js'))):
-        dst = os.path.join(vend, *rel)
-        if os.path.isdir(vend) and file_hash(os.path.join(SRC, 'patch', f)) != file_hash(dst):
-            shutil.copy2(os.path.join(SRC, 'patch', f), dst)
+    if os.path.isdir(vend):
+        for rel in ('config.js', 'db/connection.js'):
+            copies.append((os.path.join(SRC, 'patch', os.path.basename(rel)), os.path.join(vend, 'dist', 'src', rel)))
+    for source, target in copies:
+        if file_hash(source) != file_hash(target):
+            shutil.copy2(source, target)
             changed = True
     return changed
 
@@ -440,34 +453,28 @@ def managed(k, v):
         isinstance(v, dict) and 'mssql-mcp' in ' '.join([str(v.get('command') or '')] + [str(a) for a in v.get('args') or []]))
 
 
-def sync_json(path, label, entry, dry):
+def sync_json(path, label, entry, dry, urls):
     j = read_json(path, None)
     if j is None:
         return '%s: not found (skipped)' % label
-    conf = load_conf()
-    port = port_of(conf)
     old = j.get('mcpServers') or {}
     nxt = {k: v for k, v in old.items() if not managed(k, v)}
-    for n in active(conf):
-        nxt[PREFIX + n] = entry(url(n, port))
-    gone = sorted(k for k in old if managed(k, old[k]) and k not in nxt)
+    nxt.update((name, entry(u)) for name, u in urls.items())
+    gone = sorted(old.keys() - nxt.keys())
     if nxt == old:
         return '%s: no changes' % label
     if not dry:
         backup(path, label)
         j['mcpServers'] = nxt
         write_text(path, json.dumps(j, ensure_ascii=False, indent=2) + '\n')
-    return '%s: synced %d connections%s' % (label, len(active(conf)), (' (removed: %s)' % ', '.join(gone)) if gone else '')
+    return '%s: synced %d connections%s' % (label, len(urls), (' (removed: %s)' % ', '.join(gone)) if gone else '')
 
 
-def sync_codex(dry):
+def sync_codex(dry, urls):
     if not os.path.isfile(CODEX):
         return 'codex: not found (skipped)'
-    with io.open(CODEX, encoding='utf-8') as f:
+    with open(CODEX, encoding='utf-8') as f:
         text = f.read()
-    conf = load_conf()
-    port = port_of(conf)
-    names = [PREFIX + n for n in active(conf)]
     parts = re.split(r'^(?=\[)', text, flags=re.M)
     enabled, tools, keep = {}, [], []
     insert_at, removed = -1, []
@@ -488,10 +495,10 @@ def sync_codex(dry):
             removed.append(srv)
             if insert_at < 0:
                 insert_at = len(keep)
-        elif sub.startswith('.tools.') and srv in names:
+        elif sub.startswith('.tools.') and srv in urls:
             tools.append(p)
     blocks = ''.join('[mcp_servers.%s]\nurl = "%s"\nenabled = %s\n\n' % (
-        PREFIX + n, url(n, port), 'true' if enabled.get(PREFIX + n, True) else 'false') for n in active(conf))
+        name, u, 'true' if enabled.get(name, True) else 'false') for name, u in urls.items())
     gen = '# ACE dbhub: mssql_* entries below are generated by `dbhub.py sync`; edit connections.json instead.\n' + \
         blocks + ''.join(tools)
     if insert_at < 0:
@@ -504,27 +511,25 @@ def sync_codex(dry):
     if not dry:
         backup(CODEX, 'codex')
         write_text(CODEX, new)
-    return 'codex: synced %d connections (kept %d per-tool settings)' % (len(names), len(tools))
+    return 'codex: synced %d connections (kept %d per-tool settings)' % (len(urls), len(tools))
 
 
 def cmd_sync(args):
-    if not load_conf():
+    conf = load_conf()
+    if not conf:
         out('The hub is not installed. Run install first.')
         return 1
     dry = '--dry' in args
-    out(sync_json(CLAUDE, 'claude', lambda u: {'type': 'http', 'url': u}, dry))
-    out(sync_codex(dry))
-    out(sync_json(AGY, 'antigravity', lambda u: {'serverUrl': u}, dry))
+    port = port_of(conf)
+    urls = {PREFIX + n: url(n, port) for n in active(conf)}
+    for label, path, entry in clients():
+        out(sync_json(path, label, entry, dry, urls) if entry else sync_codex(dry, urls))
     if dry:
         out('(dry run: no changes)')
     return 0
 
 
 # ---------- add / remove / list / check ----------
-
-def opt(args, name, default=None):
-    return args[args.index(name) + 1] if name in args[:-1] else default
-
 
 def read_password(args, name):
     """--password-prompt (hidden prompt; never enters the conversation) | --password-stdin | --password-env VAR |
@@ -662,19 +667,28 @@ def diagnose(name, apply_fix=False):
     return False
 
 
-def cmd_set_quiet(name, flags):
-    conf = load_conf()
-    c = conf['connections'][name]
-    pairs = dict(zip(flags[::2], flags[1::2]))
-    if '--encrypt' in pairs:
-        c['encrypt'] = onoff(pairs['--encrypt'])
-    if '--trust-cert' in pairs:
-        c['trustServerCertificate'] = onoff(pairs['--trust-cert'])
-    if '--legacy-tls' in pairs:
-        if onoff(pairs['--legacy-tls']):
-            c['tls'] = {'minVersion': 'TLSv1', 'ciphers': 'DEFAULT@SECLEVEL=0'}
+def apply_fields(c, args):
+    changed = []
+    for flag, key, conv in (('--server', 'server', str), ('--port', 'port', int), ('--database', 'database', str),
+                            ('--user', 'user', str), ('--encrypt', 'encrypt', onoff),
+                            ('--trust-cert', 'trustServerCertificate', onoff)):
+        v = opt(args, flag)
+        if v is not None:
+            c[key] = conv(v)
+            changed.append(key)
+    v = opt(args, '--legacy-tls')
+    if v is not None:
+        if onoff(v):
+            c['tls'] = dict(LEGACY_TLS)
         else:
             c.pop('tls', None)
+        changed.append('legacy-tls')
+    return changed
+
+
+def cmd_set_quiet(name, flags):
+    conf = load_conf()
+    apply_fields(conf['connections'][name], flags)
     backup(CONF, 'conf')
     save_conf(conf)
 
@@ -695,19 +709,23 @@ def cmd_diagnose(args):
     return 1 if bad else 0
 
 
+def diagnose_retry(name, port, fix, delay):
+    if not diagnose(name, apply_fix=fix):
+        return False
+    time.sleep(delay)  # Allow the hub's file watcher to reload the settings.
+    ok, line = check_one(name, port)
+    out(line)
+    return ok
+
+
 def test_and_report(name, conf, fix=True):
     start()
-    time.sleep(0.8)  # 허브가 connections.json 변경을 읽을 시간
-    ok, line = check_one(name, port_of(conf))
+    time.sleep(0.8)
+    port = port_of(conf)
+    ok, line = check_one(name, port)
     out(line)
-    if ok:
+    if ok or diagnose_retry(name, port, fix, 0.8):
         return True
-    if diagnose(name, apply_fix=fix):
-        time.sleep(0.8)
-        ok, line = check_one(name, port_of(conf))
-        out(line)
-        if ok:
-            return True
     out('Settings saved. To edit: set %s ...; to remove: remove %s.' % (name, name))
     return False
 
@@ -736,7 +754,7 @@ def cmd_add(args):
          'user': opt(args, '--user'), 'password': pw, 'encrypt': '--no-encrypt' not in args,
          'trustServerCertificate': '--no-trust-cert' not in args}
     if '--legacy-tls' in args:
-        c['tls'] = {'minVersion': 'TLSv1', 'ciphers': 'DEFAULT@SECLEVEL=0'}
+        c['tls'] = dict(LEGACY_TLS)
     conf['connections'][name] = c
     save_conf(conf)
     out('Added: %s → %s:%d/%s' % (name, c['server'], c['port'], c['database']))
@@ -758,21 +776,7 @@ def cmd_set(args):
         return 1
     name = args[0]
     c = dict(conf['connections'][name])
-    changed = []
-    for flag, key, conv in (('--server', 'server', str), ('--port', 'port', int), ('--database', 'database', str),
-                            ('--user', 'user', str), ('--encrypt', 'encrypt', onoff),
-                            ('--trust-cert', 'trustServerCertificate', onoff)):
-        v = opt(args, flag)
-        if v is not None:
-            c[key] = conv(v)
-            changed.append(key)
-    v = opt(args, '--legacy-tls')
-    if v is not None:
-        if onoff(v):
-            c['tls'] = {'minVersion': 'TLSv1', 'ciphers': 'DEFAULT@SECLEVEL=0'}
-        else:
-            c.pop('tls', None)
-        changed.append('legacy-tls')
+    changed = apply_fields(c, args)
     pw = read_password(args, name)
     if pw is not None:
         c['password'] = pw
@@ -826,14 +830,20 @@ def cmd_enable(args, on):
     return cmd_sync([])
 
 
-def cmd_protect(args, on):
-    conf = load_conf() or {'connections': {}}
+def role_args(args, on, command):
     if not args:
-        out('Usage: %s NAME [NAME ...]' % ('protect' if on else 'unprotect'))
-        return 1
-    unknown = [a for a in args if a not in conf['connections']]
-    if unknown and on:
+        out('Usage: %s%s NAME [NAME ...]' % ('' if on else 'un', command))
+        return None
+    conns = (load_conf() or {}).get('connections', {})
+    unknown = [a for a in args if a not in conns]
+    if on and unknown:
         out('Unknown connections: %s' % ', '.join(unknown))
+        return None
+    return conns
+
+
+def cmd_protect(args, on):
+    if role_args(args, on, 'protect') is None:
         return 1
     prot = protected()
     nxt = sorted(set(prot) | set(args)) if on else [x for x in prot if x not in args]
@@ -850,10 +860,8 @@ def cmd_protect(args, on):
 
 
 def cmd_direct(args, on):
-    """Dev DBs with no test copy: new chats on every host treat "반영해" as already said (ace_hints bootstrap)."""
-    conf = load_conf() or {'connections': {}}
-    if not args:
-        out('Usage: %s NAME [NAME ...]' % ('direct' if on else 'undirect'))
+    conns = role_args(args, on, 'direct')
+    if conns is None:
         return 1
     names = direct()
     if not on:
@@ -862,14 +870,12 @@ def cmd_direct(args, on):
             set_direct(nxt)
         out('Apply-direct removed: %s. Current list: %s' % (', '.join(args), ', '.join(nxt) or '(none)'))
         return 0
-    unknown = [a for a in args if a not in conf['connections']]
-    if unknown:
-        out('Unknown connections: %s' % ', '.join(unknown))
-        return 1
     prot = protected()
-    conns = conf['connections']
-    clash = ['%s (%s)' % (a, ', '.join(p for p in prot if p == a or p in conns and same_target(conns[p], conns[a])))
-             for a in args if any(p == a or p in conns and same_target(conns[p], conns[a]) for p in prot)]
+    clash = []
+    for name in args:
+        matches = [p for p in prot if p == name or p in conns and same_target(conns[p], conns[name])]
+        if matches:
+            clash.append('%s (%s)' % (name, ', '.join(matches)))
     if clash:
         out('Refused: protected, or the same database as a protected connection: %s. A live DB stays protected.'
             % '; '.join(clash))
@@ -878,7 +884,7 @@ def cmd_direct(args, on):
     if nxt != names:
         set_direct(nxt)
     out('Apply-direct: %s. Current list: %s' % (', '.join(args), ', '.join(nxt)))
-    out('(New chats on Claude Code, Codex and Antigravity treat "반영해" as already said for these connections; '
+    out('(New chats on Claude Code, Codex and Antigravity apply requested DB changes directly on these connections; '
         'text-only requests stay text only. Run `undirect` or `protect` when the project goes live.)')
     return 0
 
@@ -916,6 +922,7 @@ def cmd_list(args):
 
 
 def mcp_call(name, port, body, timeout=40):
+    import urllib.request
     req = urllib.request.Request(url(name, port), data=json.dumps(body).encode('utf-8'), method='POST', headers={
         'content-type': 'application/json', 'accept': 'application/json, text/event-stream',
         'mcp-protocol-version': '2025-06-18'})
@@ -953,16 +960,8 @@ def cmd_check(args):
         res = list(ex.map(lambda n: check_one(n, port_of(conf)), names))
     for _, line in res:
         out(line)
-    if any(not ok for ok, _ in res):
-        again = []
-        for n, (ok, line) in zip(names, res):
-            if not ok and diagnose(n, apply_fix='--fix' in args):
-                time.sleep(1.0)  # 허브가 바뀐 설정을 읽을 시간
-                ok, line = check_one(n, port_of(conf))
-                out(line)
-            again.append((ok, line))
-        res = again
-    bad = sum(1 for ok, _ in res if not ok)
+    bad = sum(1 for n, (ok, _) in zip(names, res)
+              if not ok and not diagnose_retry(n, port_of(conf), '--fix' in args, 1.0))
     out('%d/%d OK' % (len(res) - bad, len(res)))
     return 1 if bad else 0
 
@@ -993,13 +992,13 @@ def cmd_ensure(args):
     host = opt(args, '--host', 'claude')
     msg = None
     try:
-        if os.environ.get('ACE_HOOK', '').strip().lower() != 'off':
+        if not hook_off():
             conf = load_conf()
             if conf:
-                deploy_code() and stop()  # a plugin update changed the hub code: restart it with the new code
+                deploy_code() and stop(port_of(conf))  # a plugin update changed the hub code: restart it with the new code
                 if not port_open(port_of(conf)):
                     spawn()
-            elif host != 'antigravity' and len(discover()) >= 3:
+            elif host != 'antigravity' and '--quiet' not in args and len(discover()) >= 3:
                 msg = '[ACE] DB MCP runs separately in each client (npx mssql-mcp). If the user asks about DB MCP setup or ' \
                       'performance, mention once that the dbhub skill can set up a shared hub.'
     except Exception:
@@ -1032,19 +1031,19 @@ def main(argv):
         out(__doc__)
         return 0
     cmd, args = argv[0], argv[1:]
+    for positive, negative, fn in (('enable', 'disable', cmd_enable), ('protect', 'unprotect', cmd_protect),
+                                   ('direct', 'undirect', cmd_direct)):
+        if cmd in (positive, negative):
+            return fn(args, cmd == positive)
+    if cmd == 'restart':
+        return cmd_start(args, restart=True)
     fn = {'status': cmd_status, 'install': cmd_install, 'add': cmd_add, 'remove': cmd_remove, 'list': cmd_list,
-          'set': cmd_set, 'rename': cmd_rename, 'diagnose': cmd_diagnose, 'enable': lambda a: cmd_enable(a, True),
-          'disable': lambda a: cmd_enable(a, False), 'protect': lambda a: cmd_protect(a, True),
-          'unprotect': lambda a: cmd_protect(a, False),
-          'direct': lambda a: cmd_direct(a, True), 'undirect': lambda a: cmd_direct(a, False),
-          'check': cmd_check, 'sync': cmd_sync, 'ensure': cmd_ensure,
-          'start': cmd_start,
-          'stop': cmd_stop,
-          'restart': lambda a: cmd_start(a, restart=True)}.get(cmd)
-    if not fn:
-        out(__doc__)
-        return 1
-    return fn(args) or 0
+          'set': cmd_set, 'rename': cmd_rename, 'diagnose': cmd_diagnose, 'check': cmd_check, 'sync': cmd_sync,
+          'ensure': cmd_ensure, 'start': cmd_start, 'stop': cmd_stop}.get(cmd)
+    if fn:
+        return fn(args) or 0
+    out(__doc__)
+    return 1
 
 
 if __name__ == '__main__':

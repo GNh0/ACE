@@ -20,19 +20,20 @@ async function attempt(label, over, query) {
     const options = { encrypt: cfg.encrypt !== false, trustServerCertificate: cfg.trustServerCertificate !== false,
         enableArithAbort: true, useUTC: false };
     if (cfg.tls) options.cryptoCredentialsDetails = { ...cfg.tls };
-    const pool = new sql.ConnectionPool({ server: cfg.server, port: cfg.port ?? 1433, database: cfg.database,
-        user: cfg.user, password: cfg.password, options, connectionTimeout: 12000, requestTimeout: 15000,
-        pool: { max: 1, min: 0 } });
+    const { server, port, database, user, password } = cfg;
+    const pool = new sql.ConnectionPool({ server, port: port ?? 1433, database, user, password, options,
+        connectionTimeout: 12000, requestTimeout: 15000, pool: { max: 1, min: 0 } });
     pool.on("error", () => {});
+    const result = { label, over: Object.keys(over) };
     const t0 = Date.now();
     try {
         await pool.connect();
         let rows = null;
         if (query) rows = (await pool.request().query(query)).recordset;
-        return { label, over: Object.keys(over), ok: true, ms: Date.now() - t0, rows };
+        return { ...result, ok: true, ms: Date.now() - t0, rows };
     } catch (e) {
         const o = e?.originalError ?? e;
-        return { label, over: Object.keys(over), ok: false, ms: Date.now() - t0, code: e?.code ?? o?.code ?? null,
+        return { ...result, ok: false, ms: Date.now() - t0, code: e?.code ?? o?.code ?? null,
             number: o?.info?.number ?? e?.number ?? null, message: String(o?.message ?? e?.message ?? e) };
     } finally {
         try { await pool.close(); } catch { /* ignore */ }

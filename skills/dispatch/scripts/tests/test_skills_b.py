@@ -50,30 +50,17 @@ class TestSkillsBChecks(unittest.TestCase):
         # Sibling has grdList (with Count) and grdSum (without Count)
         sib = CD.Designer(_make_designer([('List', True), ('Sum', False)]))
 
-        # 1) Target adds grdSum without Count -> must PASS (same-role sibling grdSum has no Count)
-        raw_sum = _make_designer([('Sum', False)])
-        res_sum = CD.check_designer(raw_sum, None, [sib], {}, {'List', 'Sum', 'Stat'})
-        _, ok_sum = CD.report(res_sum)
-        self.assertTrue(ok_sum, res_sum)
-
-        # 2) Target adds grdStat (role absent from sibling) without Count -> must PASS (only CHECK)
-        raw_stat = _make_designer([('Stat', False)])
-        res_stat = CD.check_designer(raw_stat, None, [sib], {}, {'List', 'Sum', 'Stat'})
-        _, ok_stat = CD.report(res_stat)
-        self.assertTrue(ok_stat, res_stat)
-
-        # 3) Target adds grdList without Count -> must FAIL (same-role sibling grdList has Count)
-        raw_list = _make_designer([('List', False)])
-        res_list = CD.check_designer(raw_list, None, [sib], {}, {'List', 'Sum', 'Stat'})
-        _, ok_list = CD.report(res_list)
-        self.assertFalse(ok_list, res_list)
-        self.assertTrue(any(st == CD.FAIL and 'Count' in name for st, name, _, _ in res_list), res_list)
-
-        # 4) Multi-grid target: grdList WITH Count + grdSum WITHOUT Count -> must PASS
-        raw_both = _make_designer([('List', True), ('Sum', False)])
-        res_both = CD.check_designer(raw_both, None, [sib], {}, {'List', 'Sum'})
-        _, ok_both = CD.report(res_both)
-        self.assertTrue(ok_both, res_both)
+        for grids, expected in (([('Sum', False)], True),       # sibling lacks Count
+                                ([('Stat', False)], True),      # no sibling role
+                                ([('List', False)], False),     # sibling requires Count
+                                ([('List', True), ('Sum', False)], True)):
+            with self.subTest(grids=grids):
+                roles = {'List', 'Sum'} if len(grids) == 2 else {'List', 'Sum', 'Stat'}
+                result = CD.check_designer(_make_designer(grids), None, [sib], {}, roles)
+                _, ok = CD.report(result)
+                self.assertEqual(bool(ok), expected, result)
+                if not expected:
+                    self.assertTrue(any(st == CD.FAIL and 'Count' in name for st, name, _, _ in result), result)
 
     def test_csharp_grid_doc_has_no_missing_sibling_count_exception(self):
         grid_md = os.path.join(ACE_ROOT, 'skills', 'csharp', 'references', 'grid.md')
