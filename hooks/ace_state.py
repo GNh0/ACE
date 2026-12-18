@@ -128,10 +128,10 @@ def bootstrap(cwd):
     try:
         age = datetime.datetime.now() - datetime.datetime.fromtimestamp(os.path.getmtime(path))
     except OSError:
-        return ace_hints.BOOTSTRAP
+        return ace_hints.bootstrap_text()
     if age <= MAX_AGE:
-        return ace_hints.BOOTSTRAP + '\nRead %s only when resuming that work.' % path
-    return ace_hints.BOOTSTRAP
+        return ace_hints.bootstrap_text() + '\nRead %s only when resuming that work.' % path
+    return ace_hints.bootstrap_text()
 
 
 def main(argv):

@@ -14,6 +14,32 @@ BOOTSTRAP = (
     'and erp for business screens/SPs. Read the selected skill’s lessons and task reference before editing.\n'
     'Map every requested item to evidence; follow a same-role target sibling; change only what the task type covers.'
 )
+DIRECT = ('[ACE] User setting (dbhub direct): %s: dev DB with no test copy. Text-only requests stay text only. When '
+          'the work is to be run on that DB, treat "반영해" as already said: no apply question, no search for a test DB; '
+          'DB line "반영 — <connection>"; hash check before ALTER as usual.')
+
+
+def direct_dbs():
+    """Connections the user set apply-direct (`dbhub.py direct`) that are registered and not protected."""
+    try:
+        ace = os.path.join(os.path.expanduser('~'), '.claude', 'ace')
+        with open(os.environ.get('ACE_CONFIG') or os.path.join(ace, 'config.json'), encoding='utf-8-sig') as f:
+            cfg = json.load(f)
+        with open(os.path.join(os.environ.get('ACE_DBHUB_DIR') or os.path.join(ace, 'dbhub'), 'connections.json'),
+                  encoding='utf-8-sig') as f:
+            conns = json.load(f).get('connections') or {}
+        prot = set(cfg.get('protected_db') or [])
+        return [n for n in cfg.get('direct_db') or [] if isinstance(n, str) and n in conns and n not in prot]
+    except Exception:
+        return []
+
+
+def bootstrap_text():
+    """Session-start context for every host: the fixed lines plus the user's apply-direct DBs, if any."""
+    names = direct_dbs()
+    return BOOTSTRAP + ('\n' + DIRECT % ', '.join('mssql_' + n for n in names) if names else '')
+
+
 WRITE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit'}
 DB_TOOL = H.SQL_TOOLS
 DB_SHELL = H.SHELL_SQL

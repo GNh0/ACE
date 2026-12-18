@@ -364,7 +364,7 @@ class HintTests(unittest.TestCase):
             base = {'conversationId': 'fixture', 'lastUserInput': '확인', 'initialNumSteps': 120}
             self.assertEqual(ag_context.pre_invocation(base), [])
             compacted = {**base, 'initialNumSteps': 10}
-            self.assertEqual(ag_context.pre_invocation(compacted), [hints.BOOTSTRAP])
+            self.assertEqual(ag_context.pre_invocation(compacted), [hints.bootstrap_text()])
             self.assertEqual(ag_context.pre_invocation(compacted), [])
 
 

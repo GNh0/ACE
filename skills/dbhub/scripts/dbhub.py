@@ -10,10 +10,12 @@
   python -B dbhub.py rename OLD NEW               Rename the connection and its protected entry
   python -B dbhub.py enable|disable NAME ...      Show or hide the connection in clients
   python -B dbhub.py protect|unprotect NAME ...   Manage ACE protected databases (protected_db in ~/.claude/ace/config.json)
+  python -B dbhub.py direct|undirect NAME ...     Dev DBs with no test copy: every chat treats "반영해" as already said
+                                                  (direct_db in ~/.claude/ace/config.json; never a protected DB)
   python -B dbhub.py diagnose NAME ... [--fix]    Diagnose DNS, TCP, login, database access and TLS
                                                   (--fix: apply working encryption, TLS or certificate settings)
   python -B dbhub.py remove NAME
-  python -B dbhub.py list                         List connections and protection status without passwords
+  python -B dbhub.py list                         List connections, protection and direct status without passwords
   python -B dbhub.py check [NAME ...] [--fix]     Run SELECT DB_NAME() through the hub (--fix: diagnose and apply working TLS settings)
   python -B dbhub.py sync [--dry]                 Sync connections.json to all three clients
   python -B dbhub.py start | stop | restart
@@ -123,12 +125,34 @@ def protected():
     return list((read_json(ACE_CFG, {}) or {}).get('protected_db') or [])
 
 
-def set_protected(names):
+def direct():
+    return list((read_json(ACE_CFG, {}) or {}).get('direct_db') or [])
+
+
+def set_protected(names, key='protected_db'):
     cfg = read_json(ACE_CFG, {}) or {}
-    cfg['protected_db'] = names
+    cfg[key] = names
     os.makedirs(os.path.dirname(ACE_CFG), exist_ok=True)
     backup(ACE_CFG, 'ace-config')
     write_text(ACE_CFG, json.dumps(cfg, ensure_ascii=False, indent=2) + '\n')
+
+
+def set_direct(names):
+    set_protected(names, 'direct_db')
+
+
+def drop_direct(name, why):
+    """A name that now points somewhere else (replaced, moved, removed) loses its direct setting."""
+    names = direct()
+    if name in names:
+        set_direct([x for x in names if x != name])
+        out('%s is no longer apply-direct (%s); run `direct %s` again if it still applies.' % (name, why, name))
+
+
+def same_target(a, b):
+    keys = ('server', 'port', 'database')
+    return all(str(a.get(k) or (1433 if k == 'port' else '')).strip().lower()
+               == str(b.get(k) or (1433 if k == 'port' else '')).strip().lower() for k in keys)
 
 
 def url(name, port):
@@ -716,6 +740,7 @@ def cmd_add(args):
     conf['connections'][name] = c
     save_conf(conf)
     out('Added: %s → %s:%d/%s' % (name, c['server'], c['port'], c['database']))
+    drop_direct(name, 'replaced')
     test_and_report(name, conf)
     return cmd_sync([])
 
@@ -759,6 +784,8 @@ def cmd_set(args):
     conf['connections'][name] = c
     save_conf(conf)
     out('Updated: %s (%s)' % (name, ', '.join(changed)))
+    if set(changed) & {'server', 'port', 'database'}:
+        drop_direct(name, 'it now points to another database')
     test_and_report(name, conf, fix=False)
     return cmd_sync([])
 
@@ -776,10 +803,11 @@ def cmd_rename(args):
     conf['connections'] = {(new if k == old else k): v for k, v in conf['connections'].items()}
     save_conf(conf)
     out('Renamed: mssql_%s → mssql_%s' % (old, new))
-    prot = protected()
-    if old in prot:
-        set_protected([new if x == old else x for x in prot])
-        out('Updated the protected list: %s → %s' % (old, new))
+    for get, put, label in ((protected, set_protected, 'protected'), (direct, set_direct, 'direct')):
+        names = get()
+        if old in names:
+            put([new if x == old else x for x in names])
+            out('Updated the %s list: %s → %s' % (label, old, new))
     return cmd_sync([])
 
 
@@ -816,6 +844,42 @@ def cmd_protect(args, on):
     out('Configured protection %s: %s. Current list: %s' % ('added' if on else 'removed', ', '.join(args), ', '.join(nxt) or '(none)'))
     if on:
         out('(The ACE DB guard lets writes to this connection run only after the agent asks "<connection>에 적용할까요?" and the user answers.)')
+        for a in args:
+            drop_direct(a, 'protected now')
+    return 0
+
+
+def cmd_direct(args, on):
+    """Dev DBs with no test copy: new chats on every host treat "반영해" as already said (ace_hints bootstrap)."""
+    conf = load_conf() or {'connections': {}}
+    if not args:
+        out('Usage: %s NAME [NAME ...]' % ('direct' if on else 'undirect'))
+        return 1
+    names = direct()
+    if not on:
+        nxt = [x for x in names if x not in args]
+        if nxt != names:
+            set_direct(nxt)
+        out('Apply-direct removed: %s. Current list: %s' % (', '.join(args), ', '.join(nxt) or '(none)'))
+        return 0
+    unknown = [a for a in args if a not in conf['connections']]
+    if unknown:
+        out('Unknown connections: %s' % ', '.join(unknown))
+        return 1
+    prot = protected()
+    conns = conf['connections']
+    clash = ['%s (%s)' % (a, ', '.join(p for p in prot if p == a or p in conns and same_target(conns[p], conns[a])))
+             for a in args if any(p == a or p in conns and same_target(conns[p], conns[a]) for p in prot)]
+    if clash:
+        out('Refused: protected, or the same database as a protected connection: %s. A live DB stays protected.'
+            % '; '.join(clash))
+        return 1
+    nxt = sorted(set(names) | set(args))
+    if nxt != names:
+        set_direct(nxt)
+    out('Apply-direct: %s. Current list: %s' % (', '.join(args), ', '.join(nxt)))
+    out('(New chats on Claude Code, Codex and Antigravity treat "반영해" as already said for these connections; '
+        'text-only requests stay text only. Run `undirect` or `protect` when the project goes live.)')
     return 0
 
 
@@ -831,6 +895,7 @@ def cmd_remove(args):
     del conf['connections'][args[0]]
     save_conf(conf)
     out('Removed: %s' % args[0])
+    drop_direct(args[0], 'removed')
     return cmd_sync([])
 
 
@@ -839,11 +904,12 @@ def cmd_list(args):
     if not conf:
         out('The hub is not installed.')
         return 1
-    prot = set(protected())
+    prot, dire = set(protected()), set(direct())
     for n, c in conf['connections'].items():
         flags = [f for f, on in (('no-encrypt', not c.get('encrypt', True)), ('legacy-tls', 'tls' in c)) if on]
+        role = 'protected' if n in prot else 'direct   ' if n in dire else '         '
         out('%-26s %s %s  %s:%s/%s  %s %s' % (
-            PREFIX + n, 'enabled' if c.get('enabled', True) else 'disabled', 'protected' if n in prot else '    ', c.get('server'),
+            PREFIX + n, 'enabled' if c.get('enabled', True) else 'disabled', role, c.get('server'),
             c.get('port'), c.get('database'), c.get('user'), ' '.join(flags)))
     out('%d connections (%d enabled); hub %s' % (len(conf['connections']), len(active(conf)), 'running' if running() else 'stopped'))
     return 0
@@ -970,6 +1036,7 @@ def main(argv):
           'set': cmd_set, 'rename': cmd_rename, 'diagnose': cmd_diagnose, 'enable': lambda a: cmd_enable(a, True),
           'disable': lambda a: cmd_enable(a, False), 'protect': lambda a: cmd_protect(a, True),
           'unprotect': lambda a: cmd_protect(a, False),
+          'direct': lambda a: cmd_direct(a, True), 'undirect': lambda a: cmd_direct(a, False),
           'check': cmd_check, 'sync': cmd_sync, 'ensure': cmd_ensure,
           'start': cmd_start,
           'stop': cmd_stop,

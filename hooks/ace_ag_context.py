@@ -48,7 +48,7 @@ def pre_invocation(event):
 
 def session_start(event):
     folder = ace_antigravity.work_folder(event)
-    return [ace_state.bootstrap(folder) if folder else ace_hints.BOOTSTRAP]
+    return [ace_state.bootstrap(folder) if folder else ace_hints.bootstrap_text()]
 
 
 def main(argv):

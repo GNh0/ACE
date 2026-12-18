@@ -10,14 +10,14 @@ Use the application's settings to establish server, database and role. A registe
 
 When a database the task needs is not registered, say so with the registered list. Then ask in one message, before doing anything:
 1. How to register it: **from project settings** (the program's own settings next to its executable, such as an INI file or an encoded settings image, read with the program's own settings reader), or **direct input** (the user gives server, port, database, user and password, and you register them).
-2. Whether to protect it as a live DB (see [Protected DB](#protected-db)).
+2. Its role: **live** (protect it, see [Protected DB](#protected-db)), **dev with no test copy** (`direct`: every chat applies there without asking), or **neither** (the default).
 
-Never pick the way or protect it on your own, even when the user said "register it". Reuse values the user already gave and ask only for missing ones (name shown as `mssql_<name>`, server, database, user, password; port defaults to `1433`). Check [target and name](#identifying-a-database).
+Never pick the way or the role on your own, even when the user said "register it". Reuse values the user already gave and ask only for missing ones (name shown as `mssql_<name>`, server, database, user, password; port defaults to `1433`). Check [target and name](#identifying-a-database).
 
 - **Direct input**: pipe the password on stdin with `add … --password-stdin` (never on argv, never echoed back), and note once that it remains in chat history. The user may instead run `! python -B "<ACE>/skills/dbhub/scripts/dbhub.py" add <name> --server … --database … --user … --password-prompt` themselves.
 - **Project settings**: read the values in a script and pass them straight to `add … --password-stdin`; print only the database name and port.
 
-`add` tests the connection (retrying encrypt off / legacy TLS on failure), syncs all three clients, and reports. Extra flags: `--port`, `--no-encrypt`, `--no-trust-cert`, `--legacy-tls`, `--force`. Run `protect <name>` only when the user said yes to protection.
+`add` tests the connection (retrying encrypt off / legacy TLS on failure), syncs all three clients, and reports. Extra flags: `--port`, `--no-encrypt`, `--no-trust-cert`, `--legacy-tls`, `--force`. Run `protect <name>` or `direct <name>` only for the role the user chose.
 
 ## Connection diagnosis
 

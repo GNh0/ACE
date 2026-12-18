@@ -21,11 +21,12 @@ Read [lessons](references/lessons.md) and the local `dbhub.md` record; for regis
 | Request | Command |
 | --- | --- |
 | Register DB ("등록할거야") | Reuse any values already given; if any required value or live/protection status is undecided, read [details](references/details.md) and ask once before `add`, then run `add` (and `protect <NAME>` if live) |
-| List ("뭐 붙어 있어?") | `list` (enabled, protected, server/DB, user, options; no passwords) |
+| List ("뭐 붙어 있어?") | `list` (enabled, protected or direct, server/DB, user, options; no passwords) |
 | Edit ("비번 바뀌었어", "주소 바뀜") | `set NAME` (`--password-prompt` / `--server` / `--port` / `--database` / `--user` / `--encrypt on\|off` / `--trust-cert on\|off` / `--legacy-tls on\|off`) |
 | Rename ("이름 바꿔줘") | `rename OLD NEW` (updates `protected_db`; note Codex old-name approvals drop) |
 | Toggle ("잠깐 빼줘/다시 넣어") | `disable NAME …` / `enable NAME …` |
 | Live-DB guard ("운영 DB로 막아줘") | `protect NAME …` / `unprotect NAME …` (confirm before `unprotect`) |
+| Dev DB applied directly in every chat ("여긴 본DB에 바로 해도 돼", "개발 DB라 바로 넣어") | `direct NAME …` / `undirect NAME …` (refused for a protected DB; `protect` clears it; suggest `undirect` or `protect` when the project goes live) |
 | Remove ("이 DB 빼줘") | `remove NAME` (confirm first) |
 | Check / Diagnose ("왜 안 돼?") | `check [NAME …] [--fix]` / `diagnose NAME … [--fix]` (see [details](references/details.md)) |
 | After manual `connections.json` edit | `sync [--dry]` |
@@ -38,5 +39,6 @@ Read [lessons](references/lessons.md) and the local `dbhub.md` record; for regis
 - Never print, log, or commit a password (`connections.json` stays in the runtime folder only).
 - `NAME`: letters, digits, `_`. Keep existing user names (without `mssql_` prefix).
 - On a protected DB only reads run directly; a write follows [protected DB](references/details.md#protected-db) (ask "<connection>에 적용할까요?" once, run when the answer agrees).
-- Adding a connection: ask how (from the program's own settings, or values the user gives you) and whether to protect it, in one question; protect only on a yes ([registering](references/details.md#registering-a-db)).
+- Adding a connection: ask how (from the program's own settings, or values the user gives you) and its role (live: protect / dev with no test copy: direct / neither), in one question; set a role only on the user's answer ([registering](references/details.md#registering-a-db)).
+- When the user says in chat that a DB may always be applied directly, run `direct NAME` so other chats and hosts know it too, and tell them in one line.
 - Never hand-edit `mssql_*` entries in client configs; use `sync`. Rollback: restore files from `backup` and run `stop`.
