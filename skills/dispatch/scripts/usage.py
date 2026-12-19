@@ -1,6 +1,7 @@
 """Remaining subscription usage of Claude Code, Codex and Antigravity. Read-only, standard library only.
 See ../SKILL.md for routing.
 """
+from functools import lru_cache
 import glob
 import json
 import os
@@ -11,7 +12,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
-from dispatch_io import header, load, row  # noqa: E402
+from dispatch_io import header, load, read, row  # noqa: E402
 
 # agy.exe is ~240 MB; an antivirus scan can hold each start for minutes. Extra seconds for every agy call.
 AGY_START = int(os.environ.get('ACE_AGY_START', '240'))
@@ -33,9 +34,15 @@ def find_claude():
 
 
 def find_codex():
-    """WindowsApps may be readable but deny CreateProcess. Probe without starting a turn."""
+    # An explicit path is authoritative; if it fails, run_piece reports that path.
+    return os.environ.get('ACE_CODEX') or _find_codex_auto()
+
+
+@lru_cache(maxsize=1)
+def _find_codex_auto():
+    """Prefer the app-bundled CLI: the standalone one can fail on the app's config.toml.
+    WindowsApps may be readable but deny CreateProcess. Probe without starting a turn."""
     def candidates():
-        yield os.environ.get('ACE_CODEX')
         apps = []
         for path in glob.glob(r'C:\Program Files\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe'):
             try:
@@ -46,8 +53,10 @@ def find_codex():
             yield path
         yield shutil.which('codex')
 
+    tried = set()
     for exe in candidates():
-        if exe:
+        if exe and exe not in tried:
+            tried.add(exe)
             try:
                 _, _, rc, _ = run_tree([exe, '--version'], timeout=10)
                 if rc == 0:
@@ -216,8 +225,7 @@ def codex_settings():
     home = os.path.expanduser('~/.codex')
     out = {}
     try:
-        with open(os.path.join(home, 'config.toml'), encoding='utf-8', errors='replace') as f:
-            cfg = f.read()
+        cfg = read(os.path.join(home, 'config.toml'), 'utf-8', 'replace')
         out['model'] = _toml_value(cfg, 'model')
         out['effort'] = _toml_value(cfg, 'model_reasoning_effort')
     except OSError:
@@ -227,7 +235,7 @@ def codex_settings():
 
 def codex_usage(max_files=40):
     import heapq
-    out = dict(codex_settings(), host='codex', status='unknown')
+    out = dict(host='codex', status='unknown', **codex_settings())
     paths = glob.iglob(os.path.expanduser('~/.codex/sessions/*/*/*/*.jsonl'))
     files = heapq.nlargest(max_files, paths, key=os.path.getmtime)
     for path in files:

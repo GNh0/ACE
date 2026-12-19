@@ -81,7 +81,8 @@ class TestCandidates(unittest.TestCase):
         self.assertEqual(excl['gpt-9-lens'], 'specialised')
         self.assertTrue(excl['gpt-9-nova'].startswith('superseded'))
         self.assertEqual(excl['gpt-8-old'], 'superseded by gpt-9.1-nova')  # old -> mid -> nova
-        self.assertEqual(MT.follow_upgrade(MT.codex_entries(FAKE_CODEX_CACHE), 'gpt-8-old'), 'gpt-9.1-nova')
+        by_id = {e['id']: e for e in MT.codex_entries(FAKE_CODEX_CACHE)}
+        self.assertEqual(MT.follow_upgrade(by_id, 'gpt-8-old'), 'gpt-9.1-nova')
         self.assertEqual(cur['gpt-9.1-orion']['hint_band'], 1)
         self.assertEqual(cur['gpt-9.1-nova']['hint_band'], 2)
         self.assertEqual(cur['gpt-9-pico']['hint_band'], 4)

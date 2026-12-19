@@ -281,8 +281,7 @@ def exclude_out(out):
         os.makedirs(abs_out, exist_ok=True)
         mark = os.path.join(abs_out, OUT_MARK)
         if not os.path.exists(mark):
-            with open(mark, 'w', encoding='utf-8') as f:
-                f.write('ACE dispatch output; snapshots skip this folder and its .log sibling\n')
+            write(mark, 'ACE dispatch output; snapshots skip this folder and its .log sibling\n')
     except OSError:
         pass
     for item in (abs_out, abs_out + '.log'):
@@ -452,8 +451,7 @@ def active_scopes(folder):
         if os.path.normcase(os.path.abspath(path)) in own:
             continue
         try:
-            with open(path, encoding='utf-8') as f:
-                entry = json.load(f)
+            entry = load(path, encoding='utf-8')
             if entry.get('until', 0) < now:
                 continue
             out += [g for p in entry.get('pieces') or [] if p.get('dir') == os.path.normcase(folder)
@@ -613,6 +611,7 @@ def run_piece(piece, out_dir):
     before = snapshot(piece['dir'])
     timeout = int(piece.get('timeout') or 1800)
     t0 = time.time()
+    cmd = []
     try:
         cmd, stdin_text, env = build(piece, prompt)
         if not cmd[0]:
@@ -620,7 +619,9 @@ def run_piece(piece, out_dir):
         stdout, stderr, rc, timed_out = U.run_tree(cmd, stdin_text, timeout=timeout + 60, cwd=piece['dir'], env=env)
     except OSError as exc:
         # One unavailable CLI must not discard successful siblings or the run summary.
-        error = 'failed to start %s: %s' % (piece['host'], exc)
+        pinned = os.environ.get('ACE_CODEX') if piece['host'] == 'codex' else None
+        host = '%s (%s)' % (piece['host'], pinned) if pinned and cmd and cmd[0] == pinned else piece['host']
+        error = 'failed to start %s: %s' % (host, exc)
         return finish(piece, pdir, prompt, compare(before, snapshot(piece['dir'])), '', error, '', {}, None,
                       error, None, False, round(time.time() - t0, 1), None)
     stdout, stderr = stdout or '', stderr or ''
@@ -654,11 +655,11 @@ def finish(piece, pdir, prompt, changed, stdout, stderr, final, tokens, model_us
         write(os.path.join(pdir, name), text or '')
     status = ('timeout' if timed_out else 'error' if (err or rc) else 'scope-violation' if outside_worker
               else 'scope-review' if outside else 'done')
-    res = piece_result(piece, pdir, prompt)
-    res.update(model=model_used or piece.get('model') or default_model(piece['host']),
-               effort=piece.get('effort') or default_effort(piece['host'], piece.get('model')),
+    res = piece_result(piece, pdir, prompt, outside_worker=outside_worker)
+    model, effort = model_effort(piece, model_used)
+    res.update(model=model, effort=effort,
                status=status, returncode=rc, timed_out=timed_out, error=err or (stderr.strip()[-300:] if rc else ''),
-               duration_s=dur, tokens=tokens, changed=changed, outside_scope=outside, outside_worker=outside_worker,
+               duration_s=dur, tokens=tokens, changed=changed, outside_scope=outside,
                session_id=sid, resume=piece.get('_resume') or resume_cmd(piece['host'], sid, piece['dir']),
                final=final, kind=piece.get('kind'), followup=bool(piece.get('resume')))
     dump(os.path.join(pdir, 'result.json'), res)
@@ -668,12 +669,14 @@ def finish(piece, pdir, prompt, changed, stdout, stderr, final, tokens, model_us
 
 # ---------------------------------------------------------------- Orca transport
 
-def piece_result(piece, pdir, prompt):
+def piece_result(piece, pdir, prompt, outside_worker=None, orca=None):
     return dict(id=piece['id'], task=piece.get('_task'), host=piece['host'], tier=piece.get('tier'),
                 model=piece.get('model'), effort=piece.get('effort'), dir=piece['dir'], files=piece.get('files') or [],
                 read_only=bool(piece.get('read_only')), status='orca-pending', returncode=None, timed_out=False,
                 error='', duration_s=0, tokens={}, via=piece.get('via') or 'cli', changed=[], outside_scope=[],
+                **({'outside_worker': outside_worker} if outside_worker is not None else {}),
                 out=pdir, review='pending', session_id=None, resume='', prompt=prompt, final='',
+                **({'orca': orca} if orca is not None else {}),
                 at=time.strftime('%Y-%m-%d %H:%M:%S'))
 
 
@@ -781,8 +784,8 @@ def prepare_orca(piece, pdir, prompt):
     keep = {k: v for k, v in piece.items() if k != '_ctx'}
     dump(os.path.join(pdir, 'pending.json'),
          {'piece': keep, 'hashes': {r: v[0] for r, v in snap.items()}, 'started': time.time()})
-    res = piece_result(piece, pdir, prompt)
-    res.update(via='orca', orca=orca_command(piece, spec, os.path.dirname(pdir)))
+    res = piece_result(piece, pdir, prompt, orca=orca_command(piece, spec, os.path.dirname(pdir)))
+    res['via'] = 'orca'
     dump(os.path.join(pdir, 'result.json'), res)
     return res
 
@@ -895,14 +898,17 @@ def _collect(a):
     return 0 if res['status'] == 'done' else 1
 
 
-def default_model(host):
-    return U.codex_settings().get('model') if host == 'codex' else None
-
-
-def default_effort(host, model=None):
-    if host == 'agy' and model and model.rsplit('-', 1)[-1] in ('low', 'medium', 'high', 'xhigh', 'max'):
-        return model.rsplit('-', 1)[-1]  # Antigravity model ids carry the effort (gemini-3.8-flash-low)
-    return U.codex_settings().get('effort') if host == 'codex' else None
+def model_effort(piece, model_used):
+    host = piece['host']
+    model, effort = model_used or piece.get('model'), piece.get('effort')
+    if host == 'codex' and (not model or not effort):
+        cfg = U.codex_settings()
+        return model or cfg.get('model'), effort or cfg.get('effort')
+    if host == 'agy' and not effort and piece.get('model'):
+        suffix = piece['model'].rsplit('-', 1)[-1]  # Antigravity model ids carry the effort
+        if suffix in ('low', 'medium', 'high', 'xhigh', 'max'):
+            effort = suffix
+    return model or None, effort or None
 
 
 STATE_MAX = 3000
@@ -949,12 +955,10 @@ def orchestrator_context(plan, me):
                 ctx['dirs'].append(os.path.dirname(hits[0]))
     agents = os.path.join(home, '.codex', 'AGENTS.md') if me == 'codex' else None
     if agents and os.path.isfile(agents):
-        with open(agents, encoding='utf-8', errors='replace') as f:
-            ctx['agents_md'] = f.read()[:STATE_MAX]  # inlined: never open ~/.codex itself to a worker
+        ctx['agents_md'] = read(agents, 'utf-8', 'replace')[:STATE_MAX]  # inlined: never open ~/.codex itself to a worker
     st = os.path.join(home, '.claude', 'ace', 'state', state_key(cwd) + '.md')
     if os.path.isfile(st):
-        with open(st, encoding='utf-8', errors='replace') as f:
-            text = f.read()
+        text = read(st, 'utf-8', 'replace')
         ctx['state'] = text if len(text) <= STATE_MAX else text[:STATE_MAX] + '\n…(cut; full file: %s)' % st
     return ctx
 
@@ -1296,8 +1300,7 @@ def write_reports(out, task, results, me):
 
 def update_results(out, results):
     dump(os.path.join(out, 'results.json'), results)
-    task = results[0].get('task') if results else None
-    return task
+    return results[0].get('task') if results else None
 
 
 def cmd_review(a):
@@ -1577,8 +1580,7 @@ def host_skills(live=True):
     cx = os.path.join(home, '.codex')
     res['codex'] += _skills_in(os.path.join(cx, 'skills')) + _skills_in(os.path.join(cx, 'skills', '.system'))
     try:
-        with open(os.path.join(cx, 'config.toml'), encoding='utf-8', errors='replace') as f:
-            cfg = f.read()
+        cfg = read(os.path.join(cx, 'config.toml'), 'utf-8', 'replace')
         for name, market in _codex_enabled_plugins(cfg):
             base = os.path.join(cx, 'plugins', 'cache', market, name)
             ver = _codex_version_dir(base)
