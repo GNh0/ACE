@@ -126,6 +126,28 @@ class NoticeTests(unittest.TestCase):
         with patch.object(ace_state, 'LESSONS_DIR', os.path.join(str(self.dir), 'missing')):
             self.assertEqual(ace_state.corrections(), '')
 
+    def test_correction_variants_and_legacy_headings(self):
+        with patch.object(ace_state, 'LESSONS_DIR', str(self.dir)):
+            text = ('- Keep dates. (2026-01-01, all)  \r\n- Keep keys.\r\n* Keep names. (2026-01-02, all)\r\n'
+                    '# Earlier (2026-01-03, PROJECT_A)\r\n- **Rule:** Preserve rows.\r\n- **Evidence:** private\r\n'
+                    '#### Next (2026-01-04, PROJECT_A)\r\n* **Rule**: Preserve order.\r\n* Scope: all\r\n'
+                    '# Last (2026-01-05, all)\r\n**Rule:** Preserve\r\n  spacing.\r\n**Mistake:** private\r\n')
+            (self.dir / 'sql.md').write_bytes(text.encode())
+            (self.dir / 'pb.md').write_bytes(b'\xff')
+            output = ace_state.corrections()
+            for line in ('Keep dates. (2026-01-01, all)', 'Keep keys.', 'Keep names. (2026-01-02, all)',
+                         'Preserve rows. (2026-01-03, PROJECT_A)', 'Preserve order. (2026-01-04, all)',
+                         'Preserve spacing. (2026-01-05, all)'):
+                self.assertIn('- ' + line, output.splitlines())
+            self.assertNotIn('private', output)
+
+    def test_state_headings_describe_attempts(self):
+        text = ace_state.render('PROJECT_A', [], ['x.sql'], ['SP_A'])
+        self.assertIn('Attempted file edits', text)
+        self.assertIn('Attempted procedure changes', text)
+        self.assertIn('verify outcomes', text)
+        self.assertNotIn('created or updated in the database', text)
+
     def test_all_session_starts_deliver_the_same_corrections(self):
         import ace_ag_context
         with patch.object(ace_state, 'LESSONS_DIR', str(self.dir)), patch.object(ace_state, 'STATE_DIR', str(self.dir)):

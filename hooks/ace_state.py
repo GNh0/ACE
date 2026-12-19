@@ -2,8 +2,7 @@
 import sys
 import ace_io
 
-if __name__ == '__main__' and ace_io.disabled():
-    sys.exit(0)
+ace_io.exit_if_off(__name__)
 
 import json
 import re
@@ -61,8 +60,8 @@ def render(cwd, users, files, procs, hashes=(), host=''):
         latest.setdefault(h.split(' = ')[0].lower(), h)
     sections = [
         ('Recent user requests (newest last)', [' '.join(u.split())[:300] for u in users[-8:]]),
-        ('Written or edited files (newest first)', uniq(files)[:25]),
-        ('SPs created or updated in the database', uniq(procs)[:15]),
+        ('Attempted file edits (newest first; verify outcomes)', uniq(files)[:25]),
+        ('Attempted procedure changes (verify outcomes)', uniq(procs)[:15]),
         ('Last observed SP definition hashes', list(latest.values())[:15]),
     ]
     lines = ['# ACE work state (%s)' % stamp, '', 'Folder: %s' % cwd]
@@ -81,23 +80,31 @@ OVERFLOW = '\nSome corrections omitted. Propose consolidation at the end of the 
 def entries(text):
     """Old records carry the date on the heading and the scope below the rule. Never inject evidence."""
     stamp = r'\((\d{4}-\d\d-\d\d)(?:,\s*(.+))?\)$'
-    for block in re.split(r'(?m)(?=^#{2,3} )', text):
+    for block in re.split(r'(?m)(?=^#+\s)', text.rstrip()):
         lines = block.splitlines()
         if not lines:
             continue
-        heading = re.search(stamp, lines[0]) if lines[0].startswith('#') else None
-        scope = re.search(r'(?im)^- Scope: (.+)', block)
+        heading = re.search(stamp, lines[0].rstrip()) if lines[0].startswith('#') else None
+        scope = re.search(r'(?im)^(?:[-*] )?\**Scope\**:\**[ \t]*(.+)', block)
         for line in re.split(r'\n(?![ \t])', block):
-            if not line.startswith('- ') or re.match(r'- (Mistake|Scope|Evidence):', line, re.I):
+            if line.startswith(('- ', '* ')):
+                line = line[2:]
+            elif not re.match(r'\**Rule\**:', line, re.I):
                 continue
-            if line.startswith('- Rule:'):
-                date, project = heading.groups() if heading else ('', '')
-                tag = ', '.join(x for x in (date, scope[1] if scope else project) if x)
-                rule = ' '.join(part.strip() for part in line[7:].splitlines()).strip()
-                if rule:
-                    yield date, '- ' + rule + (' (%s)' % tag if tag else '')
-            elif match := re.search(stamp, line):
-                yield match[1], line
+            rule = ' '.join(part.strip() for part in line.splitlines()).strip()
+            field = re.match(r'\**(Rule|Mistake|Scope|Evidence)\**:\**\s*', rule, re.I)
+            if field:
+                if field[1].lower() != 'rule':
+                    continue
+                rule = rule[field.end():]
+            if not rule:
+                continue
+            if match := re.search(stamp, rule):
+                yield match[1], '- ' + rule
+            else:
+                date, project = heading.groups() if field and heading else ('', '')
+                tag = ', '.join(x for x in (date, scope[1].strip() if field and scope else project) if x)
+                yield date, '- ' + rule + (' (%s)' % tag if tag else '')
 
 
 def corrections():
@@ -139,8 +146,6 @@ def bootstrap(cwd):
 def main(argv):
     event = next((a for a in argv if a in ('PreCompact', 'SessionStart')), '')
     try:
-        if ace_io.disabled():
-            return 0
         data = ace_io.event()
         event = event or str(data.get('hook_event_name') or '')
         cwd = data.get('cwd') or os.getcwd()

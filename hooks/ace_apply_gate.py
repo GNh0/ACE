@@ -2,13 +2,12 @@
 import sys
 import ace_io
 
-if __name__ == '__main__' and ace_io.disabled():
-    raise SystemExit(ace_io.decision(None, ace_io.host(sys.argv) == 'antigravity'))
+ace_io.exit_if_off(__name__, 'gate')
 
 import os
 import re
 import ace_hosts
-from ace_db_guard import sql_calls, tokens
+from ace_db_guard import batches, sql_calls, tokens, unquote
 
 APPLY = re.compile(r'\b(?:ALTER|CREATE\s+OR\s+ALTER|DROP)\s+PROC(?:EDURE)?\s+(?:IF\s+EXISTS\s+)?(?!#)([\w\[\]\.]+)',
                    re.I)
@@ -36,12 +35,15 @@ def checked_names(runs):
         query = run.get('query') or ''
         if run.get('ok') is not True or not READ_DEF.search(query):
             continue
-        parts = tokens(query, strict=False)
+        try:
+            parts = [token for batch in batches(tokens(query, strict=False)) for token in batch]
+        except ValueError:
+            continue
         if not any(READ_DEF.fullmatch(v.strip('[]"')) for k, v in parts if k in ('word', 'identifier')):
             continue
         for kind, value in parts:
             if kind == 'string':
-                value = value[value.index("'") + 1:-1]  # also N'dbo.[SP_NAME]'
+                value = unquote(value).strip()
             if kind in ('string', 'identifier', 'word'):
                 yield short(value.strip('"'))
 
@@ -54,16 +56,15 @@ def check(names, runs, session, turn):
             return message(first)
 
 
-def guarded(q):
-    return bool(re.search(r'HASHBYTES', q, re.I) and GUARD.search(q))
-
-
 MARKER_DIR = None
-MARKER_DAYS = 1
+
+
+def folder():
+    return ace_io.marker_dir(MARKER_DIR, 'ace-apply-gate')
 
 
 def marker(*parts):
-    return ace_io.marker(ace_io.marker_dir(MARKER_DIR, 'ace-apply-gate'), *parts)
+    return ace_io.marker(folder(), *parts)
 
 
 def decide(data, host):
@@ -71,13 +72,24 @@ def decide(data, host):
     if not names:
         return None
     path = os.path.expanduser(str(data.get('transcript_path') or ''))
-    records = ace_io.transcript(data, path) if path and os.path.isfile(path) else []
+    records = []
+    cache = data if isinstance(data, ace_io.Event) else ace_io.Event(data)
+    turn_id = data.get('turn_id')
+    if path and os.path.isfile(path):
+        # Codex may anchor the turn before the last user message. Require its task boundary.
+        tail = cache.records or []
+        complete = host == 'claude' or (host == 'codex' and turn_id and data.get('cwd') and any(
+            d.get('type') == 'event_msg' and isinstance(d.get('payload'), dict)
+            and d['payload'].get('type') == 'task_started' and d['payload'].get('turn_id') == turn_id for d in tail))
+        records = tail if complete and cache.turn_pos is not None else ace_io.transcript(cache, path)
     if host == 'auto':
         host = ace_hosts.detect_host(records) if records else 'claude'
     build = ace_hosts.codex_turn if host == 'codex' else ace_hosts.claude_turn
     runs = build(records, data, db_only=True).db_runs if records else []
-    key = data.get('turn_id') if host == 'codex' else None
-    return check(names, runs, path, key or _turn_start(records))
+    key = turn_id if host == 'codex' else None
+    if not key:
+        key = 'byte:%d' % cache.turn_pos if cache.turn_pos is not None else _turn_start(records)
+    return check(names, runs, path, key)
 
 
 def message(first):
@@ -85,11 +97,12 @@ def message(first):
 
 
 def pending_targets(data):
-    return set().union(*(targets(q) for q, _, _ in sql_calls(data) if isinstance(q, str) and not guarded(q)))
+    return {n for q, _, _ in sql_calls(data) if isinstance(q, str)
+            and not (re.search(r'HASHBYTES', q, re.I) and GUARD.search(q)) for n in targets(q)}
 
 
 def first_attempts(todo, key_of):
-    ace_io.prune(ace_io.marker_dir(MARKER_DIR, 'ace-apply-gate'), MARKER_DAYS)
+    ace_io.prune(folder(), 1)
     first = []
     for n in todo:
         m = key_of(n)

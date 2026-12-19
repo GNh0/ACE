@@ -2,8 +2,7 @@
 import sys
 import ace_io
 
-if __name__ == '__main__' and ace_io.disabled():
-    raise SystemExit(ace_io.decision(None, False))
+ace_io.exit_if_off(__name__)
 
 import os
 import re
@@ -74,9 +73,6 @@ def needed(data):
     return ({'work'} | langs) if langs else set()
 
 
-SKILLS = ace_io.SKILLS
-
-
 def compacted(d):
     """A compaction record: the skill text read before it is no longer in the conversation."""
     return (d.get('type') == 'system' and d.get('subtype') == 'compact_boundary') or d.get('type') == 'compacted'
@@ -92,13 +88,17 @@ def session_skills(records, cwd):
     return found
 
 
+def folder():
+    return ace_io.marker_dir(MARKER_DIR, 'ace-skill-gate')
+
+
 def marker(*parts):
-    return ace_io.marker(ace_io.marker_dir(MARKER_DIR, 'ace-skill-gate'), *parts)
+    return ace_io.marker(folder(), *parts)
 
 
 def reset(session):
     """Forget what this session loaded and was asked: called when its conversation is compacted."""
-    for skill in SKILLS:
+    for skill in ace_io.SKILLS:
         for kind in ('loaded', 'asked'):
             try:
                 os.remove(marker(session, skill, kind))
@@ -118,7 +118,7 @@ def gate(session, need, loaded_of):
     missing = [s for s in todo if s not in loaded and not os.path.exists(marker(session, s, 'asked'))]
     if not missing:
         return None
-    ace_io.prune(ace_io.marker_dir(MARKER_DIR, 'ace-skill-gate'), 2)
+    ace_io.prune(folder(), 2)
     for s in missing:
         ace_io.touch(marker(session, s, 'asked'))
     return message(missing)

@@ -14,7 +14,7 @@ def main():
         reason = ace_io.BAD_EVENT
     if not reason:
         try:
-            if data.calls:
+            if data.sql_calls:
                 import ace_apply_gate
                 reason = ace_apply_gate.decide_antigravity(event, data)
             if not reason:

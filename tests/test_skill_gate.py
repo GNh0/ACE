@@ -40,6 +40,19 @@ class SkillGateTests(unittest.TestCase):
         return gate.decide({'tool_name': tool, 'tool_input': inp, 'transcript_path': str(path),
                             'session_id': session, 'cwd': str(self.dir / 'project')}, 'claude')
 
+    def test_verified_root_needs_no_ace_folder_name(self):
+        root = self.dir / 'plugin folder'
+        skill = root / 'skills/sql/SKILL.md'
+        for path in (skill, root / 'skills/work/SKILL.md'):
+            path.parent.mkdir(parents=True)
+            path.touch()
+        records = [codex_read(str(skill))]
+        self.assertEqual(gate.session_skills(records, None), set())
+        (root / 'hooks').mkdir()
+        (root / 'hooks/ace_stop_check.py').touch()
+        self.assertEqual(gate.session_skills(records, None), {'sql'})
+        self.assertEqual(gate.session_skills([assistant(('Read', {'file_path': str(skill)}))], None), {'sql'})
+
     def test_needs_come_from_the_tool_call(self):
         self.assertEqual(gate.needed({'tool_name': 'Edit', 'tool_input': {'file_path': 'C:/p/FrmA.cs'}}),
                          {'work', 'csharp'})

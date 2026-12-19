@@ -37,7 +37,6 @@ from functools import wraps
 import ace_hosts
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-AFTER_BLOCK = ace_io.AFTER_BLOCK
 _snapshot = ContextVar('judge', default=None)
 
 
@@ -516,6 +515,7 @@ def csharp_reasons(turn, force=False):
     return reasons
 
 
+@once
 def framework_pattern():
     import json
     d = os.environ.get('ACE_PROFILE_DIR') or os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'profile')
@@ -671,7 +671,7 @@ def stop_hook(data, host):
     reasons = judge(turn)
     notes = report_notes(turn)
     if reasons:
-        return {'decision': 'block', 'reason': '[ACE] ' + '\n\n'.join(reasons + notes) + AFTER_BLOCK}
+        return {'decision': 'block', 'reason': '[ACE] ' + '\n\n'.join(reasons + notes) + ace_io.AFTER_BLOCK}
     return {'systemMessage': '[ACE] ' + '\n\n'.join(notes)} if notes else None
 
 

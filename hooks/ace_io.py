@@ -15,10 +15,31 @@ def disabled():
     return os.environ.get('ACE_HOOK', '').strip().lower() == 'off'
 
 
+def exit_if_off(module, reply=''):
+    if module == '__main__' and disabled():
+        if reply == 'gate':
+            decision(None, host(sys.argv) == 'antigravity')
+        else:
+            sys.stdout.write(reply)
+        sys.exit(0)
+
+
+def cached(fn):
+    def get(data):
+        if not isinstance(data, Event):
+            return fn(data)
+        if not hasattr(data, fn.__name__):
+            setattr(data, fn.__name__, fn(data))
+        return getattr(data, fn.__name__)
+    return get
+
+
 class Event(dict):
     """Caches belong to one invocation, not to untrusted JSON keys."""
-    calls = records = None
+    records = None
     offset = 0
+    turn_pos = None
+    denied = False
 
 
 def work_folder(event):
@@ -30,9 +51,16 @@ def host(argv, default='auto'):
     return argv[argv.index('--host') + 1] if '--host' in argv[:-1] else default
 
 
-def event(strict=False, empty=False):
+def event(strict=False, empty=False, pretool=False):
     import json
-    raw = sys.stdin.buffer.read().decode('utf-8-sig', 'strict' if strict else 'replace')
+    payload = sys.stdin.buffer.read()
+    try:
+        raw = payload.decode('utf-8-sig', 'strict' if strict else 'replace')
+    except UnicodeDecodeError:
+        if pretool and json.loads(payload.decode('utf-8-sig', 'replace')).get('tool_name') in (
+                'Edit', 'Write', 'MultiEdit', 'NotebookEdit'):
+            return None
+        raise
     data = json.loads(raw if strict and not empty else raw or '{}')
     if not isinstance(data, dict):
         raise ValueError('expected a hook event')
@@ -51,6 +79,7 @@ def decision(reason, ag=False):
         print(json.dumps({'decision': 'deny', 'reason': reason} if reason else {'decision': 'ask'}), end='')
     elif reason:
         sys.stderr.buffer.write(reason.encode('utf-8'))
+        sys.stderr.buffer.flush()
         return 2
     return 0
 
@@ -78,10 +107,12 @@ def prune(folder, days):
         pass
 
 
-def records(lines, strict=False):
+def records(lines, strict=False, cache=None, offset=0):
     import json
     rows = []
     for line in lines:
+        start = offset
+        offset += len(line)
         if not line.strip():
             continue
         try:
@@ -92,6 +123,10 @@ def records(lines, strict=False):
             continue
         if isinstance(row, dict):
             rows.append(row)
+            if cache is not None and row.get('type') in ('user', 'response_item'):
+                import ace_hosts
+                if ace_hosts.user_message(row).strip():
+                    cache.turn_pos = start  # stable even when the 3 MiB window slides
         elif strict:
             raise ValueError('expected a transcript record')
     return rows
@@ -101,8 +136,17 @@ def transcript(data, path):
     import ace_hosts
     if not isinstance(data, Event):
         return ace_hosts.read_jsonl(path)
+    if data.denied:
+        # A single large JSON decode or regex can hold the GIL past the advisory deadline.
+        from ace_hints import TAIL_BYTES
+        if (data.offset if data.records is not None else os.path.getsize(path)) > TAIL_BYTES:
+            raise ValueError('advisory read budget exceeded')
     if data.records is None:
-        data.records = ace_hosts.read_jsonl(path)
+        if path.endswith('.zst'):
+            data.records = ace_hosts.read_jsonl(path)
+        else:
+            with open(path, 'rb') as f:
+                data.records = records(f, cache=data)
     elif data.offset:
         # A long protected session: only the prefix preceding the strict approval tail is still missing.
         def prefix():
@@ -113,9 +157,9 @@ def transcript(data, path):
                     if not line:
                         break
                     remaining -= len(line)
-                    yield line.decode('utf-8')
+                    yield line
 
-        data.records = records(prefix()) + data.records
+        data.records = records(prefix(), cache=data if data.turn_pos is None else None) + data.records
         data.offset = 0
     return data.records
 
@@ -125,7 +169,7 @@ def guard(data):
         import ace_hosts
         name = data.get('tool_name')
         if name and not ace_hosts.may_query(str(name)):
-            data.calls = []
+            data.sql_calls = []
             return None
         import ace_db_guard
         return ace_db_guard.decide(data)
@@ -135,13 +179,11 @@ def guard(data):
 
 def gate_main(argv, decide, ag_decide, ag_json=False):
     name = host(argv)
-    reason = None
-    if not disabled():
-        try:
-            data = event()
-            reason = ag_decide(data) if name == 'antigravity' else decide(data, name)
-        except Exception:
-            pass  # advisory gates, never the DB guard
+    try:
+        data = event()
+        reason = ag_decide(data) if name == 'antigravity' else decide(data, name)
+    except Exception:
+        reason = None  # advisory gates, never the DB guard
     return decision(reason, ag_json and name == 'antigravity')
 
 

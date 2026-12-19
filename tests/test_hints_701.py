@@ -36,6 +36,19 @@ class CorrectionTests(Base):
         long_request = 'XX100100 조회조건에 품목 추가해줘. ' * 12  # a new task description, not a reaction
         self.assertFalse(hints.correction({'_previous_edit': True}, long_request))
 
+    def test_non_object_input_preserves_the_previous_hint_rules(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log.jsonl'
+            data = {'prompt': 'short', 'transcript_path': str(path)}
+            def edit(tid, value):
+                return {'type': 'tool_use', 'name': 'Edit', 'id': tid, 'input': value}
+            for calls, expected in [([edit('t', None)], hints.LESSON), ([edit('bad', 'str'), edit('t', {})], None)]:
+                records = [{'type': 'assistant', 'message': {'content': calls}},
+                           {'type': 'user', 'message': {'content': [
+                               {'type': 'tool_result', 'tool_use_id': 't', 'content': 'ok'}]}}]
+                path.write_text('\n'.join(map(json.dumps, records)), encoding='utf-8')
+                self.assertEqual(hints.prompt_hint(data), expected)
+
     def test_previous_db_run_counts_as_prior_work_on_claude_and_codex(self):
         for host in ('claude', 'codex'):
             for result in ('success', 'error', 'sql_error'):

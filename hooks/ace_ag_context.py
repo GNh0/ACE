@@ -2,9 +2,7 @@
 import sys
 import ace_io
 
-if __name__ == '__main__' and ace_io.disabled():
-    print('{}', end='')
-    sys.exit(0)
+ace_io.exit_if_off(__name__, '{}')
 
 import json
 import re
@@ -54,9 +52,8 @@ def main(argv):
     name = next((a for a in argv if a in ('PreInvocation', 'SessionStart')), '')
     msgs = []
     try:
-        if not ace_io.disabled():
-            event = ace_io.event()
-            msgs = pre_invocation(event) if name == 'PreInvocation' else session_start(event) if name else []
+        event = ace_io.event()
+        msgs = pre_invocation(event) if name == 'PreInvocation' else session_start(event) if name else []
     except Exception:
         msgs = []
     out = {'injectSteps': [{'systemMessage': {'systemMessage': m}} for m in msgs]} if msgs else {}

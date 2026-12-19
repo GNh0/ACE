@@ -2,8 +2,7 @@
 import sys
 import ace_io
 
-if __name__ == '__main__' and ace_io.disabled():
-    raise SystemExit(ace_io.decision(None, ace_io.host(sys.argv) == 'antigravity'))
+ace_io.exit_if_off(__name__, 'gate')
 
 import json
 import os
@@ -67,7 +66,7 @@ def routes():
     return registry(HUB_DIR)[1]
 
 
-def registry(folder):
+def registry(folder, strict=True):
     """Keep registered spelling alongside case-insensitive server/port/database routes."""
     try:
         with open(os.path.join(folder, 'connections.json'), encoding='utf-8-sig') as f:
@@ -77,8 +76,13 @@ def registry(folder):
     conns = conf.get('connections') if isinstance(conf, dict) else None
     if not isinstance(conns, dict):
         raise ValueError('invalid hub registry')
-    aliases = {alias.casefold(): (*server_name(c['server'], c.get('port')), str(c.get('database', '')).casefold())
-               for alias, c in conns.items()}
+    aliases = {}
+    for alias, c in conns.items():
+        try:
+            aliases[alias.casefold()] = (*server_name(c['server'], c.get('port')), str(c.get('database', '')).casefold())
+        except (KeyError, TypeError, AttributeError):
+            if strict:  # only the informational direct hint may ignore a broken entry
+                raise ValueError('invalid connection')
     return conns, aliases
 
 
@@ -205,8 +209,30 @@ def sql_effect(query, level=0, parts=None):
     return 'read'
 
 
+def unquote(literal):
+    return literal[literal.index("'") + 1:-1].replace("''", "'")
+
+
 def literal_effect(literal, level):
-    return sql_effect(literal[literal.index("'") + 1:-1].replace("''", "'"), level + 1)
+    return sql_effect(unquote(literal), level + 1)
+
+
+def batches(parts, level=0):
+    """Also inspect literal EXEC and sp_executesql bodies, not arbitrary string arguments."""
+    yield parts
+    for i, (kind, value) in enumerate(parts):
+        if kind != 'string' or not i:
+            continue
+        j = i - 1
+        if j >= 2 and parts[j][1] == '=' and parts[j - 1][1].upper() == '@STMT':
+            j -= 2
+        proc = parts[j][1].strip('[]"').upper()
+        if proc == '(' and j >= 3 and parts[j - 1][1] == '=' and parts[j - 2][1].startswith('@'):
+            j -= 2  # EXEC @rc = (...)
+        if proc == 'SP_EXECUTESQL' or (proc == '(' and j and parts[j - 1][1].upper() in ('EXEC', 'EXECUTE')):
+            if level >= 4:
+                raise ValueError('dynamic SQL nesting limit')
+            yield from batches(tokens(unquote(value), strict=False), level + 1)
 
 
 def write_effect(parts):
@@ -420,12 +446,9 @@ def shell_sql_command(words, cwd, depth, cmdline):
     yield None if opaque else query or None, target, ambiguous
 
 
+@ace_io.cached
 def sql_calls(data):
-    if not isinstance(data, ace_io.Event):
-        return _sql_calls(data)
-    if data.calls is None:
-        data.calls = list(_sql_calls(data))
-    return data.calls
+    return list(_sql_calls(data))
 
 
 def _sql_calls(data):
@@ -487,12 +510,27 @@ def protected_hits(keys, target, names, aliases):
 
 
 def unbounded_write(query, parts=None):
-    """Batch-wide check; definitions have their own approval."""
-    if parts is None:
-        parts = tokens(query, strict=False)
-    words = {v.upper() for k, v in parts if k == 'word'}
-    return bool(words & {'UPDATE', 'DELETE'}) and 'WHERE' not in words and not words & {'PROC', 'PROCEDURE', 'VIEW',
-                                                                                        'FUNCTION', 'TRIGGER'}
+    """Only the outer WHERE of the same statement bounds a write."""
+    for batch in batches(tokens(query, strict=False) if parts is None else parts):
+        depth = 0
+        pending = None
+        for kind, value in batch:
+            if kind not in ('word', 'symbol'):
+                continue
+            word = value.upper()
+            if word in ('UPDATE', 'DELETE'):
+                if pending is not None:
+                    return True
+                pending = depth
+            elif depth == pending:
+                if word in {';', ')', 'GO', 'SELECT', 'INSERT', 'MERGE', 'EXEC', 'EXECUTE'}:
+                    return True
+                if word == 'WHERE':
+                    pending = None
+            depth += (word == '(') - (word == ')')
+        if pending is not None:
+            return True
+    return False
 
 
 # Only the agent's question and a later reply are observable. Interpreting approval is the agent's job.
@@ -500,15 +538,8 @@ ASKED = re.compile(r'(?:적용|반영|실행|진행|넣)\s*(?:할까요|하시�
 LOOKBACK_USER_TURNS = 12
 
 
+@ace_io.cached
 def conversation(data):
-    if not isinstance(data, ace_io.Event):
-        return _conversation(data)
-    if not hasattr(data, 'turns'):
-        data.turns = _conversation(data)
-    return data.turns
-
-
-def _conversation(data):
     if child_context(data) or os.environ.get('ACE_DISPATCH_CHILD'):
         return []
     if isinstance(data, ace_io.Event) and hasattr(data, 'ag_path'):
@@ -592,23 +623,24 @@ def decide(data):
         if not confirmed(data, key):
             return ('[ACE] Protected DB: if you have not asked, show SQL and keys; '
                     'ask %s에 적용할까요? Wait for approval.' % key + ace_io.DB_HELP)
-        if unbounded_write(query, parts):
-            return '[ACE] UPDATE/DELETE without WHERE on %s.' % key + ace_io.DB_HELP
+        try:
+            if unbounded_write(query, parts):
+                return '[ACE] UPDATE/DELETE without WHERE on %s.' % key + ace_io.DB_HELP
+        except ValueError:
+            return BAD_SQL
     return None
 
 
 def main(argv):
     ag = ace_io.host(argv) == 'antigravity'
-    reason = None
-    if not ace_io.disabled():
-        try:
-            data = ace_io.event(strict=True)
-            if ag:
-                import ace_antigravity
-                data = ace_antigravity.ag_guard_event(data)
-            reason = decide(data)
-        except Exception:
-            reason = BAD_EVENT
+    try:
+        data = ace_io.event(strict=True)
+        if ag:
+            import ace_antigravity
+            data = ace_antigravity.ag_guard_event(data)
+        reason = decide(data)
+    except Exception:
+        reason = BAD_EVENT
     return ace_io.decision(reason, ag)
 
 

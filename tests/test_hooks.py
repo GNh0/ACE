@@ -243,6 +243,35 @@ class GuardTests(unittest.TestCase):
                                capture_output=True, check=False)
             self.assertIn(guard.BAD_EVENT.encode(), p.stdout + p.stderr)
 
+    def test_each_write_needs_its_own_where(self):
+        update = 'UPDATE SY100T SET A = 0'
+        delete = 'DELETE FROM SY100T'
+        bounded = update + ' WHERE K = 1'
+        for query in (update + '; SELECT A FROM SY100T WHERE A = 1', bounded + '; ' + delete,
+                      'SELECT 1 WHERE 1 = 1; ' + update, update + '\n' + bounded,
+                      'INSERT SY100T SELECT * FROM (DELETE FROM SY100T OUTPUT DELETED.*) AS T WHERE A=1',
+                      'UPDATE SY100T SET A = (SELECT 1 WHERE 1 = 1)', delete + " /* WHERE */; SELECT 'WHERE'",
+                      "EXEC(N'%s; %s')" % (update, bounded), "EXEC(N'EXEC(''%s'')')" % delete,
+                      "EXEC SYS.[sp_executesql] @stmt = N'%s; %s'" % (bounded, delete),
+                      bounded + "; EXEC @rc = sys.sp_executesql N'%s'" % update, 'DROP PROC SP_A; ' + delete):
+            with self.subTest(query=query):
+                self.assertIn('without WHERE', guard.decide(self.event(query, True)))
+        both = bounded + '; ' + delete + ' WHERE 1 = 1'
+        for query in (both, "EXEC(N'%s')" % both, "EXEC sp_executesql N'%s'" % both,
+                      "UPDATE SY100T SET A = (SELECT 1 WHERE 1=1) WHERE A = 0", "SELECT 'DELETE FROM SY100T'"):
+            self.assertIsNone(guard.decide(self.event(query, True)), query)
+
+    def test_dynamic_definition_reads_are_exact_and_successful(self):
+        for query in ("EXEC sp_executesql N'SELECT OBJECT_DEFINITION(OBJECT_ID(@n))', "
+                      "N'@n sysname', @n = N'dbo.SP_B'",
+                      "EXEC('SELECT OBJECT_DEFINITION(OBJECT_ID(''dbo.SP_B''))')",
+                      "SELECT OBJECT_DEFINITION(OBJECT_ID('dbo.SP_B '))",
+                      "SELECT A.NAME FROM SYS.SQL_MODULES A WHERE A.NAME = 'SP_B'"):
+            for name, ok, expected in [('SP_B', True, True), ('SP_B2', True, False), ('SP_B%', True, False),
+                                       ('SP_B', False, False), ('SP_B', None, False)]:
+                run = {'query': query.replace('SP_B', name), 'ok': ok}
+                self.assertEqual('sp_b' in apply_gate.checked_names([run]), expected, run)
+
     def test_apply_requires_a_successful_read_of_the_exact_name(self):
         log = self.config.with_name('log.jsonl')
         event = dict(self.event('ALTER PROC SP_A AS SELECT 1'), transcript_path=str(log))
@@ -262,6 +291,79 @@ class GuardTests(unittest.TestCase):
                         patch.object(apply_gate, 'first_attempts', side_effect=lambda names, _: names):
                     log.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
                     self.assertEqual(apply_gate.decide(event, host) is None, passes)
+
+    def test_slow_advisory_cannot_swallow_guard_block(self):
+        log = self.config.with_name('long.jsonl')
+        call = {'type': 'assistant', 'message': {'content': [
+            {'type': 'tool_use', 'id': 'r', 'name': 'Read', 'input': {}}]}}
+        result = {'type': 'user', 'message': {'content': [
+            {'type': 'tool_result', 'tool_use_id': 'r', 'content': 'a' * 6144}]}}
+        log.write_bytes((json.dumps({'type': 'user', 'message': {'content': 'start'}}) + '\n' +
+                         (json.dumps(call) + '\n' + json.dumps(result) + '\n') * 1024).encode())
+        self.assertGreater(log.stat().st_size, hints.TAIL_BYTES)
+        event = dict(self.event('ALTER PROC SP_B AS SELECT 2'), transcript_path=str(log))
+        with patch.object(hosts, 'result_ok', side_effect=AssertionError):
+            self.assertFalse(hosts.claude_turn([call, result], event, db_only=True).db_runs)
+        code = ('import os, time, ace_apply_gate, ace_pretool; '
+                'ace_apply_gate.decide = lambda *_: (os.write(2, b"[slow]"), time.sleep(12)); '
+                'raise SystemExit(ace_pretool.main(["--host", "claude"]))')
+        env = dict(os.environ, ACE_CONFIG=str(self.config), ACE_DBHUB_DIR=str(log.parent), ACE_HOOK='')
+        out = subprocess.run([sys.executable, '-B', '-c', code], input=json.dumps(event).encode(),
+                             cwd=ROOT / 'hooks', env=env, capture_output=True, timeout=4)
+        self.assertEqual((out.returncode, out.stderr), (2, guard.decide(event).encode() + b'[slow]'))
+
+    def test_denial_bounds_advisory_reads_without_losing_the_cached_turn(self):
+        import ace_io
+        import ace_pretool
+        import ace_skill_gate
+        log = self.config.with_name('long.jsonl')
+        log.write_bytes(b'{"old":"' + b'x' * 4096 + b'"}\n{"type":"user","message":{"content":"current"}}\n')
+        event = ace_io.Event(self.event('ALTER PROC SP_B AS SELECT 2'), transcript_path=str(log))
+        with patch.object(hints, 'TAIL_BYTES', 128), patch.object(ace_io, 'event', return_value=event), \
+                patch.object(ace_io, 'decision') as emit, patch.object(ace_skill_gate, 'session_skills') as scan, \
+                patch.object(apply_gate, 'MARKER_DIR', str(log.parent / 'markers')):
+            self.assertEqual(ace_pretool.main(['--host', 'claude']), 2)
+            self.assertEqual([c.args for c in emit.call_args_list],
+                             [(guard.decide(event),), ('\n' + apply_gate.message(['sp_b']),)])
+            scan.assert_not_called()
+            self.assertGreater(event.offset, 0)
+            with self.assertRaises(ValueError):
+                ace_io.transcript(event, str(log))
+
+    def test_unreadable_edit_passes_but_sql_and_unknown_fail_closed(self):
+        cmd = [sys.executable, '-B', str(ROOT / 'hooks/ace_pretool.py'), '--host', 'claude']
+        for name in (b'Edit', b'Write', b'Bash', b'mcp__mssql_PROD_ERP__run_sql', b''):
+            payload = b'{"tool_name":"' + name + b'","tool_input":{"file_path":"bad\xff.sql"}}'
+            out = subprocess.run(cmd, input=payload, capture_output=True, env=dict(os.environ, ACE_HOOK=''))
+            expected = (0, b'') if name in (b'Edit', b'Write') else (2, guard.BAD_EVENT.encode())
+            self.assertEqual((out.returncode, out.stderr), expected)
+
+    def test_prefilter_covers_guard_tool_names(self):
+        names = ['mcp__mssql_PROD_ERP__query', 'mssql_PROD_ERP.run_sql', 'mcp:PROD_ERP:execute_sql',
+                 'sql_query', 'run_sql', 'execute_sql', 'mssql']
+        names += [prefix + tool for tool in guard.SHELL_TOOLS for prefix in ('', 'functions.', 'mcp__x__')]
+        for name in names:
+            event = self.event('SELECT 1', name=name)
+            event['tool_input']['command'] = 'sqlcmd -d PROD_ERP -Q "SELECT 1"'
+            self.assertTrue(guard.sql_calls(event), name)
+            self.assertTrue(hosts.may_query(name), name)
+
+    def test_combined_pretool_routes_edits_and_codex_tools(self):
+        import ace_io
+        import ace_pretool
+        import ace_skill_gate
+        log = self.config.with_name('empty.jsonl')
+        log.touch()
+        for name in ('Write', 'Edit', 'Read'):
+            event = ace_io.Event(tool_name=name, tool_input={'file_path': str(log.with_suffix('.sql'))},
+                                 session_id=name, transcript_path=str(log))
+            with patch.object(ace_io, 'event', return_value=event), patch.object(guard, 'decide') as db, \
+                    patch.object(ace_skill_gate, 'MARKER_DIR', str(log.parent / 'markers')), \
+                    patch.object(apply_gate, 'decide') as apply, patch.object(ace_io, 'decision') as emit:
+                ace_pretool.main(['--host', 'codex' if name == 'Read' else 'claude'])
+                db.assert_not_called()
+                apply.assert_not_called()
+                emit.assert_called_once_with('' if name == 'Read' else ace_skill_gate.message(['sql', 'work']))
 
     def test_combined_pretool_runs_all_three_once(self):
         import ace_skill_gate
@@ -286,6 +388,23 @@ class GuardTests(unittest.TestCase):
                 out = subprocess.run(cmd, env=env, capture_output=True, input=json.dumps(payload).encode())
                 self.assertEqual((out.returncode, out.stdout, out.stderr), (2, b'', expected.encode()))
 
+    def test_apply_uses_complete_tail_and_stable_marker(self):
+        import ace_io
+        log = self.config.with_name('long.jsonl')
+        user = {'type': 'user', 'message': {'content': 'current'}}
+        log.write_bytes((json.dumps({'padding': 'x' * 500}) + '\n' + json.dumps(user) + '\n').encode())
+        with patch.object(apply_gate, 'MARKER_DIR', str(log.parent / 'markers')), \
+                patch.object(hints, 'TAIL_BYTES', 128):
+            for i in range(2):
+                event = ace_io.Event(self.event('ALTER PROC SP_B AS SELECT 2'), transcript_path=str(log))
+                self.assertTrue(ace_io.guard(event))
+                self.assertGreater(event.offset, 0)
+                with patch.object(ace_io, 'transcript', side_effect=AssertionError):
+                    self.assertEqual(bool(apply_gate.decide(event, 'claude')), i == 0)
+                self.assertEqual(ace_io.transcript(event, str(log))[1], user)
+                with log.open('ab') as f:
+                    f.write(b'{}\n')
+
     def test_guard_tail_preserves_session_prefix_and_excludes_sidechains(self):
         import ace_io
         log = self.config.with_name('tail.jsonl')
@@ -308,10 +427,13 @@ class GuardTests(unittest.TestCase):
                 patch.object(apply_gate, 'decide', side_effect=OSError), patch('ace_skill_gate.decide', return_value='skills'), \
                 patch.object(ace_io, 'decision') as emit:
             ace_pretool.main(['--host', 'codex'])
-            emit.assert_called_once_with(guard.BAD_EVENT + '\nskills')
+            self.assertEqual([c.args for c in emit.call_args_list], [(guard.BAD_EVENT,), ('\nskills',)])
 
     def test_off_skips_heavy_imports_and_keeps_host_replies(self):
-        for script, args, reply in [('pretool', [], b''), ('ag_pretool', [], b'{"decision": "ask"}'),
+        ag = ['--host', 'antigravity']
+        for script, args, reply in [('state', [], b''), ('hints', [], b''), ('skill_gate', ag, b''),
+                                    ('db_guard', ag, b'{"decision": "ask"}'), ('apply_gate', ag, b'{"decision": "ask"}'),
+                                    ('pretool', [], b''), ('ag_pretool', [], b'{"decision": "ask"}'),
                                     ('ag_context', ['SessionStart'], b'{}'), ('stop_check', ['--host', 'antigravity'], b'{}')]:
             cmd = [sys.executable, '-B', '-X', 'importtime', str(ROOT / 'hooks' / ('ace_' + script + '.py')), *args]
             out = subprocess.run(cmd, input=b'{', capture_output=True, env=dict(os.environ, ACE_HOOK='off'))
@@ -639,7 +761,9 @@ class AntigravityPayloadTests(unittest.TestCase):
         failed = self.sql_event(read, error='No active database connection')
         ag.antigravity('PostToolUse', failed, stop.analyze)
         self.assertEqual(ag.load(failed)['db'], [])
-        self.assertIn('no active connection', ag_context.pre_invocation(self.base)[0])
+        hint = ag_context.pre_invocation(self.base)[0]
+        self.assertIn('no active connection', hint)
+        self.assertRegex(hint, 'connect_database.*retry once.*dbhub[.]py diagnose <connection>')
         for call in (self.sql_event(read), self.sql_event(read, result='Invalid object name'),
                      self.sql_event(read.replace('SAVE', 'SAVE2'), result='ok')):
             ag.antigravity('PostToolUse', call, stop.analyze)
@@ -685,7 +809,7 @@ class AntigravityPayloadTests(unittest.TestCase):
                 self.assertIn('fixture.sql:4', result['reason'])
                 self.assertNotIn('No SP execution verification', result['reason'])
                 Path(self.base['transcriptPath']).write_text('\n'.join(map(json.dumps, rows[:2])), encoding='utf-8')
-                self.assertEqual(ag.final_text(self.base), '')
+                self.assertEqual(ag.replies(self.base)[0], '')
 
     def test_stop_does_not_continue_on_a_note_only_turn_and_shell_edits_are_tracked(self):
         edit = self.event('run_command', {'CommandLine': "Set-Content -Path 'fixture.sql' -Value test"})
@@ -710,9 +834,9 @@ class AntigravityPayloadTests(unittest.TestCase):
         full_path = short_path.with_name('transcript_full.jsonl')
         distractor = {**exact, 'step_index': 41, 'content': '시작\n다른 답변\n끝'}
         full_path.write_text('\n'.join(map(json.dumps, [stale, boundary, distractor, exact])), encoding='utf-8')
-        self.assertEqual(ag.final_text(self.base), exact['content'])
+        self.assertEqual(ag.replies(self.base)[0], exact['content'])
         full_path.write_text('\n'.join(map(json.dumps, [stale, boundary, distractor])), encoding='utf-8')
-        self.assertEqual(ag.final_text(self.base), abbreviated['content'])
+        self.assertEqual(ag.replies(self.base)[0], abbreviated['content'])
 
     def test_edit_then_overwrite_recovers_pre_turn_original(self):
         path = self.folder / 'fixture.sql'
