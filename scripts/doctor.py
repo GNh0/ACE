@@ -25,6 +25,11 @@ TOML_TOKEN = re.compile(
     r"""|#[^\n]*|[\[\]{}\n]|[^"'#\[\]{}\n]+"""
 )
 TOML_KEY = re.compile(r"""\s*("(?:\\.|[^"\\])*"|'[^']*'|[A-Za-z0-9_-]+)\s*(\.|$)""")
+TOML_METADATA = {
+    'plugins': (['plugins', ID], 3, ('enabled',)),
+    'features': (['features'], 2, ('hooks', 'codex_hooks')),
+    'hooks': (['hooks', 'state'], 4, ('enabled', 'trusted_hash', 'trusted_content_hash')),
+}
 
 
 def toml_keys(text):
@@ -46,6 +51,7 @@ def codex_toml(text):
     if tomllib:
         return tomllib.loads(text)
     data, table, stack, parts = {}, [], [], []
+    headers = set()
     offset = 0
     for token in TOML_TOKEN.finditer(text + '\n'):
         if token.start() != offset:
@@ -71,27 +77,28 @@ def codex_toml(text):
             table = toml_keys(line[2:-2] if array else line[1:-1])
             if not table or (array and (table[0] in ('plugins', 'features') or table[:2] == ['hooks', 'state'])):
                 raise ValueError('unsupported metadata table')
+            header = tuple(table)
+            if header in headers:
+                raise ValueError('duplicate TOML table')
+            if array:
+                # Each array-of-tables element may declare its own nested tables.
+                headers = {h for h in headers if h[:len(header)] != header}
+            else:
+                headers.add(header)
             continue
         key, sep, raw = line.partition('=')
         if not sep:
             raise ValueError('expected TOML assignment')
         path = table + toml_keys(key)
-        if not path or path[0] not in ('plugins', 'features', 'hooks'):
+        if not path or path[0] not in TOML_METADATA:
             continue
-        if path[0] == 'plugins' and len(path) > 1 and path[1] != ID:
+        prefix, size, fields = TOML_METADATA[path[0]]
+        if path[:len(prefix)] != prefix[:len(path)] or (
+                (len(path) == size or (path[0] == 'features' and len(path) > size))
+                and path[size - 1] not in fields):
             continue
-        if path[0] == 'features' and len(path) > 1 and path[1] not in ('hooks', 'codex_hooks'):
-            continue
-        if path[0] == 'hooks' and len(path) > 1 and path[1] != 'state':
-            continue
-        if path[:2] == ['plugins', ID] and len(path) == 3 and path[-1] != 'enabled':
-            continue
-        if path[:2] == ['hooks', 'state'] and len(path) == 4 and path[-1] not in (
-                'enabled', 'trusted_hash', 'trusted_content_hash'):
-            continue
-        if not ((path[0] == 'features' and len(path) == 2)
-                or (path[:2] == ['plugins', ID] and len(path) == 3)
-                or (path[:2] == ['hooks', 'state'] and len(path) == 4)):
+        # Inline metadata tables are deliberately rejected instead of guessing their contents.
+        if len(path) != size:
             raise ValueError('unsupported TOML metadata structure')
         raw = raw.strip()
         scalar = raw[1:-1] if re.fullmatch(r"'[^'\n]*'", raw) else json.loads(raw)

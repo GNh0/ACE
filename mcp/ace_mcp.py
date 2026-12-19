@@ -31,7 +31,7 @@ REGISTRATIONS = [
     ('sql_outline',
      'Inspect .sql procedures by statement: parameter types/defaults/OUTPUT, @WORKTYPE checks/guards, '
      'transactions, OPENXML nodes/WITH columns, table writes, result SELECT columns, errors (RAISERROR/THROW), '
-     'EXEC and OUTPUT assignments. Reads first procedure or name; lists others.',
+     'EXEC and OUTPUT assignments. Reads first or named procedure; lists others.',
      {'path': FILE, 'name': {'type': 'string', 'description': 'Procedure to read when the file holds several'}},
      ['path'], lambda a: sp_outline.outline(a['path'], a.get('name'))),
     ('cs_outline',
@@ -50,7 +50,7 @@ REGISTRATIONS = [
      'Compare ERP screen/SP calls, transactions, sent/declared parameters, @WORKTYPE, XML TableName/node, row states/GBN, '
      'WITH columns vs fields and source SELECT columns, OUTPUT. mismatch: proven by source '
      '(all args read, no unknown changes, unconditional guard, no @WORKTYPE reassignment, TableName set '
-     'in caller on every path); check: uncertain, inspect; match: static agreement.',
+     'in caller on every path); check: uncertain, inspect; match: static agreement, not proof a save works.',
      {'screen': FILE, 'procedure': FILE,
       'sources': {'type': 'array', 'items': {'type': 'string'},
                   'description': 'SELECT procedure files whose result columns fill the saved tables'}},
@@ -59,7 +59,7 @@ REGISTRATIONS = [
 TOOLS = pb_mcp.TOOLS + [
     {'name': name, 'description': description,
      'inputSchema': {'type': 'object', 'properties': properties, 'required': required}}
-    for name, description, properties, required, handler in REGISTRATIONS
+    for name, description, properties, required, _ in REGISTRATIONS
 ]
 HANDLERS = dict(pb_mcp.HANDLERS, **{row[0]: row[-1] for row in REGISTRATIONS})
 SCHEMAS = {t['name']: t['inputSchema'] for t in TOOLS}
