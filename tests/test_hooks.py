@@ -261,6 +261,20 @@ class GuardTests(unittest.TestCase):
                       "UPDATE SY100T SET A = (SELECT 1 WHERE 1=1) WHERE A = 0", "SELECT 'DELETE FROM SY100T'"):
             self.assertIsNone(guard.decide(self.event(query, True)), query)
 
+    def test_stored_definitions_and_merge_actions_keep_the_previous_where_rule(self):
+        body = 'UPDATE SY100T SET A = 0'
+        for query in ('CREATE PROCEDURE SP_A AS ' + body, 'ALTER PROC SP_A AS DELETE FROM #T; ' + body,
+                      'CREATE OR ALTER PROCEDURE SP_A AS EXEC(N\'DELETE FROM #T\')',
+                      'CREATE TRIGGER TR_A ON SY100T AFTER INSERT, UPDATE, DELETE AS SET NOCOUNT ON',
+                      "EXEC(N'CREATE PROCEDURE SP_A AS %s')" % body,
+                      body + ' WHERE K = 1\nGO\nALTER PROCEDURE SP_A AS ' + body + '\nGO',
+                      'MERGE SY100T T USING (SELECT K FROM SY100T WHERE K = 1) S ON T.K = S.K '
+                      'WHEN MATCHED THEN UPDATE SET A = 0 WHEN NOT MATCHED THEN INSERT (K) VALUES (S.K);'):
+            self.assertFalse(guard.unbounded_write(query), query)
+        for query in ('ALTER PROCEDURE SP_A AS SELECT 1\nGO\n' + body, 'ALTER TABLE SY100T DISABLE TRIGGER TR_A; ' + body,
+                      'MERGE SY100T T USING SY100T S ON T.K = S.K WHEN MATCHED THEN DELETE;'):
+            self.assertTrue(guard.unbounded_write(query), query)
+
     def test_dynamic_definition_reads_are_exact_and_successful(self):
         for query in ("EXEC sp_executesql N'SELECT OBJECT_DEFINITION(OBJECT_ID(@n))', "
                       "N'@n sysname', @n = N'dbo.SP_B'",

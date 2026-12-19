@@ -39,6 +39,7 @@ READ_TOOLS = {'connect_database', 'disconnect_database', 'connection_status', 'l
               'read_table_rows'}
 # Statement heads of a read batch (a write is caught by MUTATION/INTO before these are checked).
 HEAD = {'SELECT', 'WITH', 'DECLARE', 'SET', 'IF', 'ELSE', 'BEGIN', 'END', 'GO', 'PRINT', 'RETURN'}
+MODULES = {'PROC', 'PROCEDURE', 'VIEW', 'FUNCTION', 'TRIGGER'}
 TOKEN = re.compile(r"(?P<string>N?'(?:''|[^'])*')|(?P<identifier>\[(?:\]\]|[^\]])*\]|\"(?:\"\"|[^\"])*\")"
                    r"|(?P<word>[\w@#$]+)|(?P<symbol>[.,;()*+=<>!~%/&|^?:-])", re.I)
 COMMENT_EDGE = re.compile(r'/\*|\*/')
@@ -217,8 +218,10 @@ def literal_effect(literal, level):
     return sql_effect(unquote(literal), level + 1)
 
 
-def batches(parts, level=0):
+def batches(parts, level=0, keep=None):
     """Also inspect literal EXEC and sp_executesql bodies, not arbitrary string arguments."""
+    if keep:
+        parts = keep(parts)
     yield parts
     for i, (kind, value) in enumerate(parts):
         if kind != 'string' or not i:
@@ -232,7 +235,7 @@ def batches(parts, level=0):
         if proc == 'SP_EXECUTESQL' or (proc == '(' and j and parts[j - 1][1].upper() in ('EXEC', 'EXECUTE')):
             if level >= 4:
                 raise ValueError('dynamic SQL nesting limit')
-            yield from batches(tokens(unquote(value), strict=False), level + 1)
+            yield from batches(tokens(unquote(value), strict=False), level + 1, keep)
 
 
 def write_effect(parts):
@@ -509,25 +512,42 @@ def protected_hits(keys, target, names, aliases):
     return hits, unsure
 
 
+def executed(parts):
+    """Drop CREATE/ALTER module batches: the body is stored, not run, and has its own approval."""
+    out, start = [], 0
+    for i in range(len(parts) + 1):
+        if i == len(parts) or parts[i][0] == 'word' and parts[i][1].upper() == 'GO':
+            head = [value.upper() for _, value in parts[start:start + 4]]
+            if not (head and head[0] in ('CREATE', 'ALTER') and MODULES.intersection(head[1:])):
+                out += parts[start:i + 1]
+            start = i + 1
+    return out
+
+
 def unbounded_write(query, parts=None):
     """Only the outer WHERE of the same statement bounds a write."""
-    for batch in batches(tokens(query, strict=False) if parts is None else parts):
+    for batch in batches(tokens(query, strict=False) if parts is None else parts, keep=executed):
         depth = 0
-        pending = None
+        pending = last = None
         for kind, value in batch:
             if kind not in ('word', 'symbol'):
                 continue
             word = value.upper()
             if word in ('UPDATE', 'DELETE'):
-                if pending is not None:
+                if last == 'THEN':  # a MERGE action has no WHERE of its own: keep the batch-wide rule
+                    if not any(k == 'word' and v.upper() == 'WHERE' for k, v in batch):
+                        return True
+                elif pending is not None:
                     return True
-                pending = depth
+                else:
+                    pending = depth
             elif depth == pending:
                 if word in {';', ')', 'GO', 'SELECT', 'INSERT', 'MERGE', 'EXEC', 'EXECUTE'}:
                     return True
                 if word == 'WHERE':
                     pending = None
             depth += (word == '(') - (word == ')')
+            last = word
         if pending is not None:
             return True
     return False
