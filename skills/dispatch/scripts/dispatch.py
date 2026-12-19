@@ -820,7 +820,7 @@ def cmd_collect(a):
 
 
 def _collect(a):
-    """After an Orca worker's completion: verify launch record + matching done session, diff, scope check, log."""
+    """Collect a worker_done report or a verified Antigravity chat, then diff, scope check and log."""
     pdir = os.path.join(a.out, a.id)
     pend = load(os.path.join(pdir, 'pending.json'))
     prev = load(os.path.join(pdir, 'result.json'))
@@ -828,8 +828,16 @@ def _collect(a):
         print('%s was already collected (%s); pass --again to collect it once more' % (a.id, prev.get('status')))
         return 2
     piece = pend['piece']
-    launch_info, lerr = launch_record(pdir, pend)
-    if not a.failed:
+    if piece['host'] in ('claude', 'codex') and piece.get('via') == 'orca':
+        sid = (a.dispatch or '').strip()
+        if not sid and not a.failed:
+            print('%s: refusing collect: missing --dispatch for Orca worker' % a.id)
+            return 2
+    elif a.failed:
+        launch_info, _ = launch_record(pdir, pend)
+        sid = a.dispatch or (launch_info.get('session_id') if launch_info else None)
+    else:
+        launch_info, lerr = launch_record(pdir, pend)
         if lerr:
             print('%s: refusing collect: %s' % (a.id, lerr))
             return 2
@@ -856,8 +864,6 @@ def _collect(a):
         if err:
             print('%s: refusing collect: %s' % (a.id, err))
             return 2
-    else:
-        sid = a.dispatch or (launch_info.get('session_id') if launch_info else None)
     final = read(a.final_file, errors='replace') if a.final_file else ''
     if not final.strip() and not a.failed:
         print('%s: refusing collect: empty final report (%s); verify the Orca session reached done with a non-empty '

@@ -646,6 +646,26 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
         with self.assertRaises(ValueError):
             D.build({'id': 'p1', 'host': 'agy', 'tier': 1, 'dir': '.'}, 'hi')
 
+    def test_collect_orca_worker_uses_dispatch_id_without_chat_launch(self):
+        for host in ('claude', 'codex'):
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(D, 'orca_exe', return_value='fake-orca'), \
+                    mock.patch.object(D, 'active_scopes', return_value=[]), mock.patch.object(D, 'read_session') as read:
+                self.out = Path(tmp) / 'out'
+                self.folder = self.out / 'p1'
+                worker = piece(tmp, host=host, via='orca', files=['note.txt'], model='example', effort='high')
+                pending = D.run_piece(worker, str(self.out))
+                self.assertIn('worker-start', pending['orca'])
+                put(self.out / 'results.json', [pending])
+                report = put(self.out / 'report.md', '작업 완료')
+                self.assertEqual(self.collect(report, None), 2)
+                self.assertEqual(self.collect(put(self.out / 'empty.md', '  '), None, 'worker-1'), 2)
+                self.assertEqual(self.collect(report, None, 'worker-1'), 0)
+                read.assert_not_called()
+                result = D.load(self.out / 'results.json')[0]
+                self.assertEqual((result['status'], result['session_id'], result['final']), ('done', 'worker-1', '작업 완료'))
+                self.assertIn('worker-read', result['resume'])
+
     def test_collect_requires_launch_record_and_matching_done_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.orca_case(tmp, 'run-id')
