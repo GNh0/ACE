@@ -11,11 +11,11 @@ Role: control `prefix` constructor size. Label: `uxLabel` `lbl` 100×25 · one-l
 | Case | Write | Not | Enf |
 | --- | --- | --- | --- |
 | New control width | width of same-kind controls in the same row or column of that screen (pass it as `--sibling`); the profile default only when none is nearby | a width matching neither | ? |
-| Several new labels and inputs | each kind keeps its own width | one common shrunk width | c when at least three new controls, a label and an input among them, share a width below their default; otherwise judged |
+| Several new labels and inputs | each kind keeps its own width | one common shrunk width | c for ≥3 new visible controls including a label and input sharing an unrecognized width more than 3 px below each default |
 | Labels | `HAlignment = Far`, `VAlignment = Center`, `AutoSizeMode = None`; existing labels keep their alignment | other values | c |
 | Height of labels and one-line inputs | 25, `MaximumSize`/`MinimumSize` heights 25 where the block has them; other heights only on request | | ? |
 | Font, skin | as the same kind of control on that screen | | |
-| Overlap | | overlapping controls in one parent | c (for controls with known bounds) |
+| Overlap | | overlapping controls in one parent | c (inspected non-docked visible bounds only, at least one control new) |
 | Position | each input right of its label | | |
 
 ## Names

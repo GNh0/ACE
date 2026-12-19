@@ -5,7 +5,7 @@ description: Use before analyzing PowerBuilder source (PBLs, DataWindows, PowerS
 
 # PB analysis and migration
 
-Follow [work](../work/SKILL.md). Open only the row that matches the task.
+Follow [work](../work/SKILL.md). Open every matching reference, one at a time.
 
 | Task | Read |
 | --- | --- |
@@ -15,7 +15,7 @@ Follow [work](../work/SKILL.md). Open only the row that matches the task.
 | Source ↔ result mapping (analysis or migration) | [verify](references/verify.md) |
 
 - Read the exact PBL and object, its ancestors, linked DataWindows, real events, SQL and report links first. Speak only about files you exported or read; never claim to have analyzed an unread PBL.
-- Target code follows [csharp](../csharp/SKILL.md), [sql](../sql/SKILL.md), and [erp](../erp/SKILL.md) on framework projects. Behaviour and layout come from PB, writing style from target-project siblings. Prefer the target's UserControls and their init defaults; add no PB property or DevExpress option nobody asked for.
+- Target code follows [csharp](../csharp/SKILL.md), [sql](../sql/SKILL.md), and [erp](../erp/SKILL.md) on framework projects. Behaviour and layout come from PB, writing style from target-project siblings. Prefer the target's UserControls and their init defaults. Do not port PB properties into C#; add DevExpress options only when requested.
 - A simple SELECT extraction needs no migration plan document and no C# generation.
 
 ## Self-check
@@ -28,4 +28,4 @@ Follow [work](../work/SKILL.md). Open only the row that matches the task.
 | Normal | Rows and states PB queried or saved behave the same in C#/SP | 실행 / 정적 대조 / 미확인 |
 | Exclusion, edge | Protected or excluded rows, NULL retrieve arguments, empty result, partial composite-key mismatch, deleted rows | 실행 / 정적 대조 / 미확인 |
 
-Delete temp export folders you made (the `pb_*` cache cleans itself).
+The `pb_*` cache cleans itself.

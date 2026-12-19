@@ -13,45 +13,37 @@ A plugin for Claude Code, Codex and Google Antigravity that makes SQL Server pro
 | `erp` | The in-house framework layer: base forms, save calls, numbering, keys, domain flows, per-project profile |
 | `review`, `style`, `comply`, `dispatch`, `dbhub` | Fresh-eyes review; deriving rules from a baseline codebase; measuring rule compliance; sending pieces to other hosts; the shared DB hub |
 
-| Task | Skills loaded |
-| --- | --- |
-| SQL layout only | work, sql |
-| Change a SAVE SP in a framework project | work, sql, erp |
-| New framework screen with its SPs | work, then per object csharp + erp or sql + erp |
-| C# screen outside the framework | work, csharp |
-| PowerBuilder analysis or migration | work, pb (plus csharp, sql for the target code) |
-
-`erp` applies when the target project is a framework project named in the local profile, and never to format-only SQL. Each `SKILL.md` names the references to open and when; rules live in one file each. The user's corrections are kept locally and shown to the agent at every session start.
+For combinations see [work](skills/work/SKILL.md) and each skill description.
 
 ## Install and update
 
-Hosts cache a plugin by version, so every release bumps the version in all four manifests ([CONTRIBUTING.md](CONTRIBUTING.md)); releases are on the `release` branch. Keep the three hosts on the same version.
+Use the `release` branch. Keep hosts on the same version: the brief selects skill text, not the worker host's installed, trusted hooks.
 
 | Host | Install | Update |
 | --- | --- | --- |
-| Claude Code | `/plugin marketplace add GNh0/ACE`, `/plugin install ace@gnho-labs` (shell: `claude plugin marketplace add GNh0/ACE`, `claude plugin install ace@gnho-labs`) | `claude plugin marketplace update gnho-labs`, then `claude plugin update ace@gnho-labs` |
-| Codex | `codex plugin marketplace add GNh0/ACE`, then enable `ace@gnho-labs` in the plugin list | `codex plugin marketplace upgrade gnho-labs` |
-| Antigravity | From the plugin settings, or `agy plugin install <folder>`; check first with `agy plugin validate --json <folder>` | Install the new version |
+| Claude Code | `/plugin marketplace add GNh0/ACE`, `/plugin install ace@gnho-labs` (shell: `claude plugin marketplace add GNh0/ACE`, `claude plugin install ace@gnho-labs`) | [Update](CONTRIBUTING.md) |
+| Codex | `codex plugin marketplace add GNh0/ACE`, then enable `ace@gnho-labs` in the plugin list | [Update](CONTRIBUTING.md) |
+| Antigravity | From the plugin settings, or `agy plugin install <folder>`; check first with `agy plugin validate --json <folder>` | [Update](CONTRIBUTING.md) |
 
-Codex asks once to trust a new or changed hook; until then hooks do not run there and only the skills' self-checks apply. Hooks need Python.
+Codex caches ACE in `~/.codex/plugins/cache/gnho-labs/ace/<version>`. Codex asks once to trust a new or changed hook; until then hooks do not run there and only the skills' self-checks apply. Hooks need Python.
 
 ## Hooks
 
-Turn all of them off with `ACE_HOOK=off`. They read facts (files, SQL, tool results, the agent's contract lines), never the user's wording, and a hook error never blocks work.
+Turn all hooks off with `ACE_HOOK=off`. See [hook policy](AGENTS.md). Advisory hooks fail open; the DB guard denies unreadable tool events.
 
 | Hook | Event | Does |
 | --- | --- | --- |
-| `ace_db_guard.py` | PreToolUse | On connections in `protected_db` (`mssql_*` MCP calls, `sqlcmd`, `osql`, `Invoke-Sqlcmd`): reads pass; a write passes only after the agent asked whether to apply to that connection and the user answered; `UPDATE`/`DELETE` without `WHERE` is refused. Fails closed on parse or config errors for protected targets only; no config means nothing is protected. On Antigravity without a transcript the write goes to the host's own permission prompt |
-| `ace_apply_gate.py` | PreToolUse | Stops the first ALTER or DROP of an SP in a turn until its definition hash was read |
-| `ace_skill_gate.py` | PreToolUse | Stops the first SQL, C# or PowerBuilder change of a session until `work` and the language skill are loaded; once per session and skill |
-| `ace_hints.py` | UserPromptSubmit, PostToolUse | A short reply right after a turn that changed files or data gets a one-line reminder of the correction steps; an MSSQL tool with no connection gets "connect first" |
-| `ace_state.py` | SessionStart, PreCompact | Session bootstrap: precedence, reply language, direct DBs, the user's corrections. Saves requests, written files, applied SPs and hashes to `~/.claude/ace/state/` before compaction and points the next session to it |
-| `ace_stop_check.py` | Stop, SubagentStop | Runs the checkers on changed `.sql` and `.cs` by task type, and asks once for missing execution evidence, a missing per-instruction report, a "changed" claim with no write, or missing skills (a minor code-behind edit is exempt from the skill check only). Notices, never blocks: no review, no `형제 파일:`, no `배정:`, no `작업 유형:` |
-| `dbhub.py ensure` | SessionStart | Starts an installed DB hub that is down; never installs |
+| `ace_db_guard.py` | PreToolUse | Checks `mssql_*` MCP, `sqlcmd`, `osql` and `Invoke-Sqlcmd`. Reads pass; missing config protects nothing. Unreadable settings block non-reads before target matching. Ambiguous writes to potentially protected targets fail closed; see [approval and batch checks](skills/dbhub/references/details.md). Without a transcript Antigravity uses its own permission prompt |
+| `ace_apply_gate.py` | PreToolUse | Blocks once per SP and turn on ALTER, CREATE OR ALTER or DROP without a recognized definition check or batch guard; compare [hashes](skills/sql/references/verify.md) independently |
+| `ace_skill_gate.py` | PreToolUse | Blocks detected SQL, C# or PowerBuilder writes once per missing skill (`work` and language) per session; compaction resets the check |
+| `ace_hints.py` | UserPromptSubmit, PostToolUse | May suggest corrections on a short follow-up after a successful edit or SQL call, including reads; hints at reconnecting a disconnected MSSQL tool |
+| `ace_state.py` | SessionStart, PreCompact | Bootstraps precedence, language, direct DBs and [local corrections](skills/work/references/corrections.md). Points to recent state in `~/.claude/ace/state/`: requests and **attempted** edits and SP changes. Only Claude saves observed hashes when available. Antigravity saves at Stop. Verify outcomes |
+| `ace_stop_check.py` | Stop, SubagentStop | Checks changed `.sql` and `.cs` by task type. Asks once about missing skills, references, report or execution evidence, or claimed edits without writes. Detects candidate runs, not the requested key, object or result. Notices only: review, `형제 파일:`, `배정:`, `작업 유형:`. Delegation can mask missing review; small logic and large format-only changes can go unnoticed. Minor code-behind edits (`small_change`, excluding shell, Designer, unknown size and caption edits) skip skill, document and report gates and work notices, not checkers |
+| `dbhub.py ensure` | SessionStart | Starts a stopped installed hub or restarts it on a code update; never installs |
 
 ## DB hub quick start
 
-`python -B skills/dbhub/scripts/dbhub.py install` moves the `mssql` connections of all three hosts into one local hub (`127.0.0.1:8765`), so a dozen connections no longer start a process each per session. Then `add NAME …` registers a DB (password by `--password-prompt` or stdin, never on the command line), `protect NAME` guards a live DB, `direct NAME` marks a dev DB with no test copy (work to be run there is applied without asking; text-only requests stay text only), `list`, `check --fix` and `diagnose NAME` show and repair. Ask the agent; the `dbhub` skill does the rest.
+Run `python -B skills/dbhub/scripts/dbhub.py install` to consolidate clients. See [commands](skills/dbhub/SKILL.md).
 
 ## Local files
 
@@ -60,9 +52,9 @@ Nothing below is in the repository or overwritten by updates.
 | Path | Holds |
 | --- | --- |
 | `~/.claude/ace/config.json` | `protected_db`, `direct_db` (connection names) |
-| `~/.claude/ace/lessons/<skill>.md` | The user's corrections, one line each (`ACE_LESSONS_DIR` overrides) |
-| `~/.claude/ace/profile/` | Real framework and project names: `profile.md`, `profile.json`, `designer.json`, `projects/<PROJECT>.md` |
-| `~/.claude/ace/dbhub/` | `connections.json` (the only place passwords live), `hub.log`, `backup/` (`ACE_DBHUB_DIR` overrides) |
+| `~/.claude/ace/lessons/<skill>.md` | [Local corrections](skills/work/references/corrections.md) |
+| `~/.claude/ace/profile/` | [Project profile](skills/erp/references/profile.md) |
+| `~/.claude/ace/dbhub/` | [DB hub runtime](skills/dbhub/SKILL.md) |
 | `~/.claude/ace/state/`, `models.json`, `model-tiers.json`, `dispatch/` | Work state per folder; model tiers; dispatch logs and `ledger.jsonl` |
 | `%TEMP%\ace-pb`, `%TEMP%\ace-dispatch` | PBL source cache; dispatch run folders |
 
@@ -80,23 +72,23 @@ What the checkers prove:
 | `skills/csharp/scripts/check_designer.py` | Designer members, sizes, naming, block lines, footer count; with `--original` moved or resized controls as `[확인]`; profile values from the local `designer.json` | Choices that need the screen (a grid's role, whether a move was asked) |
 | `make_rollback_test.py`, `make_compare_test.py`, `mine_style.py`, `map_project.py`, `contract_diff.py` | Draft a rollback batch, an old-vs-new comparison, style counts, a project profile, contract rows | Nothing runs on a DB; `match` is static only |
 
-Dispatch (`skills/dispatch/scripts/dispatch.py`): `usage` (remaining usage per host, no model turn), `skills`, `models [--refresh \| --map … \| --stats]`, `whoami`, `run plan.json [--dry-run]` (validates, runs CLI pieces two at a time, prepares Orca pieces), `orca-launch`, `collect`, `review`, `ledger`. Codex pieces run with `codex exec`, Claude pieces with `claude -p`, Antigravity only as an Orca chat. Every worker gets `skills/dispatch/base/worker.md`, runs on the host's signed-in subscription with API keys removed and DB MCP servers off unless the piece needs a DB, and is killed with its process tree when it ends. A run folder holds per piece `prompt.md`, `raw.jsonl`, `final.md`, `diff.patch`, `result.json`, plus `summary.md` and `log.md`.
+[Dispatch](skills/dispatch/SKILL.md) runs two CLI pieces in parallel by default, disables MCP unless requested and cleans up CLI process trees. Orca gets a no-DB instruction when `needs_db` is false, not MCP isolation. Verify [Orca completion](skills/dispatch/references/runner.md) separately.
 
 ### Changing rules
 
 | Evidence | Change |
 | --- | --- |
-| The agent misread a sufficient rule | Record a correction (`skills/work/references/corrections.md`); do not rewrite the skill |
+| The agent misread a sufficient rule | [Record a correction](skills/work/references/corrections.md); do not rewrite the skill |
 | The rule is absent, contradictory or routed wrongly | Change the one file that owns the rule |
 | The output shape is wrong | Add a template with the required fields |
 | A deterministic check missed a case | Add a fixture that fails before the fix, then fix the checker |
 
-- One home per rule, in the layer it belongs to: a reference holds the full rule, examples and exceptions; `SKILL.md` holds the task order, each reference with its read condition, and at most a one-line link per never-break rule. Other files link or say nothing. Reply language and precedence live in `skills/work/SKILL.md`; the session bootstrap repeats them.
-- A description says when to use the skill and what it is not for, by situation. Nothing keys on the user's wording: no quoted user phrases as triggers or examples. Korean only in what the agent writes for the user; invented names only.
-- Short imperative English; rule tables show the wanted and unwanted form side by side.
+- One home per rule, in the layer it belongs to: a reference holds the full rule, examples and exceptions; `SKILL.md` holds the task order, each reference with its read condition, and at most a one-line link per never-break rule. Keep `SKILL.md` below 5,000 characters and each reference below 8 KB. Other files link or say nothing. Reply language and precedence live in `skills/work/SKILL.md`; the session bootstrap repeats them.
+- Start each description with the situation for use and add `Not for`. Never quote user utterances as triggers, examples or evidence.
+- Use short imperatives. Pair wanted and unwanted forms in `| Case | Write | Not | Enf |` tables.
 - A new rule, or one that keeps being missed, gets a scenario in `comply/scenarios/`; a rule that fails under the neutral or competing prompt becomes a checker or hook item, or a shorter line.
-- Checker profile items read the local `profile.json` and `designer.json` (formats: `skills/erp/data/*.example.json`) and are skipped without them. A new domain gets `skills/erp/references/domain-<name>.md` with its first real rule; a new framework project a local `projects/<PROJECT>.md`.
-- `python -B scripts/check_public.py --staged` refuses the real names of the local profile; install it as the clone's pre-commit hook yourself.
+- For a new domain, add `skills/erp/references/domain-<name>.md` with its first real rule and a read condition in the erp task table. For a new project or checker profile use [profile](skills/erp/references/profile.md) (`skills/erp/data/*.example.json`); without local profiles the checkers skip profile items.
+- Install the [staged public-name check](AGENTS.md) as the clone's pre-commit hook yourself.
 
 ## Credits
 

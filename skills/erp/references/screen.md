@@ -4,10 +4,36 @@ Real names come from same-role siblings. Steps inside each handler: [behaviors](
 
 ## Shape
 
-- The example edit modes are `Default`/`New`/`Edit`/`Delete`, matching the [sp-save](sp-save.md) branches ([mode mapping](profile.md)).
+- Read edit modes from the target base form. Map `m_EditState` to `@WORKTYPE` as the caller does; here `Default` never saves and `New`/`Edit`/`Delete` map to uppercase [branches](sp-save.md).
 - Member order: `enum SelectType` → fields → constructor → Load → commands (Search, New, Edit, Clear, Save, Delete) → grid events → `QuerySP` → `CallSaveProcedure`.
 
+List search variant (use instead of the header search below):
 ```csharp
+private void XX000100_SearchCommand(object sender, SearchCommandEventArgs e)
+{
+    if (m_EditState != EditMode.Default) return;
+
+    DataSet ds = QuerySP(SelectType.LIST);
+    if (ds == null || ds.Tables.Count == 0) return;
+
+    grdList.DataSource = ds.Tables[0];
+    gvwList.BestFitColumns();
+    ui.ProtectControls(grdList, true);
+}
+```
+
+Header + detail excerpts (use only the subscriptions the screen needs):
+```csharp
+enum SelectType
+{
+    LIST
+  , HEADER
+  , DETAIL
+}
+
+DataTable dtMaster = null;
+string strKeycode = string.Empty;
+
 public XX000100()
 {
     InitializeComponent();
@@ -19,7 +45,7 @@ public XX000100()
     this.ClearCommand += XX000100_ClearCommand;
     this.DeleteCommand += XX000100_DeleteCommand;
 
-    gvwList.FocusedRowChanged += GvwList_FocusedRowChanged;
+    gvwList.FocusedRowChanged += GvwList_FocusedRowChanged; // with a list
     btnADD.Click += BtnADD_Click;
 }
 
@@ -34,6 +60,7 @@ private void XX000100_SearchCommand(object sender, SearchCommandEventArgs e)
     ui.ProtectControls(grpDetail, true);
     ui.InitControl(grpMaster);
     dtMaster = null;
+    grdDetail.DataSource = null;
 
     DataSet ds = QuerySP(SelectType.HEADER, strKeycode);
     if (ds == null || ds.Tables.Count == 0 || ds.Tables[0].Rows.Count == 0)
@@ -43,6 +70,7 @@ private void XX000100_SearchCommand(object sender, SearchCommandEventArgs e)
 
     dtMaster = ds.Tables[0];
     ui.RowToPanel(dtMaster.Rows[0], pnMaster);
+    ymdDOCDT.EditValue = dtMaster.Rows[0]["DOCDT"]; // unbound; use the target date conversion
 
     ds = QuerySP(SelectType.DETAIL, strKeycode);
     if (ds == null || ds.Tables.Count == 0)
@@ -93,11 +121,30 @@ private void BtnADD_Click(object sender, EventArgs e)
     dtDetail.Rows.Add(drNew);
 }
 
+private DataSet QuerySP(SelectType _selectType, string strKeycode = null)
+{
+    try
+    {
+        return db.GetDataSetFromSP("sp_XX000100_SELECT"
+                , new DbParameter("@WORKTYPE", _selectType.ToString())
+                , new DbParameter("@ORGDIV", userInfo.Orgdiv)
+                , new DbParameter("@FRDT", ymdFRDT.YYYYMMDD())
+                , new DbParameter("@TODT", ymdTODT.YYYYMMDD())
+                , new DbParameter("@DOCNUM", strKeycode)
+                );
+    }
+    catch (Exception ee)
+    {
+        MsgError(ee.Message);
+        return null;
+    }
+}
+
 private bool CallSaveProcedure()
 {
     try
     {
-        if (m_EditState == EditMode.Default || dtMaster == null)
+        if (!(m_EditState == EditMode.New || m_EditState == EditMode.Edit) || dtMaster == null)
         {
             return false;
         }
@@ -111,7 +158,11 @@ private bool CallSaveProcedure()
         dtDetail.TableName = "XX110T";
         string strXmlDetail = DataUtil.TableToXml(dtDetail, DataRowState.Added | DataRowState.Modified | DataRowState.Deleted);
 
-        DataTable dtHeader = ui.PanelToTable(DevFunction.MasterDataRowState.New, dtMaster.Clone(), grpMaster);
+        DataTable dtHeader = ui.PanelToTable(DevFunction.MasterDataRowState.New, dtMaster.Clone(), pnMaster);
+        if (dtHeader == null || dtHeader.Rows.Count == 0) return false;
+
+        dtHeader.Rows[0]["DOCNUM"] = strKeycode;
+        dtHeader.Rows[0]["DOCDT"] = ymdDOCDT.YYYYMMDD();
         dtHeader.TableName = "XX100T";
         string strXml = DataUtil.TableToXml(dtHeader, DataRowState.Added | DataRowState.Modified | DataRowState.Deleted);
 
@@ -138,10 +189,10 @@ private bool CallSaveProcedure()
 }
 ```
 
-- `QuerySP(SelectType _selectType, string strKeycode = null)` wraps `db.GetDataSetFromSP("sp_XX000100_SELECT", …)` in `try`/`catch (Exception ee) { MsgError(ee.Message); }` and returns `null` on failure. Every mode it calls (`HEADER` too) needs a branch in the SELECT SP ([sp-select](sp-select.md)).
+- Pair the queries with [sp-select](sp-select.md). The save excerpt covers New/Edit only; use the [delete flow](behaviors.md) and the target’s selected master keys for Delete.
 - Before `Tables[n]` require a non-null `DataSet` with more than n tables; before `Rows[0]` require a row. Clear `dtMaster` before querying a header, so a failed query never saves against the previous header.
-- Header: `PanelToTable` returns a one-row table with the queried header schema; clone only a loaded header (a new header takes the sibling's empty schema). Some projects clone inside, so the original table may be passed. Columns without a bound control stay empty: assign them in code if the SP reads them.
-- Detail: the grid's table goes to XML as is; added, modified and deleted rows travel together and the SP splits them by `GBN`. Copy only the header keys the detail needs; `SEQ` stays 0 because the SP numbers new rows.
+- Clone only a loaded header schema; for New clear the key and use the sibling’s empty header and detail schemas. If [PanelToTable](framework.md) clones internally, pass the original. Assign [unbound values](contract.md) the SP reads. For an unbound date, also load the control explicitly from the queried row.
+- Send the grid table as is. Copy only needed header keys. Leave permanent `SEQ` at 0 on new rows; see [staging order](sp-save.md).
 - List screen saving its own rows: `TableToXml(dt, DataRowState.Deleted)` in delete mode, else `Modified`; empty XML returns `false`.
 
 ## Saving rules

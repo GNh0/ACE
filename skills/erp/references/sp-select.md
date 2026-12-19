@@ -14,7 +14,7 @@ Every new SP starts with this block; keep its three items (label case and date f
 -- =============================================
 ```
 
-Author: the name in the newest same-role SP's header in the target (ask only if none has one). Date: first creation. Description: program name + `저장` or `조회`. An existing SP's author and date change only when asked. The header block is loose, structure is not: align matching `BEGIN`/`END` and indent their contents consistently.
+Author: the name in the newest same-role SP's header in the target (ask only if none has one). Date: first creation. Description: program name + `저장` or `조회`. An existing SP's author and date change only when asked.
 
 ## SELECT SP
 
@@ -65,7 +65,7 @@ END;
 ```
 
 - Arguments: name, type and default aligned; SELECT arguments `= NULL`.
-- `@WORKTYPE` values = the screen's `enum SelectType` members, one `IF … ELSE IF` branch each; every mode the screen queries (`HEADER` too) needs its own branch. The HEADER and DETAIL results are the schemas the screen saves, so they return the document key (`DOCNUM`). A check column is `'N' AS CHK`, first.
+- `@WORKTYPE` values = the screen's `enum SelectType` members, one `IF … ELSE IF` branch each. The HEADER and DETAIL results are the schemas the screen saves, so they return the document key (`DOCNUM`). A check column is `'N' AS CHK`, first.
 - An existing screen SP keeps its template and call contract (`@WORKTYPE`, `@ORGDIV`, `NULL` defaults).
 - Carry length, Unicode, precision, scale and nullability from the schema through arguments, XML, staging, result and caller. Display digits belong to the screen; convert a calculation type only when the consumer needs it; mind the wider type `SUM` returns. Save times follow the existing `GETDATE()` style.
 
@@ -85,6 +85,7 @@ FROM XX100T A
         LEFT OUTER JOIN MS011T B
                      ON B.MAINCD = 'XP001'
                      AND A.PROCCD = B.SUBCD
+                     AND B.USEYN = 'Y'
         LEFT OUTER JOIN MS095T B1
                      ON A.ORGDIV = B1.ORGDIV
                      AND A.REGEMPNO = B1.USERID
@@ -92,5 +93,5 @@ WHERE A.ORGDIV = @ORGDIV
 ```
 
 - The scalar functions run per row and are far slower on large tables.
-- `USEYN`: keep an existing code-table `USEYN` restriction in ON; for a new lookup decide explicitly whether inactive codes may supply names (OPEN; join forms: sql [style](../../sql/references/style.md)).
+- For inactive code names see [join rules](../../sql/references/style.md).
 - Existing name-function calls: a rewrite replaces them with the JOIN; targeted and format-only work keep and list them.

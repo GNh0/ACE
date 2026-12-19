@@ -8,7 +8,7 @@ description: Use before creating or editing a C# WinForms/DevExpress screen, Des
 Follow [work](../work/SKILL.md); in a framework project (named in the local [profile](../erp/references/profile.md)) also [erp](../erp/SKILL.md).
 
 ## Start
-1. Before editing read a same-role sibling screen of the target project (record it per work), the changed code's callers, callees and init path, and the original Designer.
+1. Before editing read a same-role sibling screen of the target project, the changed code's callers, callees and init path, and the original Designer.
 2. A screen you did not write: `ace` MCP `cs_outline`, `cs_field_usage` (shell `python -B <ACE>/skills/csharp/scripts/cs_outline.py <X.cs>` or `--field <FIELD> <paths>`); read the cited lines before editing.
 
 | Read | When the task |
@@ -27,13 +27,13 @@ Follow [work](../work/SKILL.md); in a framework project (named in the local [pro
 | Control | project UserControl (profile prefix, e.g. `ux…`), else DevExpress; containers and alignment as siblings (`GroupControl`, `SplitterControl`) | plain WinForms (`TextBox`, `Label`, `Button`, `DataGridView`) | |
 | Placed beside a group | next to it, same parent | inside it | ? |
 | Existing layout | parents, group sides, unspecified sizes and positions, even when tight; report each change as asked or revert it | shrinking or moving for room | ? |
-| Library members | only what the target type actually exposes (verify it; the checker only searches name tokens); a supported equivalent; re-check after each regeneration | members from a reference or regeneration (`_isPecentType`, `HideGroupHeaderOnExport`) | c |
+| Library members | only what the target type actually exposes (verify manually); a supported equivalent; re-check after each regeneration | members from a reference or regeneration (`_isPecentType`, `HideGroupHeaderOnExport`) | c (token check below) |
 | Layout, events | static layout in Designer; handlers per [coding-style](references/coding-style.md) | new `+=` in `InitializeComponent` | c |
 | Data access | the project's `db` | own `SqlConnection`/`SqlCommand` | |
 | Screen + SP | sql skill and the [contract table](references/verify.md) | | |
 | Layout changed | answer has `컨트롤 \| 부모 \| X, Y \| W, H` | no-overlap claims from arithmetic or a build | |
 
-`?` rows: listed for existing controls only, with `--original`. `Library members`: on profile control types a name in no other solution `.cs` and not in the original fails; unscannable solution → listed.
+`?` rows: listed for existing controls only, with `--original`. On profile-prefixed controls the checker compares leaf property names with original tokens, sibling property names and solution tokens. An unknown name fails only with a complete scan; otherwise it is listed.
 
 ## Self-check
 Run it yourself every time (hooks may skip): fix `[실패]`, rerun, paste `ACE-CHECK: PASS …`, judge `[확인]`.

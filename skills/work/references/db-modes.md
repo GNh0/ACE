@@ -1,6 +1,6 @@
 # DB modes
 
-The one table for every ACE skill and hook. Write the mode in the work contract's `DB:` line, with the connection when something runs (`DB: 롤백 테스트 — <connection>`); `<connection>` is the connection you call (`mssql_<connection>`), not the database name.
+Use the [work contract](../SKILL.md#start). `<connection>` names the connection you call (`mssql_<connection>`), not the database.
 
 | Mode (`DB:`) | The user asked for | Do |
 | --- | --- | --- |
@@ -9,6 +9,6 @@ The one table for every ACE skill and hook. Write the mode in the work contract'
 | keep test data (`테스트 데이터 유지`) | test rows left to look at | Commit on the non-protected DB the user named (else the profile's test DB), with rows the user picked, never made-up ones; report DB and keys. |
 | apply (`반영`) | the change executed on that DB (not a check only, not a question about past work) | Execute exactly the named objects and rows. |
 
-- Protected DB (`protected_db` in `~/.claude/ace/config.json`): reads run; a write in any mode, even when the request already said to apply, follows [protected DB](../../dbhub/references/details.md), the one home of that rule.
-- Direct DB (`direct_db` in that file, set by `dbhub.py direct`, named at session start): a dev DB with no test copy. Work to be run on it goes straight to apply there (`DB: 반영 — <connection>`). Text-only requests stay text only, write checks still roll back, the definition hash is still read before ALTER. Never a protected DB.
+- Protected DB (`protected_db` in `~/.claude/ace/config.json`): allow reads and [explicitly approved apply](../../dbhub/references/details.md) only. Never run verification writes there.
+- Direct DB (`direct_db` in that file, set by `dbhub.py direct`, named at session start): a dev DB with no test copy. Apply requested deployments there without the apply question, never convert verification into deployment. Text-only requests stay text only, write checks still roll back, and ALTER still requires a definition hash. Never mark a protected DB direct.
 - How each mode runs a check (rollback batch, temp procedure, hash after apply): sql [verify](../../sql/references/verify.md).

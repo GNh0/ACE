@@ -1,11 +1,11 @@
 ---
 name: review
-description: Use when work Finish calls for a fresh-eyes review of an SP or screen change, or the user asks for a review. Not for fixing; it finds, the author fixes.
+description: Use when work Finish calls for a fresh-eyes review of a change, or the user asks for a review. Not for fixing.
 ---
 
 # ACE review
 
-When to run and what is handed over: [work Finish](../work/SKILL.md#finish).
+See [work Finish](../work/SKILL.md#finish) and [review handoff](../work/references/report.md).
 
 ## Start
 1. Scope = the files the change touched (diff against the original copy, `_BAK`, SVN base or the DB definition). Read each changed file whole, plus the other side of the SP contract (changed SP → calling screens; changed screen → called SPs).
@@ -14,10 +14,10 @@ When to run and what is handed over: [work Finish](../work/SKILL.md#finish).
 4. Run each layer's checker on every changed file (commands: sql and csharp SKILL.md), with `--original` only when a trustworthy original exists (omit it for new files); keep its `[실패]` and `[확인]` lines. A tool you lack (shell, MCP): mark that check unverified; the orchestrator must run it before acceptance.
 
 ## Beyond the checkers
-- Silent failures (wrong result, no error): [errors and pre-checks](../sql/references/save.md), [join purpose](../sql/references/style.md), empty or log-only catches, unchecked `Tables[0]`, success returned after a failed call. Manually check optional JOIN values, column fallbacks, NULLIF conditions, CASE defaults and SAVE result sets, including forms the checker misses.
-- Screen ↔ SP contract: the [SP contract table](../csharp/references/verify.md), all rows for a full review; a static `match` still needs its evidence read. `mismatch` from `contract_diff` is a finding once you read the cited lines: a rejected literal sent for a valid action is a mismatch, an intentionally rejected invalid or default mode is a handled guard; classify after reading the caller. The key shown and the `@OUTPUT` key are the same expression ([keys](../erp/references/keys.md)).
-- Scope and behaviour ([work Scope](../work/SKILL.md#scope)): changes outside what the task type allows; results changed without being listed at the top of the answer; existing user edits (widths, order, captions) undone. Report untouched violations of a targeted change as `기존`; do not count them against the change. Format-only: changed logic (JOINs, conditions, lock hints) is a finding.
-- Not findings: forms the references accept either way (empty-XML early `RETURN` and OPENXML staging columns in erp [sp-save](../erp/references/sp-save.md), the header comment in [sp-select](../erp/references/sp-select.md)).
+- Silent failures (wrong result, no error): [errors and pre-checks](../sql/references/save.md), [join purpose](../sql/references/style.md), empty or log-only catches, unchecked `Tables[0]`, success returned after a failed call. Manually check optional JOIN values without `ISNULL`, column fallbacks, `NULLIF` conditions, missing CASE defaults for NOT NULL columns and extra SAVE result sets (including debug SELECTs).
+- Screen ↔ SP contract: the [SP contract table](../csharp/references/verify.md), all rows for a full review; a static `match` still needs its evidence read. Confirm `contract_diff` mismatches against the cited caller and SP lines; distinguish rejected valid actions from handled invalid modes. The key shown and the `@OUTPUT` key are the same expression ([keys](../erp/references/keys.md)).
+- Flag [scope](../work/SKILL.md#scope) violations, unreported result changes and undone user edits (widths, order, captions). Mark untouched targeted violations `기존`; do not count them against the change. Format-only: changed logic (JOINs, conditions, lock hints) is a finding.
+- Accept alternatives allowed by erp [sp-save](../erp/references/sp-save.md) (empty XML, staging columns) and [sp-select](../erp/references/sp-select.md) (header).
 
 ## Report
 Most severe first, one line each, then the evidence:

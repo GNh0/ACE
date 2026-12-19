@@ -1,6 +1,6 @@
 # Developing ACE
 
-Reply to the user in Korean. ACE helps agents follow a target project's own SQL Server, WinForms/DevExpress, PowerBuilder and ERP conventions; its work rules and precedence are in [skills/work/SKILL.md](skills/work/SKILL.md), the repository layout in [README.md](README.md). Claude Code, Codex and Antigravity are equal hosts. Antigravity model turns use a Google-signed-in Orca chat; never start one with headless `agy -p`. Local commands that start no model turn (`agy -p "/usage"`, `agy plugin install`) are fine.
+Reply to the user in Korean. Follow [work](skills/work/SKILL.md). Antigravity model turns use a Google-signed-in Orca chat; never start one with headless `agy -p`. Local commands that start no model turn (`agy -p "/usage"`, `agy plugin install`) are fine.
 
 ## Change safely
 - Read the named files and their callers before editing. Follow sibling patterns. Keep the patch within the request. For development tests do not change database state or install or update plugins.
@@ -9,7 +9,7 @@ Reply to the user in Korean. ACE helps agents follow a target project's own SQL 
 - Start with the smallest read, tool response or test that can settle the question. Reuse what already runs for the same host and target (DB hub, Orca chat, CLI session); start processes and connect only for this task. Release task-owned resources on completion, failure or cancellation and verify disposal. Do not stop shared or app-managed resources. Use documented lifecycle controls; report what the host cannot verify. Follow the [cleanup rules](skills/work/references/files.md#cleanup).
 
 ## Verify
-Run the static checker for changed SQL or Designer fixtures and report its exact `ACE-CHECK` line; a static pass is not evidence of a DB operation, build or UI result. Test hooks with fake host payloads and no database, comply fixtures without model turns. `check_public.py` must pass before every commit.
+Run the static checker for changed SQL or Designer fixtures and report its exact `ACE-CHECK` line; a static pass is not evidence of a DB operation, build or UI result. Test hooks with fake host payloads and no database, comply fixtures without model turns. Before every commit run `python -B scripts/check_public.py --staged` and require a pass in addition to the full-tree check below.
 
 ~~~text
 python -B -m unittest discover tests

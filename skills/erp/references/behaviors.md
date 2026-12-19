@@ -4,17 +4,17 @@ Look here first, then in more sibling screens; a new helper is the last resort.
 
 ## Commands
 
-Every command handler starts with the `m_EditState` check. After a save or delete refresh with `RunCommand(Cmd.Search)`, never a copy of the query code.
+Start each command handler with the `m_EditState` check. Check search permission before any mode reset. Refresh only after a successful save or delete, via `RunCommand(Cmd.Search)`. For every query apply the [result guards](screen.md).
 
 | Event | Inside the handler |
 | --- | --- |
 | `Load` | in `try`/`catch (Exception ee)`: `code.Bind`/`BindByOrg` for combos and repositories, `ymdFRDT.SetToDay(-90)`, `ymdTODT.SetToDay(0)`, `ui.ProtectControls(…, true)`; search on open only when asked (siblings keep `//RunCommand(Cmd.Search);` commented at the end) |
 | `SearchCommand` | mode check → `QuerySP` → `DataSource` → `BestFitColumns()` → `ProtectControls(…, true)`; clear the detail with `ui.InitControl(group)` |
 | `NewCommand` | mode check and change → `InitControl` → `ProtectControls(…, false)` → `SetToDay` where needed |
-| `EditCommand` | mode check → `FocusedRowHandle < 0`: `MsgWarn("수정 할 행이 선택되지 않았습니다.")`, return → `m_EditState = EditMode.Edit` → `ProtectControls(…, false)` |
-| `SaveCommand` | mode check → `MsgYesNo("정말로 선택한 데이터를 저장하시겠습니까?")` not Yes: return → only if `CallSaveProcedure()` returns `true`: `Msg("정상처리되었습니다.")` → search; otherwise the edits stay ([screen](screen.md)) |
+| `EditCommand` | mode check → `FocusedRowHandle < 0`: `MsgWarn` (수정 할 행이 선택되지 않았습니다.), return → `m_EditState = EditMode.Edit` → `ProtectControls(…, false)` |
+| `SaveCommand` | mode check → `MsgYesNo` → [confirmation and success paths](screen.md); keep edits on cancellation or failure |
 | `ClearCommand` | already `Default` → return; else set `Default` → search |
-| `DeleteCommand` | mode check → nothing selected: `MsgWarn("삭제 할 행이 선택되지 않았습니다.")` and return → `MsgYesNo(…) != DialogResult.Yes`: return → `EditMode.Delete` → `gvw.DeleteSelectedRows()` → `bool isSave = CallSaveProcedure()` → `Default` → on success `Msg`, search |
+| `DeleteCommand` | mode check → nothing selected: `MsgWarn` (삭제 할 행이 선택되지 않았습니다.) and return → `MsgYesNo(…) != DialogResult.Yes`: return → `EditMode.Delete` → `gvw.DeleteSelectedRows()` → `bool isSave = CallSaveProcedure()` → `Default` → on success `Msg`, search |
 | `PrintCommand` | `GetFocusedDataRow()` → `QuerySP(SelectType.PRINT, …)` → build the report → `ShowRibbonPreview()` |
 | `CopyCommand` | check selection → change mode → `ProtectControls(…, false)` → re-init keys and dates only |
 
@@ -36,14 +36,14 @@ Value-change handlers also fire when a query fills the control: their first line
 | `spin.EditValueChanged` (totals) | `Default` → return → compute |
 | `cbo.EditValueChanged`, `ymd.EditValueChanged` | mode check → assign, recalc or re-query (`ymd.YYYYMMDD()`) |
 | `btn.ButtonClick` (`uxButtonEdit` find) | mode check → popup `ShowDialog()` → assign; attachments `ShowAttPop` |
-| `btn.Click` (approve, finish, copy) | mode check → `MsgYesNo` → save ([screen](screen.md)) → `Msg` → search |
+| `btn.Click` (approve, finish, copy) | mode check → `MsgYesNo` → save ([screen](screen.md)) → on success `Msg`, search |
 | `tab.SelectedPageChanged` | `RunCommand(Cmd.Search)` or `ProtectControls` |
 
 ## Common methods
 
-Signatures in the target's framework source; the query and save calls are shown in [screen](screen.md), binding and XML in [framework](framework.md). Use before writing anything new: `ui.ProtectControls(control, bool)` lock/unlock · `code.Bind(code, control)` / `BindByOrg(code, orgdiv, control)` · `ui.InitControl(container)` · `RunCommand(Cmd.…)` · `gvw.BestFitColumns()` · `Msg` / `MsgWarn` / `MsgError` / `MsgYesNo` / `ShowExcetion(ee)` (real spelling) · `gvw.GetFocusedDataRow()` / `GetDataRow(handle)` / `GetSelectedRows()` · `ui.GridRowIndex(…)` (refocus after a re-query) · `ui.RowToPanel(row, panel)` / `PanelToTable` (`dtPanelToTable`).
+Check signatures in the framework before writing new methods. Use `ui.ProtectControls(control, bool)`, `code.BindByOrg(code, orgdiv, control)`, `ui.InitControl(container)`, `gvw.GetDataRow(handle)`, `dtPanelToTable`; see [screen](screen.md) for calls and messages and [framework](framework.md) for binding and XML.
 
-One query calls the SP once with the project's date accessor and the focused row's key; the procedure mode picks the arguments it uses.
+Call the SP once per query with the focused key and the [project date accessor](../../csharp/references/coding-style.md); each mode picks the arguments it uses.
 
 ## Locking and popups
 
@@ -57,9 +57,9 @@ Use one when the requested behaviour needs it:
 
 - **Search bar**: `cboSelectType` (`MainCode = "<screen ID>"`) + `txtSelectText`; every select SP gets `@TYPE = cboSelectType.EditValue`, `@TEXT = txtSelectText.EditValue` as the last two arguments; `Shown`: `cboSelectType.Properties.Columns["CODE"].Visible = false; cboSelectType.ItemIndex = 0;`. Date-basis combo `cboDTGB` (Load, CODE/NAME `DataTable`) → `@DTGB`.
 - **Key after save**: last argument `new DbParameter("@OUTPUT", ParameterDirection.Output, DbType.String, 20)` → `strFindKey = dbOutput.Value?.ToString() ?? string.Empty;` → in Search `int irow = ui.GridRowIndex(grd, "KEYCODE", strFindKey); if (irow >= 0) gvw.FocusedRowHandle = irow; strFindKey = string.Empty;`.
-- **Row kept while editing**: New/Edit store `nEditBeforeRow = gvw.FocusedRowHandle`; FocusedRowChanged goes back with `MsgWarn("작업 중입니다. 다른행을 선택하실 수 없습니다.")` (guard placement: csharp [coding-style](../../csharp/references/coding-style.md)), else calls `fnFocusedRowChanged()` (detail query + `RowToPanel`).
+- **Row kept while editing**: New/Edit store `nEditBeforeRow = gvw.FocusedRowHandle`; FocusedRowChanged goes back with `MsgWarn` (작업 중입니다. 다른행을 선택하실 수 없습니다.) (guard placement: csharp [coding-style](../../csharp/references/coding-style.md)), else calls `fnFocusedRowChanged()` (detail query + `RowToPanel`).
 - **List and edit tabs**: New shows `tabProcess`, hides `tabList`; Save and Clear return; the list tab's `SelectedPageChanged` searches; Load sets `isBtnEditModeSearch = true`.
 - **Selected-row actions**: each selected row `if (dr.RowState == DataRowState.Unchanged) dr.SetModified();` → `TableToXml(dt, DataRowState.Modified)`, literal `@WORKTYPE` (`"APP"`, `"FIN"`).
 - **List → detail screen**: double-click → `Hashtable ht = new Hashtable(); ht["ROW"] = dr; OpenMenuProgram("<namespace>", "<screen>", "<title>", ht)`; the detail screen overrides `OnTabCallChanged(Hashtable ht)` and searches.
-- **Grid table getter**: a grid without a data source gets the sibling's getter, which queries the empty schema and returns the bound table: `DataTable dtList { get { if (grd.DataSource == null) { … QuerySP … } return grd.DataSource as DataTable; } }`. A getter that only returns the bound table is the plain csharp form; use this one when an empty schema is required.
+- **Grid table getter**: a grid without a data source gets the sibling's getter, which queries the empty schema and returns the bound table: `DataTable dtList { get { if (grd.DataSource == null) { … QuerySP … } return grd.DataSource as DataTable; } }`. See the [plain getter](../../csharp/references/coding-style.md).
 - **Caption buttons**: `pn<Role>Button` in a `uxGroupControl` caption via `SetCaptionPanel(grp, pn)` in Load; else `CustomHeaderButtons` Tag `"ADD"`/`"DEL"` + `grp.CustomButtonClick`.

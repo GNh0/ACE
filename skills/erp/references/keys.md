@@ -55,7 +55,7 @@ WHERE A.ORGDIV = @ORGDIV
 
 ## Grid and screen
 
-- The combined key is the visible column with a business caption (입고번호, 발주번호, 수주번호, 관리번호): `Caption`, `FieldName = "KEYCODE"`, `Visible = true`, `VisibleIndex`. Part columns exist in the view with no `Visible`/`VisibleIndex` lines (not `Visible = false`) and `Caption` = `FieldName`. Some grids use the key only as a hidden row id or show a line number: follow the sibling. A detail line number (`SEQ2`, `PURSEQ2`) may show as "순번".
-- Pass the focused row's `dr["KEYCODE"]` as a `string` to `@KEYCODE` (`QuerySP(SelectType.DETAIL, dr["KEYCODE"].ToString())`, then check the `DataSet` for null and no tables before `Tables[0]`); after a save refocus from `@OUTPUT` as in [behaviors](behaviors.md) (key after save).
+- The combined key is the visible column with a business caption (입고번호, 발주번호, 수주번호, 관리번호): `Caption`, `FieldName = "KEYCODE"`, `Visible = true`, `VisibleIndex`. Part columns exist in the view with no `Visible`/`VisibleIndex` lines (not `Visible = false`) and `Caption` = `FieldName`. Some grids use the key only as a hidden row id or show a line number: follow the sibling. A detail line number (`SEQ2`, `PURSEQ2`) may show as 순번.
+- Pass the focused row's `dr["KEYCODE"]` as a `string` to `@KEYCODE` (`QuerySP(SelectType.DETAIL, dr["KEYCODE"].ToString())`, then follow [result guards](screen.md)); after a save refocus from `@OUTPUT` as in [behaviors](behaviors.md) (key after save).
 - A row copied to another grid takes the parts and the combined key.
 - Never split a key in C# (`Split('-')`); the SP splits it.

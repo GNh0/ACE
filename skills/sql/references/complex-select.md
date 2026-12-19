@@ -7,6 +7,7 @@ First write what one result row is (item? item × month?) and check every derive
 SELECT B.PARENTID
      , B.ID
      , B.ITEMCD
+     , B.SORTKEY
      , C.ITEMNM
 FROM (
       SELECT T.PRNTITEMCD
@@ -28,15 +29,16 @@ FROM (
 ORDER BY B.PARENTID, B.SORTKEY;
 ```
 - `CROSS APPLY` the existing table function; check its return columns and sort key in its definition. A tree grid gets `PARENTID`, `ID`, `SORTKEY` unchanged.
-- Latest revision: join the revision table grouped by item with `MAX(RVNO)`, else old children appear.
+- Latest revision: join the revision table grouped by item with `MAX(RVNO)`, exclude parents without a matching revision to avoid stale children.
 - Reverse expansion: parents having the start item as child (derived `A`), then expand them.
-- Required quantity: check if the function returns cumulative or per-level quantity; never multiply twice.
+- Multiply unit quantities along each level unless the function already returns cumulative quantities.
 
 ## Monthly pivot
 ```sql
 SELECT P.GBCD
      , P.GBNM
      , P.[01] AS MON01
+     , P.[02] AS MON02
      , P.[TOTAL] AS TOTAL
 FROM (
       SELECT A2.GBCD
@@ -51,8 +53,21 @@ FROM (
                                     , SUM(T.BADQTY) AS BADQTY
                                     , SUM(T.PRODQTY) AS PRODQTY
                                FROM (
-                                     -- step 1: BAD_RESULT and PROD_RESULT monthly sums, UNION ALL:
-                                     -- SUBSTRING(T.RECDT, 5, 2) AS MON, BADQTY, PRODQTY (0 for the other)
+                                     SELECT SUBSTRING(T.RECDT, 5, 2) AS MON
+                                          , SUM(T.QTY) AS BADQTY
+                                          , 0 AS PRODQTY
+                                     FROM BAD_RESULT T
+                                     WHERE T.ORGDIV = @ORGDIV
+                                       AND T.RECDT BETWEEN @FRDT AND @TODT
+                                     GROUP BY SUBSTRING(T.RECDT, 5, 2)
+                                     UNION ALL
+                                     SELECT SUBSTRING(T.RECDT, 5, 2) AS MON
+                                          , 0 AS BADQTY
+                                          , SUM(T.QTY) AS PRODQTY
+                                     FROM PROD_RESULT T
+                                     WHERE T.ORGDIV = @ORGDIV
+                                       AND T.RECDT BETWEEN @FRDT AND @TODT
+                                     GROUP BY SUBSTRING(T.RECDT, 5, 2)
                                     ) T
                                GROUP BY ROLLUP(T.MON)
                               ) A1
@@ -60,8 +75,8 @@ FROM (
               CROSS APPLY (
                            VALUES ('A', '생산수량', ISNULL(A1.PRODQTY, 0))
                                 , ('B', '불량수량', ISNULL(A1.BADQTY, 0))
-                                , ('C', '불량율(%)', CONVERT(NUMERIC(18, 1), ISNULL(A1.BADQTY, 0)
-                                                                         / NULLIF(ISNULL(A1.PRODQTY, 0), 0) * 100.0))
+                                , ('C', '불량율(%)', CONVERT(NUMERIC(18, 1), 100.0 * ISNULL(A1.BADQTY, 0)
+                                                         / NULLIF(ISNULL(A1.PRODQTY, 0), 0)))
                           ) A2(GBCD, GBNM, VAL)
      ) A
 PIVOT (
@@ -70,9 +85,9 @@ PIVOT (
       ) P
 ORDER BY P.GBCD;
 ```
-Sources are UNION ALLed, never JOINed (rows multiply); `ROLLUP` adds the total row; the month list keeps empty months; `GBCD` sorts kinds; outer names match the screen FieldName.
+Use the first two months of one year here; extend the list and output together. Sources are UNION ALLed, never JOINed (rows multiply); `ROLLUP` adds the total row; the month list keeps empty months; `GBCD` sorts kinds; outer names match the screen FieldName.
 - Divide totals by totals: the TOTAL rate (total defects / total production) is recomputed on the ROLLUP row, never a sum or average of monthly rates.
-- A chart gets the pre-PIVOT shape (kind, month, value) as a second result set in the branch, in read order. Fixed months: static PIVOT; dynamic SQL only for run-time columns, with the reason.
+- Only if the chart needs a separate result, return the pre-PIVOT shape (kind, month, value) as a second result set in the branch, in read order. Fixed months: static PIVOT; dynamic SQL only for run-time columns, with the reason.
 
 ## Search arguments
 Search-type combo `@TYPE` and text `@TEXT` (passed last) return everything when either is empty:

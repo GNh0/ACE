@@ -9,13 +9,13 @@ Before writing:
 - `IF EXISTS` per grouping key requested total (`A` by `ITEM_CODE`, `LOT_NO`) > remaining stock (`B` remainder by key, LEFT OUTER JOINed, `ISNULL(…, 0)`) → `RAISERROR('The stock is not enough for the requested quantity.', 16, 1)`, `RETURN`.
 - Derive the allocation and compare each request line's `QTY` with its allocated total (by `LINE_NO`, LEFT OUTER JOIN, `ISNULL(…, 0)`); reject a mismatch with the same error.
 
-Skeleton only: replace every commented placeholder before execution.
+Assume a new issue number and unique line numbers within the document. Only overlapping ranges produce issues.
 ```sql
 INSERT INTO STOCK_ISSUE
 (
        COMPANY_ID  , ISSUE_NO  , ISSUE_LINE
-     , RECEIPT_NO  , RECEIPT_LINE , DOCUMENT_NO
-     , LINE_NO     , QTY
+     , RECEIPT_NO   , RECEIPT_LINE   , DOCUMENT_NO
+     , LINE_NO      , QTY
 )
 SELECT @COMPANY_ID , @ISSUE_NO , ROW_NUMBER() OVER (ORDER BY A.LINE_NO, B.RECEIPT_DT, B.RECEIPT_NO, B.RECEIPT_LINE)
      , B.RECEIPT_NO , B.RECEIPT_LINE , @DOCUMENT_NO
@@ -37,8 +37,12 @@ FROM (
                          , T.RECEIPT_DT
                          , T.ITEM_CODE
                          , T.LOT_NO
-                         -- START_QTY / END_QTY: same running SUM as A over the remainder
-                         -- (T.QTY - ISNULL(T1.ISSUEQTY, 0)), ORDER BY T.RECEIPT_DT, T.RECEIPT_NO, T.RECEIPT_LINE
+                         , SUM(T2.REMAINQTY) OVER (PARTITION BY T.ITEM_CODE, T.LOT_NO
+                                                   ORDER BY T.RECEIPT_DT, T.RECEIPT_NO, T.RECEIPT_LINE
+                                                   ROWS UNBOUNDED PRECEDING) - T2.REMAINQTY AS START_QTY
+                         , SUM(T2.REMAINQTY) OVER (PARTITION BY T.ITEM_CODE, T.LOT_NO
+                                                   ORDER BY T.RECEIPT_DT, T.RECEIPT_NO, T.RECEIPT_LINE
+                                                   ROWS UNBOUNDED PRECEDING) AS END_QTY
                     FROM STOCK_RECEIPT T
                             LEFT OUTER JOIN (
                                              SELECT T.RECEIPT_NO
@@ -50,6 +54,9 @@ FROM (
                                             ) T1
                                             ON T.RECEIPT_NO = T1.RECEIPT_NO
                                             AND T.RECEIPT_LINE = T1.RECEIPT_LINE
+                            CROSS APPLY (
+                                         SELECT T.QTY - ISNULL(T1.ISSUEQTY, 0) AS REMAINQTY
+                                        ) T2
                     WHERE T.COMPANY_ID = @COMPANY_ID
                       -- 입고수량 > 누적출고수량
                       AND T.QTY > ISNULL(T1.ISSUEQTY, 0)

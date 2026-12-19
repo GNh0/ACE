@@ -3,7 +3,7 @@
 New grids: only these blocks (the user's `DataWindowToXml.html` output) and the rules below; no options from other screens or DevExpress samples. Not for reports.
 
 ## Names
-- `grd<X>`/`gvw<X>` share the suffix; new columns `col<X>_<FIELD>`. Enf `c`.
+- `grd<X>`/`gvw<X>` share the suffix; new columns `col<X>_<FIELD>`. Enf `c`. Check view membership in `Columns.AddRange`, not prefixes.
 - `<X>`: list `List`, its detail `Detail`; table screens the table (`grdXX110T`, `colXX110T_PURNUM`); else the reference's role word (`grdBad`, `grdLOT`). Other suffixes (none in the solution, sibling, original, profile roles): `c` on a one-grid screen, else `?`.
 - Repositories `rpsSpin`/`rpscbo`/`rpsbtn`/`rpschk<FIELD>`; per-grid copies add the role after the kind (`rpsSpinListQTY`, `rpscboListQTYUNIT`). Enf `c`.
 
@@ -111,4 +111,4 @@ new DevExpress.XtraGrid.GridColumnSummaryItem(DevExpress.Data.SummaryItemType.Co
 
 Summary formats never justify column formats. For Count, "same-role" also pairs two single-grid screens whose grids are table-named: verify their business roles.
 
-Checker scope: appearance on new columns; editor suffixes on new visible columns; footer presence on new views; Count position and text on a newly added Count.
+Checker scope: appearance on new columns; editor and Sum suffix checks on new visible columns (also with trailing digits); file-wide registration and ColumnEdit references for recognized new repositories; footer presence on new views; Count position and text on newly added Count. Judge aggregate status yourself.

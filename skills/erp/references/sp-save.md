@@ -1,12 +1,12 @@
 # SAVE SP: skeleton, transaction, numbering, closing
 
-Header block: [sp-select](sp-select.md). Generic SAVE rules (fixed rules, sequences, paired rows, errors, debug SELECT, audit columns, kept variables, row states): sql [save](../../sql/references/save.md). Mode names: [profile](profile.md).
+Header block: [sp-select](sp-select.md). Generic SAVE rules (fixed rules, sequences, paired rows, errors, debug SELECT, audit columns, kept variables, row states): sql [save](../../sql/references/save.md). Mode names: [screen](screen.md).
 
 The common objects (`SP_LOG_XML`, `SP_NEW_KEY`, `F_IS_CLOSED`, `F_SPLIT_KEY`, name functions) are listed in [profile](profile.md); in another database first check each exists with the same arguments, and change them only when asked.
 
 ## Skeleton: header + detail
 
-A single-table save keeps one side. Branch names are what the caller really sends.
+For a single-table save keep one side. This SaveTrn excerpt assumes one header, shows normal XML cleanup only and omits the marked business writes and checks. Resolve [error cleanup](../../sql/references/save.md) before use.
 
 ```sql
 CREATE PROCEDURE [dbo].[sp_XX000100_SAVE]
@@ -39,8 +39,15 @@ BEGIN
         , DOCDT   VARCHAR(8)
     );
 
-    -- @TMPXX110T: GBN, DOCNUM, SEQ, ITEMCD, QTY plus ROWNO INT IDENTITY,
-    -- filled with an explicit column list because staging differs from the XML
+    DECLARE @TMPXX110T TABLE
+    (
+          GBN     VARCHAR(3)
+        , DOCNUM  VARCHAR(20)
+        , SEQ     INT
+        , ITEMCD  VARCHAR(20)
+        , QTY     NUMERIC(18, 4)
+        , ROWNO   INT IDENTITY(1, 1)
+    );
 
     EXEC SP_XML_PREPAREDOCUMENT @DOC_ID OUTPUT, @XML;
 
@@ -59,7 +66,27 @@ BEGIN
 
     IF ISNULL(@XMLDETAIL, '') <> ''
     BEGIN
-        -- parse '/ROOT/XX110T' into @TMPXX110T the same way
+        EXEC SP_XML_PREPAREDOCUMENT @DOC_ID OUTPUT, @XMLDETAIL;
+
+        INSERT INTO @TMPXX110T
+        (
+               GBN   , DOCNUM   , SEQ
+             , ITEMCD   , QTY
+        )
+        SELECT T.GBN , T.DOCNUM , T.SEQ
+             , T.ITEMCD , T.QTY
+        FROM OPENXML(@DOC_ID, '/ROOT/XX110T', 1)
+        WITH
+        (
+              GBN     VARCHAR(3)
+            , DOCNUM  VARCHAR(20)
+            , SEQ     INT
+            , ITEMCD  VARCHAR(20)
+            , QTY     NUMERIC(18, 4)
+        ) T;
+
+        EXEC SP_XML_REMOVEDOCUMENT @DOC_ID;
+        SET @DOC_ID = NULL;
     END
 
     -- checks for every mode, once, before any write.
@@ -116,6 +143,7 @@ BEGIN
                             ON A.DOCNUM = B.DOCNUM
                             AND A.SEQ = B.SEQ
             WHERE A.ORGDIV = @ORGDIV
+              AND A.DOCNUM = @DOCNUM
               AND B.GBN = 'MOD';
         END
 
@@ -154,19 +182,16 @@ END;
 | New detail order | new rows arrive with `SEQ` 0, so order them by a unique staging `IDENTITY` (`ROWNO`) | `ORDER BY A.SEQ` over new rows | |
 | MAX join | filtered to the document number the SP resolved (`@DOCNUM`), so details without that number still find the existing MAX | joining on a document number the XML may lack | ? (non-key ON filter) |
 | Error messages | polite Korean sentences, usually ending `확인 후 진행바랍니다.` or `~할 수 없습니다.` | | |
-| XML handle | `SET @DOC_ID = NULL;` after each release | | |
-
-OPEN: the error-path release of the XML handle under `SaveTrn` (no `CATCH` allowed there) has no settled owner; state it when you copy this skeleton.
 
 ## Transaction follows the caller
 
 Find the screen's call line before touching transaction code (`BEGIN TRAN`, `COMMIT`, `ROLLBACK`, `TRY/CATCH`, `THROW`, `XACT_ABORT`, `@STARTTRANCOUNT`). What the SP keeps per caller: sql [save](../../sql/references/save.md) fixed rules.
 
-| Caller | `--caller` | Enf |
-| --- | --- | --- |
-| `db.SaveTrn` (every new save) | `trn` | c |
-| `db.SaveNoTrn` | `plain` | c only that some transaction token exists; inspect ownership, commit and rollback paths yourself |
-| another SP, external system, or none found (keep the SP's; report which caller you looked for and where) | `unknown` | ? |
+| Case | Write | Not | Enf |
+| --- | --- | --- | --- |
+| `db.SaveTrn` | `--caller trn` | | c |
+| `db.SaveNoTrn` | `--caller plain` | | c (token only; see [fixed rules](../../sql/references/save.md)) |
+| Another SP, external system or no caller found | `--caller unknown`; keep the SP transaction code and report which caller you sought and where | | ? |
 
 - Under `SaveTrn` an SP `ROLLBACK` also ends the caller's transaction (error 266). Under `SaveNoTrn` the SP transaction is the only protection: without it a failing write (truncation, NOT NULL, deadlock) leaves earlier writes behind, checks first or not.
 - On `SaveNoTrn`, report the call (file, line) and propose switching to `SaveTrn`, then dropping the SP transaction; only that switch waits for the user, other requested edits go ahead. A project can mix both; never infer from another screen.
@@ -179,8 +204,8 @@ An XML or optional argument the screen can leave `null` in any mode (check the c
 
 | Case | Write | Not | Enf |
 | --- | --- | --- | --- |
-| Header number | `EXEC SP_NEW_KEY @ORGDIV, '<table kind>', @DOCDT, @NEWSEQ OUTPUT;` (base date `YYYYMMDD`; variables, since EXEC takes no expressions; table kind as in the existing SAVE of the same business), then the number as in the skeleton | writing the numbering table (`SY100T`), also not to remove a loop | c |
-| Several numbers in one save | a small loop holding only the numbering `EXEC` and the statement recording the number into staging; real writes set-based outside it; say in the answer why the loop stays | writes or `SELECT TOP 1 @var` inside the loop | c for `WHILE`/cursor; any occurrence of the configured numbering name turns loops into ?, so inspect the loop body yourself |
+| Header number | `EXEC SP_NEW_KEY @ORGDIV, '<table kind>', @DOCDT, @NEWSEQ OUTPUT;` (base date `YYYYMMDD`; table kind as in the existing SAVE of the same business), then the number as in the skeleton | bypassing the numbering SP even to remove a loop | c (profile numbering table writes) |
+| Several numbers in one save | a small loop holding only the numbering `EXEC` and the statement recording the number into staging; real writes set-based outside it; say in the answer why the loop stays | business writes in the loop | c / ? per [loop checks](../../sql/references/save.md) |
 | Detail sequence | MAX column `MAX<col>` (`MAXSEQ`, `MAXSEQ2`); several parents in one XML: `PARTITION BY A.<parent key>` | | |
 
 ## Closing check
