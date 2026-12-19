@@ -27,8 +27,6 @@ FORMATS = {
     ".sru": ("UserObject", ".udo"), ".srw": ("Window", ".win"), ".srp": ("Pipeline", ".pip"),
     ".srj": ("Project", ".prj"), ".srx": ("ProxyObject", ".prx"),
 }
-TYPES = {ext: name for ext, (name, _) in FORMATS.items()}
-COMPILED = {ext: compiled for ext, (_, compiled) in FORMATS.items()}
 # Helper messages that mean "this runtime cannot read the library; try the next version".
 WRONG_VERSION = ("Session open failed", "Bad library", "SySAM", "license", "LibraryDirectory failed")
 
@@ -105,7 +103,7 @@ def _read_pbl(path: Path) -> tuple[dict[str, str], dict]:
     sources: dict[str, str] = {}
     for name, (first, length, comment) in entries.items():
         ext = os.path.splitext(name)[1].lower()
-        if ext not in TYPES or not SAFE_NAME.match(name):
+        if ext not in FORMATS or not SAFE_NAME.match(name):
             continue
         chunks, total, block, visited = [], 0, first, set()
         while block and total < length:
@@ -129,7 +127,7 @@ def _read_pbl(path: Path) -> tuple[dict[str, str], dict]:
         mark = (a or b.replace(b"\0", b"")).decode()
         builds[mark] = builds.get(mark, 0) + 1
     info = {"format": "unicode (PB 10+)" if uni else "ansi (PB 9 or older)",
-            "not_compiled": sorted(n for n in sources if os.path.splitext(n)[0].lower() + COMPILED[os.path.splitext(n)[1].lower()] not in names)}
+            "not_compiled": sorted(n for n in sources if os.path.splitext(n)[0].lower() + FORMATS[os.path.splitext(n)[1].lower()][1] not in names)}
     if builds:
         mark = max(builds, key=builds.get)
         info["datawindows_compiled_by"] = f"PB {int(mark[:2])}.{mark[2]}"
@@ -279,7 +277,7 @@ def ensure_export(pbl: str) -> dict:
             meta["reader"], failed, tried = export_with_orca(path, tmp, out)
             meta["direct_read_error"] = str(exc)
             meta["tried"] = tried
-        meta["objects"] = sorted(({"name": f.stem, "type": TYPES.get(f.suffix.lower(), f.suffix), "file": f.name}
+        meta["objects"] = sorted(({"name": f.stem, "type": FORMATS.get(f.suffix.lower(), (f.suffix,))[0], "file": f.name}
                                   for f in out.glob("*.sr?")), key=lambda o: (o["type"], o["name"].lower()))
         if failed:
             meta["failed"] = failed
@@ -831,17 +829,17 @@ def parse_script_object(text: str) -> dict:
 PBL_PROP = {"type": "string", "description": "Absolute path to the .pbl file. It is only read."}
 TOOLS = [
     {"name": "pb_list",
-     "description": "Browse a PowerBuilder library by object type, optionally filtering names.",
+     "description": "Browse PBL objects by type and optional name filter. Direct reading needs no PowerBuilder installation.",
      "inputSchema": {"type": "object", "properties": {"pbl": PBL_PROP,
                      "filter": {"type": "string", "description": "Name filter: substring, or a wildcard like d_order*"}},
                      "required": ["pbl"]}},
     {"name": "pb_export",
-     "description": "Get source paths and line counts for selected objects, or the export folder and counts for a whole library.",
+     "description": "Get source paths and line counts (.srw window, .srd DataWindow, .sru user object, .srf function, .srm menu), or the folder and counts for a whole library.",
      "inputSchema": {"type": "object", "properties": {"pbl": PBL_PROP,
                      "objects": {"type": "array", "items": {"type": "string"}, "description": "Object names, e.g. [\"w_order\", \"d_order_list\"]"}},
                      "required": ["pbl"]}},
     {"name": "pb_search",
-     "description": "Find references across PowerBuilder libraries. Returns matching files and lines, ignoring case.",
+     "description": "Where-used search for tables, columns, DataWindows, functions and windows across PBLs. Returns matching files and lines, ignoring case.",
      "inputSchema": {"type": "object", "properties": {
          "pattern": {"type": "string", "description": "Text to find; a regular expression when regex is true"},
          "paths": {"type": "array", "items": {"type": "string"}, "description": ".pbl files or folders holding them"},
@@ -851,7 +849,7 @@ TOOLS = [
          "max_results": {"type": "integer", "default": 200, "description": "Maximum matching lines returned"}},
          "required": ["pattern", "paths"]}},
     {"name": "pb_object",
-     "description": "Inspect one object: DataWindow queries, columns, updates and reports, or controls, events, functions and DataObject assignments with line numbers.",
+     "description": "Inspect with line numbers. DataWindow: SQL/PBSELECT, arguments, columns (db name, type, key, updatable, code values, label, tab order, protect, dropdown), update table/where mode, computes, groups, nested reports. Window/UO/menu: ancestor, controls and DataObjects, events/functions with line ranges, runtime DataObject assignments.",
      "inputSchema": {"type": "object", "properties": {"pbl": PBL_PROP,
                      "name": {"type": "string", "description": "Object name, e.g. d_order_list or w_order"}},
                      "required": ["pbl", "name"]}},

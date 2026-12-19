@@ -24,6 +24,11 @@ class SqlOutlineReview3Tests(unittest.TestCase):
     def sql(self, body, params='@WORKTYPE VARCHAR(10)'):
         return self.outline('CREATE PROC xx.SP_A ' + params + ' AS\n' + body)
 
+    def test_source_text_restores_literals_not_comments(self):
+        raw = "SELECT 'a b' /* masked */ AS V"
+        src = T.Source(raw)
+        self.assertEqual(src.text(0, len(raw)), "SELECT 'a b' " + ' ' * len('/* masked */') + ' AS V')
+
     def test_procedure_range(self):
         raw = ("CREATE PROC [xx].[SP_A] @WORKTYPE VARCHAR(10) AS\n"
                "IF @WORKTYPE NOT IN ('SAVE','DELETE') RAISERROR('x',16,1);\n"

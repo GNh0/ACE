@@ -49,9 +49,9 @@ class SourceText:
     def line(self, pos):
         return bisect.bisect_left(self.newlines, pos) + 1
 
-    def text(self, a, b):
-        """Restore literals but not comments from a masked character range."""
-        return ''.join(' ' if c == ' ' and r not in ' \t\n' else r for c, r in zip(self.code[a:b], self.raw[a:b]))
+def restore_text(raw, code, a, b):
+    """Restore literals but not comments from a masked character range."""
+    return ''.join(' ' if c == ' ' and r not in ' \t\n' else r for c, r in zip(code[a:b], raw[a:b]))
 
 
 def report(results, fmt_lines, label=str):

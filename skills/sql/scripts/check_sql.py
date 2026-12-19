@@ -60,10 +60,6 @@ def cases(up):
     yield from stack
 
 
-def line_of(text, pos):
-    return text.count('\n', 0, pos) + 1
-
-
 def statement_end(lines, start):
     """Return the zero-based end line before the next statement at the same or lower indent."""
     base = len(lines[start]) - len(lines[start].lstrip())
@@ -122,15 +118,16 @@ def left_join_bare(up, lines, source):
     return sorted(hits)
 
 
-def write_targets(raw, code):
+def write_targets(raw, code, source=None):
     """Return (table, line) write targets, resolving aliases from the same statement's FROM or JOIN."""
     lines, up = code.split('\n'), code.upper()
+    source = source or ace_lang.SourceText(up)
     raw_lines = raw.split('\n')
     res = []
     pat = (r'\b(?:INSERT\s+(?:INTO\s+)?|MERGE\s+(?:INTO\s+)?|UPDATE\s+|DELETE\s+(?:FROM\s+)?)'
            + TOP_TARGET + r'(%s)' % QUALIFIED)
     for m in re.finditer(pat, up):
-        ln = line_of(up, m.start())
+        ln = source.line(m.start())
         tok_raw = raw[m.start(1):m.end(1)]
         name = identifiers(tok_raw)[-1]
         if name in ('SET', 'FROM', 'TOP', 'STATISTICS'):
@@ -150,7 +147,7 @@ def procedure(raw, code):
     return identifiers(raw[m.start(1):m.end(1)])[-1] if m else ''
 
 
-def procedure_role(raw, code):
+def procedure_role(raw, code, source=None):
     name = procedure(raw, code)
     if not name:
         return None
@@ -158,7 +155,7 @@ def procedure_role(raw, code):
         return 'select'
     if re.search(r'_SAVE(?:_\d{8})?(?:_BAK)?$', name):
         return 'save'
-    if any(not t.startswith(('@', '#')) for t, _ in write_targets(raw, code)):
+    if any(not t.startswith(('@', '#')) for t, _ in write_targets(raw, code, source)):
         return 'save'
     return 'select' if re.search(r'\bSELECT\b', code, re.I) else None
 
@@ -185,8 +182,9 @@ def call_arguments(tokens, start, closing=None):
         yield arg
 
 
-def string_findings(raw, code):
+def string_findings(raw, code, source=None):
     """Inspect individual calls; do not interpret SQL embedded in string literals."""
+    source = source or ace_lang.SourceText(code)
     tokens = list(SQL_TOKEN.finditer(code))
     exempt, semantic, concat, concat_ws = set(), set(), set(), set()
     for i, t in enumerate(tokens):
@@ -196,7 +194,7 @@ def string_findings(raw, code):
             args = list(call_arguments(tokens, i + 2, ')'))
             safe = token == 'CONCAT' and bool(args) and all(
                 len(a) == 1 and re.fullmatch(r"N?'(?:''|[^'])*'", a[0].group(), re.I) for a in args)
-            line = line_of(code, t.start())
+            line = source.line(t.start())
             if token == 'CONCAT_WS':
                 concat_ws.add(line)
             else:
@@ -221,21 +219,22 @@ def string_findings(raw, code):
     unicode_literals, non_ascii_literals = set(), set()
     for t in tokens:
         if t.start() not in exempt and t.group()[:2].upper() == "N'":
-            line = line_of(code, t.start())
+            line = source.line(t.start())
             unicode_literals.add(line)
             if not raw[t.start():t.end()].isascii():
                 non_ascii_literals.add(line)
     return sorted(concat), sorted(semantic), sorted(unicode_literals), non_ascii_literals, sorted(concat_ws)
 
 
-def raiserror_msgs(raw, code):
+def raiserror_msgs(raw, code, source=None):
+    source = source or ace_lang.SourceText(code)
     msgs = {}
     for m in re.finditer(r'\bRAISERROR\s*\(\s*N?\'', code, re.I):
         s = m.end()
         e = raw.find("'", s)
         while e >= 0 and raw.startswith("''", e):
             e = raw.find("'", e + 2)
-        msgs.setdefault(raw[s:e], line_of(code, m.start()))
+        msgs.setdefault(raw[s:e], source.line(m.start()))
     return msgs
 
 
@@ -244,9 +243,6 @@ def unchanged_lines(raw, original):
 
 
 def _unchanged(raw, original, code, old_code):
-    if original is None:
-        return {}
-
     def normalized(text, code):
         ignored = {}
         for m in TABLE_TARGET.finditer(code):
@@ -308,13 +304,15 @@ def run_checks(raw, caller='unknown', original=None):
 def _checks(raw, code, caller, original):
     up = code.upper()
     source = ace_lang.SourceText(up)
+    # Unicode uppercasing can expand characters, shifting offsets in the uppercase text.
+    code_source = source if len(code) == len(up) else ace_lang.SourceText(code)
     line = source.line
     lines, raw_lines = up.split('\n'), raw.split('\n')
-    role = procedure_role(raw, code)
+    role = procedure_role(raw, code, source)
     save = role == 'save'
     r = []
     old_code = mask(original) if original is not None else None
-    prior = _unchanged(raw, original, code, old_code)
+    prior = _unchanged(raw, original, code, old_code) if original is not None else {}
 
     def find_lines(pattern, text=up, flags=0):
         locate = line if text is up else ace_lang.SourceText(text).line
@@ -364,7 +362,7 @@ def _checks(raw, code, caller, original):
         # The common numbering procedure owns allocation.
         if NUMBER_TABLE:
             item('채번 테이블(%s) 직접 쓰기 없음' % NUMBER_TABLE,
-                 sorted({ln for t, ln in write_targets(raw, code) if t == NUMBER_TABLE}))
+                 sorted({ln for t, ln in write_targets(raw, code, source) if t == NUMBER_TABLE}))
     item('lock')
     item('width', [i + 1 for i, l in enumerate(raw_lines) if len(l) > 120])
     item('tab', [i + 1 for i, l in enumerate(raw_lines) if '\t' in l])
@@ -442,7 +440,7 @@ def _checks(raw, code, caller, original):
             continue
         if m.group().split()[0].upper() in ('FROM', 'JOIN') and table_function(code[m.end():]):
             continue  # table-valued function, not a table
-        dbo.add(line_of(code, m.start()))
+        dbo.add(code_source.line(m.start()))
     item('dbo', sorted(dbo))
     # Keep join keys in ON; move filters and quantity comparisons to outer WHERE when results are preserved.
     onf, in_on = [], False
@@ -487,7 +485,7 @@ def _checks(raw, code, caller, original):
             continue
         ids = identifiers(raw[m.start(2):m.end(2)])
         if ids:
-            joined.append((line_of(code, m.start()), ids[-1]))
+            joined.append((code_source.line(m.start()), ids[-1]))
     if MASTER:
         item('master', sorted({ln for ln, base in joined if re.fullmatch(MASTER, base, re.I)
                                and not any(a <= ln <= b for a, b in exists_spans)}))
@@ -517,7 +515,7 @@ def _checks(raw, code, caller, original):
     review('format', find_lines(r'\bFORMAT\s*\('), 'Use CONVERT outside fixed display formats.')
     review('having', find_lines(r'\bHAVING\b'), 'Check whether an outer WHERE over a derived column preserves results.')
     # Unicode literals are allowed for the dynamic SQL statement and parameter definitions.
-    concat, concat_review, unicode_literals, _, concat_ws = string_findings(raw, code)
+    concat, concat_review, unicode_literals, _, concat_ws = string_findings(raw, code, code_source)
     item('concat', concat, 'Check NULL, numeric conversion and separator behavior before replacing with +.'
          if concat_review else '')
     review('concat', concat_ws, 'Preserve CONCAT_WS separator and NULL behavior.')
@@ -548,7 +546,7 @@ def _checks(raw, code, caller, original):
         item('select_row', many)
     if original is not None:
         old = raiserror_msgs(original, old_code)
-        for msg, ln in raiserror_msgs(raw, code).items():
+        for msg, ln in raiserror_msgs(raw, code, code_source).items():
             if msg not in old:
                 review('validation', [ln], "RAISERROR '%s'" % msg)
         before = {name: set(ls) for st, name, ls, _ in _checks(original, old_code, caller, None)[0] if st == FAIL}

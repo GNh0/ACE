@@ -80,6 +80,18 @@ class CheckSqlTests(unittest.TestCase):
                        'ALTER PROCEDURE SP_FIXTURE_SAVE\nAS\n'):
             self.assertFalse(hits(prefix + sql, TABLE_VARIABLE))
 
+    def test_line_index_preserves_offsets_when_uppercase_expands(self):
+        sql = ("SELECT " + 'ß' * 30 + ";\nSELECT CONCAT('a', N'한글')\n"
+               "FROM DBO.T\nJOIN MS030T B\nON 1 = 1;\nRAISERROR ('new',16,1);")
+        self.assertEqual(ck.string_findings(sql, ck.mask(sql)), ([2], [], [2], {2}, []))
+        self.assertEqual(ck.unchanged_lines(sql, None), {})
+        with patch.object(ck, 'MASTER', 'MS030T'):
+            self.assertEqual(hits(sql, DBO), [3])
+            self.assertEqual(hits(sql, MASTER), [4])
+            self.assertEqual(hits(sql, N_LITERAL), [2])
+            self.assertEqual(hits(sql, '요청에 없는 검증일 수 있음', ck.CHECK,
+                                  original=sql.replace('new', 'old')), [6])
+
     def test_diff_distinguishes_literal_changes_and_repeated_lines(self):
         original = "SELECT N'OLD';\nSELECT 'MARK';\nSELECT 2;\n"
         changed = "SELECT N'NEW';\nSELECT 'MARK';\nSELECT 2;\n"

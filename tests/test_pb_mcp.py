@@ -113,13 +113,15 @@ def build_pbl(path, objects, unicode, source_only=(), stale=None):
         raw = enc(name) + (b'\0\0' if unicode else b'\0')
         return b'ENT*' + version + struct.pack('<IIIHH', first, len(payload), 0, clen, len(raw)) + raw
 
+    compiled = {'.sra': '.apl', '.srd': '.dwo', '.srf': '.fun', '.srm': '.men', '.srq': '.qry',
+                '.srs': '.str', '.sru': '.udo', '.srw': '.win', '.srp': '.pip', '.srj': '.prj', '.srx': '.prx'}
     entries = []
     for name, (comment, source) in objects.items():
         tail = b'\0\0' if unicode else b'\0'
         entries.append(entry(name, comment, enc(comment) + enc(source) + tail))
         if name not in source_only:
             stem, ext = os.path.splitext(name)
-            entries.append(entry(stem + pb_mcp.COMPILED[ext], '', b'compiled' * 3))
+            entries.append(entry(stem + compiled[ext], '', b'compiled' * 3))
     half = len(entries) // 2
 
     def node(items, left, parent):
@@ -176,6 +178,19 @@ class DirectReadTests(PbTestCase):
         self.assertEqual(sources['f_round_qty.srf'], objects['f_round_qty.srf'][1])
         self.assertEqual(info['format'], 'ansi (PB 9 or older)')
         self.assertEqual(info['not_compiled'], [])
+
+    def test_all_source_and_compiled_formats(self):
+        expected = {'sra': 'Application', 'srd': 'DataWindow', 'srf': 'Function', 'srm': 'Menu',
+                    'srq': 'Query', 'srs': 'Structure', 'sru': 'UserObject', 'srw': 'Window',
+                    'srp': 'Pipeline', 'srj': 'Project', 'srx': 'ProxyObject'}
+        objects = {'obj_' + ext + '.' + ext: ('', 'source') for ext in expected}
+        path = self.dir / 'formats.pbl'
+        build_pbl(path, objects, True, source_only=('obj_sru.sru',))
+        sources, info = pb_mcp.read_pbl(path)
+        self.assertEqual(set(sources), set(objects))
+        self.assertEqual(info['not_compiled'], ['obj_sru.sru'])
+        self.assertEqual(pb_mcp.tool_list(str(path))['objects'],
+                         {kind: ['obj_' + ext] for ext, kind in expected.items()})
 
     def test_broken_data_chain_is_a_read_error(self):
         path, _ = self.library()
@@ -321,6 +336,16 @@ class ProtocolTests(PbTestCase):
         self.assertEqual([t['name'] for t in replies[2]['result']['tools']],
                          ['pb_list', 'pb_export', 'pb_search', 'pb_object', 'sql_outline', 'cs_outline',
                           'cs_field_usage', 'contract_diff'])
+        descriptions = {t['name']: t['description'].lower() for t in replies[2]['result']['tools']}
+        for tool, facts in (
+                ('pb_list', ('type', 'name filter', 'no powerbuilder installation')),
+                ('pb_export', ('.srw', '.srd', '.sru', '.srf', '.srm', 'line counts')),
+                ('pb_search', ('where-used', 'tables', 'columns', 'datawindows', 'functions', 'windows')),
+                ('pb_object', ('sql/pbselect', 'key', 'updatable', 'dropdown', 'ancestor', 'db name',
+                               'code values', 'label', 'tab order', 'protect', 'where mode', 'computes',
+                               'groups', 'nested reports', 'line ranges', 'dataobject assignments'))):
+            for fact in facts:
+                self.assertIn(fact, descriptions[tool], tool)
         summary = json.loads(replies[3]['result']['content'][0]['text'])
         self.assertEqual(summary['update']['table'], 'orders')
         self.assertTrue(replies[4]['result']['isError'])

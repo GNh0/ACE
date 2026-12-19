@@ -20,7 +20,6 @@ SKILLS = os.path.dirname(os.path.dirname(HERE))
 for sub in (('csharp', 'scripts'), ('sql', 'scripts')):
     sys.path.insert(0, os.path.join(SKILLS, *sub))
 import cs_outline as CS  # noqa: E402
-import cs_parse  # noqa: E402
 import sp_outline as SP  # noqa: E402
 import tsql_parse as T  # noqa: E402
 
@@ -64,15 +63,11 @@ class Evidence:
         return row(number, title, self.status or default, details or [empty])
 
 
-def through_wrapper(c):
-    return any(u['issue'].startswith('the call goes through') for u in c['unresolved_args'])
-
-
 def doubt(c, p=None):
     """Why the call or the parameter cannot settle a verdict (None when it can)."""
     if c.get('preprocessor'):
         return 'the call is inside #if %s' % c['preprocessor']
-    if through_wrapper(c):
+    if any(u['issue'].startswith('the call goes through') for u in c['unresolved_args']):
         return 'the call goes through a method of this file'
     if p is not None:
         if p.get('unsure'):
@@ -352,7 +347,7 @@ def check_columns(sp, screen, src, designer, sources):
 def diff(screen, procedure, sources=()):
     if screen.lower().endswith('.designer.cs'):
         raise ValueError('give the screen code file (X.cs); its Designer file is read with it')
-    src = cs_parse.Source(CS.read_text(screen))
+    src = CS.P.Source(CS.read_text(screen))
     outline = CS.outline(screen, src)
     code_outline, designer = outline['code'], outline.get('designer') or {}
     choices = T.procedures(T.Source(SP.read_sql(procedure)))

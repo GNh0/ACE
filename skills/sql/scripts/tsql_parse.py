@@ -3,7 +3,7 @@ import bisect
 import copy
 import re
 
-from ace_lang import mask, SourceText
+from ace_lang import mask, restore_text, SourceText
 
 TOKEN = re.compile(r"\s+|[Nn]?'[^']*'?|\[[^\]]*\]?|\"[^\"]*\"?|(?:[A-Za-z_@#$]|[^\x00-\x7f\s])(?:[\w@#$]|[^\x00-\x7f\s])*|"
                    r"\d+(?:\.\d*)?(?:[Ee][+-]?\d+)?|\.\d+|[+\-*/%&|^]=|<>|!=|>=|<=|!<|!>|::|.", re.S)
@@ -34,6 +34,9 @@ class Source(SourceText):
         super().__init__(raw)
         self.code = mask(raw)
         self.toks = tokens(self.code)
+
+    def text(self, a, b):
+        return restore_text(self.raw, self.code, a, b)
 
     def literal(self, tok):
         """Value of a string literal token, from the raw text."""
