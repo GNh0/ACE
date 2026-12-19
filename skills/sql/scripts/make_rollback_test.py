@@ -40,8 +40,8 @@ def metadata(src, hd, others):
     return info
 
 
-def parse(raw, src=None, name=None):
-    src, hd, others = T.procedure(src or T.Source(raw), name)
+def parse(raw, name=None):
+    src, hd, others = T.procedure(T.Source(raw), name)
     info = metadata(src, hd, others)
     toks = src.toks
     order = ['NEW', 'EDIT', 'DELETE']

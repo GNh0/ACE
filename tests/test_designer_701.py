@@ -244,6 +244,15 @@ class Designer701Tests(unittest.TestCase):
         self.assertTrue(matches, 'item %r not found in %r' % (needle, [r[1] for r in rows]))
         return matches[0]
 
+    def test_rule_messages_use_current_reference_and_no_survey_counts(self):
+        rows = self._run_designer(SIBLING_DESIGNER.replace('FieldName = "ITEMCD"', 'FieldName = "QTY"'))
+        self.assertEqual(self._find(rows, 'Control name prefix')[1], 'Control name prefix (controls.md)')
+        self.assertEqual(self._find(rows, 'Required property lines')[1], 'Required property lines (controls.md)')
+        status, _, lines, note = self._find(rows, 'No Sum summary')
+        self.assertEqual(status, self.ck.CHECK)
+        self.assertTrue(lines)
+        self.assertEqual(note, 'colList_ITEMCD. Check the same-role sibling.')
+
     def test_phantom_members_fail_only_when_absent_from_the_solution_and_the_original(self):
         mutated = (LAYOUT_ORIG
                    .replace('this.txtItem.TabIndex = 2;',

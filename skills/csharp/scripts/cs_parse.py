@@ -4,7 +4,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../../sql/scripts')))
-from ace_lang import SourceText
+from ace_lang import restore_text, SourceText
 
 CONTROL = {'if', 'for', 'foreach', 'while', 'switch', 'catch', 'using', 'lock', 'fixed', 'else', 'do', 'try',
            'finally', 'checked', 'unchecked', 'unsafe', 'get', 'set', 'init', 'add', 'remove'}
@@ -203,12 +203,13 @@ class Source(SourceText):
 
     def first_string(self, args):
         return self.literal(*args[0]) if args else None
+
     def text(self, a, b):
         """Raw tokens a..b-1 as one line, comments removed."""
         if a >= b:
             return ''
         s, e = self.toks[a].start, self.toks[b - 1].end
-        return ' '.join(super().text(s, e).split())
+        return ' '.join(restore_text(self.raw, self.code, s, e).split())
 
     def generic_end(self, i):
         """Index after the `>` closing type arguments `<…>` at i when a call `(` follows them, else None

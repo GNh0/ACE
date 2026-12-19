@@ -320,6 +320,8 @@ class SourceToolTests(unittest.TestCase):
         d = contract_diff.diff(str(self.screen), str(self.save))
         rows = {str(r['row']): r for r in d['rows']}
         self.assertEqual(d['calls'], [{'line': 18, 'call': 'SaveTrn', 'in_method': 'Save'}])
+        self.assertEqual(rows['1']['details'][0]['rule'],
+                         'erp sp-save.md: the call that opens the transaction decides what the procedure may hold')
         issues = {(x['param'], x['issue'].split(' (')[0]) for x in rows['2, 3']['details']}
         self.assertEqual(rows['2, 3']['status'], 'mismatch')
         self.assertIn(('@ITEMNM', 'sent but not declared by the procedure'), issues)

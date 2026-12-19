@@ -6,21 +6,17 @@ import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../../sql/scripts')))
 import ace_lang
-from ace_lang import CHECK, FAIL, PASS, profile_dir, read_text
+from ace_lang import CHECK, FAIL, PASS, read_text
 
 
-def load_framework():
-    return ace_lang.load_profile('designer.json')
-
-
-FW = load_framework()
+FW = ace_lang.load_profile('designer.json')
 # 프로필 컨트롤의 생성자 base.Size. --project에서 컨트롤 소스를 찾으면 그 값을 쓴다
 CTRL_PREFIX = FW.get('control_prefix') or None
 LABEL = FW.get('label_type') or None
 DEFAULTS = {k: tuple(v) for k, v in FW.get('defaults', {}).items()}
 EXTRA_W = {k: set(v) for k, v in FW.get('extra_width', {}).items()}  # erp controls.md 날짜 블록의 폭
 SINGLE = set(FW.get('single_line', []))
-# 이름 접두어(erp controls.md#names): DevExpress 형식 + 프로필 컨트롤(designer.json name_prefix)
+# Control prefixes from DevExpress and the active profile (erp controls.md).
 PREFIX = {'SimpleButton': 'btn', 'GroupControl': 'grp', 'GridControl': 'grd', 'GridView': 'gvw',
           'BandedGridView': 'gvw', 'SplitterControl': 'splitter|split', 'RepositoryItemLookUpEdit': 'rpscbo',
           'RepositoryItemButtonEdit': 'rpsbtn', 'RepositoryItemCheckEdit': 'rpschk', 'RepositoryItemSpinEdit': 'rpsSpin',
@@ -32,7 +28,7 @@ DEFAULT_NAME = re.compile(r'^(' + (re.escape(CTRL_PREFIX) + r'[A-Za-z]+|' if CTR
 TABLE = re.compile(r'^(Tab\d)?[A-Z]{2}\d{3}T\d?$')
 # 기준 프로젝트 화면의 그리드 역할 이름(designer.json grid_roles). 목록 List, 상세 Detail, 테이블 기준 grd<테이블>은 따로 허용
 ROLES = set(FW.get('grid_roles', [])) | {'List', 'Detail'}
-# erp controls.md 블록 필수 줄: 버튼은 사용자 화면 100%, Mask·Display/ValueMember는 82~92%라 [확인]
+# Required lines fail; usual block properties are reviewed.
 REQUIRED = {k: tuple(v) for k, v in FW.get('required', {}).items()}
 USUAL = {k: tuple(v) for k, v in FW.get('usual', {}).items()}
 SKIP_LAYOUT = {'TableLayoutPanel', 'FlowLayoutPanel', 'LayoutControl'}
@@ -52,7 +48,6 @@ class Designer(object):
         self.types, self.props, self.parent, self.cols, self.events, self.main = {}, {}, {}, {}, [], {}
         self.parent_line = {}
         self.summ = dict(re.findall(r'this\.(\w+)\.Summary\.AddRange\((.*?)\}\);', text, re.S))
-        self.has_count = 'SummaryItemType.Count' in text
         lines = text.split('\n')
         start = next((i for i, l in enumerate(lines) if 'void InitializeComponent' in l), 0)
         view = owner = None
@@ -339,10 +334,10 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
         if not ok:
             bad.append(d.line(n))
             notes.append('%s(%s→%s…)' % (n, t, p.split('|')[0]))
-    item('Control name prefix (controls.md#names)', bad, ', '.join(notes[:6]))
+    item('Control name prefix (controls.md)', bad, ', '.join(notes[:6]))
     item('No Designer default names (label17, gridColumn3 ...)', dflt)
 
-    for table, st, name in ((REQUIRED, FAIL, 'Required property lines (controls.md#designer-blocks)'),
+    for table, st, name in ((REQUIRED, FAIL, 'Required property lines (controls.md)'),
                             (USUAL, CHECK, 'Missing usual block property')):
         bad, notes = [], []
         for n in added:
@@ -390,7 +385,7 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
             notes.append('%s %s' % (n, '/'.join(miss) + (' explicit Font' if fonts else '')))
     item('Column Appearance (UseFont, centered header, no column Font)', bad, ', '.join(notes[:5]))
 
-    # User screens: QTY/AMT/UNP/WGT 879/885 use rpsSpin, UNIT/ACNT/STS 161/175 use rpscbo (DIV/EMP/MAN 70-77%)
+    # Numeric and code editors are required where settled; other code fields are reviewed.
     summ = d.summ
     reg = set(re.findall(r'this\.(\w+)', ' '.join(re.findall(r'RepositoryItems\.AddRange\((.*?)\}\);', raw, re.S))))
     att = {v[0].replace('this.', '') for p in d.props.values() for k, v in p.items() if k == 'ColumnEdit'}
@@ -439,15 +434,14 @@ def check_designer(raw, orig, sibs, defaults, proj_suffixes, proj_words=None):
             ': add Count "{0:#,##0}건" on the first non-editable column only for record grids when the same-role '
             'sibling has one; omit on aggregate/statistics grids or when the sibling has none')
     details('No Sum summary on QTY/AMT column', sum_chk, review=True,
-            suffix='. Check same-role sibling (user screens put Sum on 69% of QTY and 85% of AMT columns)')
+            suffix='. Check the same-role sibling.')
 
     old_ev = {e for e, _ in o.events} if o else set()
     item('No new event subscriptions in InitializeComponent (wire in constructor)', [ln for e, ln in d.events if e not in old_ev],
          ', '.join(e for e, _ in d.events if e not in old_ev)[:200])
 
     if o:
-        # Existing layout kept unless asked: listed for the report, never a failure (the user may have asked by
-        # picture or position, "2번꺼 넓혀줘", which no checker can read).
+        # Review layout changes; the checker cannot tell whether the user requested them.
         moved, crossed, resized = [], [], []
         groups = [g for g in o.types if g in d.types and re.search(r'Group|Panel|Tab', o.typ(g))]
 
