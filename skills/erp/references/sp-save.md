@@ -1,12 +1,12 @@
 # SAVE SP: skeleton, transaction, numbering, closing
 
-Header block: [sp-select](sp-select.md). Generic SAVE rules (fixed rules, kept variables, row states, validation): sql [save](../../sql/references/save.md).
+Header block: [sp-select](sp-select.md). Generic SAVE rules (fixed rules, sequences, paired rows, errors, debug SELECT, audit columns, kept variables, row states): sql [save](../../sql/references/save.md). Mode names: [profile](profile.md).
 
 The common objects (`SP_LOG_XML`, `SP_NEW_KEY`, `F_IS_CLOSED`, `F_SPLIT_KEY`, name functions) are listed in [profile](profile.md); in another database first check each exists with the same arguments, and change them only when asked.
 
 ## Skeleton: header + detail
 
-A single-table save keeps one side. Branch names are what the caller really sends (`m_EditState.ToString().ToUpper()`; enum names differ per project and screen).
+A single-table save keeps one side. Branch names are what the caller really sends.
 
 ```sql
 CREATE PROCEDURE [dbo].[sp_XX000100_SAVE]
@@ -39,7 +39,8 @@ BEGIN
         , DOCDT   VARCHAR(8)
     );
 
-    -- @TMPXX110T: same form (GBN, DOCNUM, SEQ, ITEMCD, QTY)
+    -- @TMPXX110T: GBN, DOCNUM, SEQ, ITEMCD, QTY plus ROWNO INT IDENTITY,
+    -- filled with an explicit column list because staging differs from the XML
 
     EXEC SP_XML_PREPAREDOCUMENT @DOC_ID OUTPUT, @XML;
 
@@ -54,13 +55,15 @@ BEGIN
     );
 
     EXEC SP_XML_REMOVEDOCUMENT @DOC_ID;
+    SET @DOC_ID = NULL;
 
     IF ISNULL(@XMLDETAIL, '') <> ''
     BEGIN
         -- parse '/ROOT/XX110T' into @TMPXX110T the same way
     END
 
-    -- checks for every mode, once
+    -- checks for every mode, once, before any write.
+    -- Illustrative block only: a stock-changing save needs all four closing blocks below.
     IF EXISTS (
                SELECT 1
                FROM @TMPXX100T A
@@ -82,7 +85,7 @@ BEGIN
     END
     ELSE IF @WORKTYPE IN ('NEW', 'EDIT')
     BEGIN
-        -- NEW/EDIT checks (rows with GBN <> 'DEL')
+        -- NEW/EDIT checks (rows with GBN <> 'DEL'), before either mode writes
 
         IF @WORKTYPE = 'NEW'
         BEGIN
@@ -100,29 +103,44 @@ BEGIN
             SELECT @DOCNUM = A.DOCNUM
             FROM @TMPXX100T A;
 
-            -- header UPDATE → detail GBN 'DEL' DELETE → detail 'MOD' UPDATE (MODIP = @USERIP)
+            -- header UPDATE; detail GBN = 'DEL' DELETE
+
+            UPDATE A
+            SET A.ITEMCD = B.ITEMCD
+              , A.QTY = B.QTY
+              , A.MODDT = GETDATE()
+              , A.MODEMPNO = @USERID
+              , A.MODIP = @USERIP
+            FROM XX110T A
+                    INNER JOIN @TMPXX110T B
+                            ON A.DOCNUM = B.DOCNUM
+                            AND A.SEQ = B.SEQ
+            WHERE A.ORGDIV = @ORGDIV
+              AND B.GBN = 'MOD';
         END
 
-        -- detail 'NEW' rows, once for NEW and EDIT
+        -- detail 'NEW' rows, once for NEW and EDIT, after the mode-specific writes
         INSERT INTO XX110T
         (
                ORGDIV    , DOCNUM   , SEQ
              , ITEMCD    , QTY      , REGDT
              , REGEMPNO  , REGIP
         )
-        SELECT @ORGDIV   , @DOCNUM  , ISNULL(B.MAXSEQ, 0) + ROW_NUMBER() OVER (ORDER BY A.SEQ)
+        SELECT @ORGDIV   , @DOCNUM  , ISNULL(B.MAXSEQ, 0) + ROW_NUMBER() OVER (ORDER BY A.ROWNO)
              , A.ITEMCD  , A.QTY    , GETDATE()
              , @USERID   , @USERIP
         FROM @TMPXX110T A
                 LEFT OUTER JOIN (
-                                 SELECT T.DOCNUM
+                                 SELECT T.ORGDIV
+                                      , T.DOCNUM
                                       , MAX(T.SEQ) AS MAXSEQ
                                  FROM XX110T T
                                  WHERE T.ORGDIV = @ORGDIV
                                    AND T.DOCNUM = @DOCNUM
-                                 GROUP BY T.DOCNUM
+                                 GROUP BY T.ORGDIV, T.DOCNUM
                                 ) B
-                                ON A.DOCNUM = B.DOCNUM
+                                ON B.ORGDIV = @ORGDIV
+                                AND B.DOCNUM = @DOCNUM
         WHERE A.GBN = 'NEW';
 
         SET @OUTPUT = @DOCNUM; -- the key the screen refocuses, built like KEYCODE
@@ -130,41 +148,40 @@ BEGIN
 END;
 ```
 
-| Item | Rule | Enf |
-| --- | --- | --- |
-| XML | path `/ROOT/<name>` = the screen's `dt.TableName`; row state = `GBN` attribute (`NEW`/`MOD`/`DEL`; `UNC` only if the screen sends Unchanged) | |
-| Staging | one table variable per XML named after its target, same columns and order as the `WITH` list, types from the real schema. `SELECT *` and an explicit column list are both fine, never a finding; list columns only when staging differs from the XML (extra `IDENTITY` `SEQ`, computed or renamed columns) | |
-| Detail key | the MAX join is key-only: in EDIT new detail rows carry the document number the screen copies in; in NEW the number has no rows yet, so `MAXSEQ` is 0. If the screen sends detail rows without it, join on the staging column that holds it | |
-| Errors | business checks `RAISERROR('…', 16, 1); RETURN;`; `16, 9` only for closing messages. Polite Korean sentences, usually ending `확인 후 진행바랍니다.` or `~할 수 없습니다.` | |
-| Result sets | no debug `SELECT * FROM @TMP…` or preview `SELECT`: the screen would read the wrong result set | c |
-| Audit columns | `MODIP = @USERIP`, never `@USERID` | c |
+| Case | Write | Not | Enf |
+| --- | --- | --- | --- |
+| Staging | one table variable per XML named after its target (`@TMPXX110T`), same columns and order as the `WITH` list, types from the real schema; with identical schemas `SELECT *` or an explicit list are both fine (never a finding) | `SELECT *` when staging differs from the XML (extra `IDENTITY`, computed or renamed columns): then an explicit mapped list is required | |
+| New detail order | new rows arrive with `SEQ` 0, so order them by a unique staging `IDENTITY` (`ROWNO`) | `ORDER BY A.SEQ` over new rows | |
+| MAX join | filtered to the document number the SP resolved (`@DOCNUM`), so details without that number still find the existing MAX | joining on a document number the XML may lack | ? (non-key ON filter) |
+| Error messages | polite Korean sentences, usually ending `확인 후 진행바랍니다.` or `~할 수 없습니다.` | | |
+| XML handle | `SET @DOC_ID = NULL;` after each release | | |
+
+OPEN: the error-path release of the XML handle under `SaveTrn` (no `CATCH` allowed there) has no settled owner; state it when you copy this skeleton.
 
 ## Transaction follows the caller
 
-Find the screen's call line before touching transaction code (`BEGIN TRAN`, `COMMIT`, `ROLLBACK`, `TRY/CATCH`, `THROW`, `XACT_ABORT`, `@STARTTRANCOUNT`).
+Find the screen's call line before touching transaction code (`BEGIN TRAN`, `COMMIT`, `ROLLBACK`, `TRY/CATCH`, `THROW`, `XACT_ABORT`, `@STARTTRANCOUNT`). What the SP keeps per caller: sql [save](../../sql/references/save.md) fixed rules.
 
-| Caller | SP transaction | `--caller` | Enf |
-| --- | --- | --- | --- |
-| `db.SaveTrn` (every new save) | none; remove an existing one | `trn` | c |
-| `db.SaveNoTrn` | keep the original `TRY`/`BEGIN TRANSACTION`/`COMMIT`/`CATCH ROLLBACK` | `plain` | c |
-| another SP, external system, or none found | keep; report which caller you looked for and where | `unknown` | ? |
+| Caller | `--caller` | Enf |
+| --- | --- | --- |
+| `db.SaveTrn` (every new save) | `trn` | c |
+| `db.SaveNoTrn` | `plain` | c only that some transaction token exists; inspect ownership, commit and rollback paths yourself |
+| another SP, external system, or none found (keep the SP's; report which caller you looked for and where) | `unknown` | ? |
 
 - Under `SaveTrn` an SP `ROLLBACK` also ends the caller's transaction (error 266). Under `SaveNoTrn` the SP transaction is the only protection: without it a failing write (truncation, NOT NULL, deadlock) leaves earlier writes behind, checks first or not.
-- On `SaveNoTrn`, report the call (file, line) and propose switching to `SaveTrn`, then dropping the SP transaction; only that switch waits for the user. A project can mix both; never infer from another screen.
+- On `SaveNoTrn`, report the call (file, line) and propose switching to `SaveTrn`, then dropping the SP transaction; only that switch waits for the user, other requested edits go ahead. A project can mix both; never infer from another screen.
 
 ## Null arguments
 
-An XML or optional argument the screen can leave `null` in any mode (check the caller; e.g. detail XML on delete) gets `= NULL`, else the call fails "not supplied" ([framework](framework.md)). That is enough: `SP_XML_PREPAREDOCUMENT` accepts NULL and `OPENXML` returns no rows. The rollback test omits it too (sql [verify-save](../../sql/references/verify-save.md)).
+An XML or optional argument the screen can leave `null` in any mode (check the caller; e.g. detail XML on delete) gets `= NULL`, else the call fails "not supplied" ([framework](framework.md)). That is enough: `SP_XML_PREPAREDOCUMENT` accepts NULL and `OPENXML` returns no rows.
 
 ## Numbering
 
 | Case | Write | Not | Enf |
 | --- | --- | --- | --- |
 | Header number | `EXEC SP_NEW_KEY @ORGDIV, '<table kind>', @DOCDT, @NEWSEQ OUTPUT;` (base date `YYYYMMDD`; variables, since EXEC takes no expressions; table kind as in the existing SAVE of the same business), then the number as in the skeleton | writing the numbering table (`SY100T`), also not to remove a loop | c |
-| Several numbers in one save | a small loop holding only the numbering `EXEC` and the statement recording the number into staging; real writes set-based outside it; say why the loop stays | writes inside the loop (a loop without the numbering call fails) | ? |
-| Detail sequence | inside each `INSERT … SELECT`: `ISNULL(B.MAXSEQ, 0) + ROW_NUMBER() OVER (ORDER BY A.SEQ)` over a `LEFT OUTER JOIN` MAX derived table, MAX column `MAX<col>` (`MAXSEQ`, `MAXSEQ2`); several parents in one XML: `PARTITION BY A.<parent key>` | `CROSS JOIN (SELECT MAX(…))`; `SELECT @SEQ = MAX(…)` | c |
-| Where it is computed | in the INSERT | a staging `UPDATE` beforehand; the screen | |
-| Two tables sharing a sequence | staging has a unique sort key (XML `SEQ`, staging `IDENTITY`): both INSERTs use the same expression and `ORDER BY` that key; otherwise the second INSERT reads the rows the first wrote, by business key | ordering by a non-unique expression | |
+| Several numbers in one save | a small loop holding only the numbering `EXEC` and the statement recording the number into staging; real writes set-based outside it; say in the answer why the loop stays | writes or `SELECT TOP 1 @var` inside the loop | c for `WHILE`/cursor; any occurrence of the configured numbering name turns loops into ?, so inspect the loop body yourself |
+| Detail sequence | MAX column `MAX<col>` (`MAXSEQ`, `MAXSEQ2`); several parents in one XML: `PARTITION BY A.<parent key>` | | |
 
 ## Closing check
 

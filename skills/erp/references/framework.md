@@ -1,6 +1,6 @@
 # Framework library: binding, XML, DB calls
 
-The example library's behaviour; in a real project confirm overloads and calls in its framework source (the base form shows the `ui`, `code`, `db` objects it provides). Project-only differences: `<profile>/projects/<PROJECT>.md`.
+The example library's behaviour; in a real project confirm overloads and calls in its framework source: panel mapping in `DevFunction` (`RowToPanel`, `PanelToTable`, `MakeDataRow`), XML in `DataUtil` (`TableToXml`), parameters and save calls in `DbParameter`/`DBConnect`, combo binding in `SystemCode`; the base form shows the `ui`, `code`, `db` objects it provides. Map these example names locally. Project-only differences: `<profile>/projects/<PROJECT>.md`.
 
 | Task | Behaviour |
 | --- | --- |
@@ -14,5 +14,3 @@ The example library's behaviour; in a real project confirm overloads and calls i
 | Null argument | `new DbParameter("@X", null)` carries `null`, not `DBNull`; ADO.NET does not send it, so an argument without a default fails "expects parameter … which was not supplied" |
 | Save call | `SaveTrn` begins and commits (or rolls back) a transaction on the connection, sets Output sizes to 8000, writes Output values back to `DbParameter.Value`, returns the last one as string. `SaveNoTrn` has no transaction and writes no Output back: read `.parm.Value` |
 | Code combos | `code.Bind(id, …)` and `BindByOrg(id, orgdiv, …)` share the CODE/NAME path, without site filter, when the id is in the common code list; other ids go through `GetCode(id)` / `GetorgdivCode(id, orgdiv)` |
-
-A SAVE that reads `GBN` is compared down to row states and real XML attributes ([contract](contract.md)).

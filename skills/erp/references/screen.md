@@ -1,37 +1,103 @@
 # Screen skeleton and save flow
 
-Names are the example profile's ([profile](profile.md)); real ones come from same-role siblings. Steps inside each handler: [behaviors](behaviors.md). Logic on an existing screen: csharp [screen](../../csharp/references/screen.md).
+Real names come from same-role siblings. Steps inside each handler: [behaviors](behaviors.md). Logic on an existing screen: csharp [screen](../../csharp/references/screen.md).
 
 ## Shape
 
-- Edit-mode names come from the target base form's enum; `m_EditState.ToString().ToUpper()` is the SAVE SP's `@WORKTYPE`, so the SP branches use the same names. Examples here and in [sp-save](sp-save.md) use `Default`/`New`/`Edit`/`Delete`.
-- Member order: `enum SelectType` (its members are the SELECT SP's `@WORKTYPE` values) → fields → constructor (`InitializeComponent()`, then every `+=`: Load, the toolbar commands, grid and button events; csharp [coding-style](../../csharp/references/coding-style.md)) → Load → commands (Search, New, Edit, Clear, Save, Delete) → grid events → `QuerySP` → `CallSaveProcedure`.
+- The example edit modes are `Default`/`New`/`Edit`/`Delete`, matching the [sp-save](sp-save.md) branches ([mode mapping](profile.md)).
+- Member order: `enum SelectType` → fields → constructor → Load → commands (Search, New, Edit, Clear, Save, Delete) → grid events → `QuerySP` → `CallSaveProcedure`.
 
 ```csharp
-private DataSet QuerySP(SelectType _selectType, string strKeycode = null)
+public XX000100()
 {
-    try
+    InitializeComponent();
+    this.Load += XX000100_Load;
+    this.SearchCommand += XX000100_SearchCommand;
+    this.NewCommand += XX000100_NewCommand;
+    this.EditCommand += XX000100_EditCommand;
+    this.SaveCommand += XX000100_SaveCommand;
+    this.ClearCommand += XX000100_ClearCommand;
+    this.DeleteCommand += XX000100_DeleteCommand;
+
+    gvwList.FocusedRowChanged += GvwList_FocusedRowChanged;
+    btnADD.Click += BtnADD_Click;
+}
+
+private void XX000100_SearchCommand(object sender, SearchCommandEventArgs e)
+{
+    if (!(m_EditState == EditMode.Default))
     {
-        return db.GetDataSetFromSP("sp_XX000100_SELECT"
-                , new DbParameter("@WORKTYPE", _selectType.ToString())
-                , new DbParameter("@ORGDIV", userInfo.Orgdiv)
-                , new DbParameter("@FRDT", ymdFRDT.YYYYMMDD())
-                , new DbParameter("@TODT", ymdTODT.YYYYMMDD())
-                , new DbParameter("@DOCNUM", strKeycode)
-                );
+        return;
     }
-    catch (Exception ee)
+
+    ui.ProtectControls(pnMaster, true);
+    ui.ProtectControls(grpDetail, true);
+    ui.InitControl(grpMaster);
+    dtMaster = null;
+
+    DataSet ds = QuerySP(SelectType.HEADER, strKeycode);
+    if (ds == null || ds.Tables.Count == 0 || ds.Tables[0].Rows.Count == 0)
     {
-        MsgError(ee.Message);
+        return;
     }
-    return null;
+
+    dtMaster = ds.Tables[0];
+    ui.RowToPanel(dtMaster.Rows[0], pnMaster);
+
+    ds = QuerySP(SelectType.DETAIL, strKeycode);
+    if (ds == null || ds.Tables.Count == 0)
+    {
+        return;
+    }
+
+    grdDetail.DataSource = ds.Tables[0];
+    gvwDetail.BestFitColumns();
+}
+
+private void XX000100_SaveCommand(object sender, SaveCommandEventArgs e)
+{
+    if (!(m_EditState == EditMode.Edit || m_EditState == EditMode.New))
+    {
+        return;
+    }
+
+    if (MsgYesNo("정말로 선택한 데이터를 저장하시겠습니까?") != DialogResult.Yes)
+    {
+        return;
+    }
+
+    if (CallSaveProcedure() == true)
+    {
+        Msg("정상처리되었습니다.");
+        RunCommand(Cmd.Search);
+    }
+}
+
+private void BtnADD_Click(object sender, EventArgs e)
+{
+    if (m_EditState != EditMode.Edit && m_EditState != EditMode.New)
+    {
+        return;
+    }
+
+    DataTable dtDetail = grdDetail.DataSource as DataTable;
+    if (dtDetail == null)
+    {
+        return;
+    }
+
+    DataRow drNew = dtDetail.NewRow();
+    drNew["DOCNUM"] = strKeycode;
+    drNew["SEQ"] = 0;
+    drNew["QTY"] = 1; // example default
+    dtDetail.Rows.Add(drNew);
 }
 
 private bool CallSaveProcedure()
 {
     try
     {
-        if (m_EditState == EditMode.Default)
+        if (m_EditState == EditMode.Default || dtMaster == null)
         {
             return false;
         }
@@ -42,13 +108,14 @@ private bool CallSaveProcedure()
             return false;
         }
 
-        dtDetail.TableName = "DOC_DETAIL";
+        dtDetail.TableName = "XX110T";
         string strXmlDetail = DataUtil.TableToXml(dtDetail, DataRowState.Added | DataRowState.Modified | DataRowState.Deleted);
 
         DataTable dtHeader = ui.PanelToTable(DevFunction.MasterDataRowState.New, dtMaster.Clone(), grpMaster);
-        dtHeader.TableName = "DOC_HEADER";
+        dtHeader.TableName = "XX100T";
         string strXml = DataUtil.TableToXml(dtHeader, DataRowState.Added | DataRowState.Modified | DataRowState.Deleted);
 
+        DbParameter dbOutput = new DbParameter("@OUTPUT", ParameterDirection.Output, DbType.String, 20);
         db.SaveTrn("sp_XX000100_SAVE"
                 , new DbParameter("@WORKTYPE", m_EditState.ToString().ToUpper())
                 , new DbParameter("@ORGDIV", userInfo.Orgdiv)
@@ -56,8 +123,10 @@ private bool CallSaveProcedure()
                 , new DbParameter("@USERIP", ui.GetUserPCData())
                 , new DbParameter("@XML", strXml)
                 , new DbParameter("@XMLDETAIL", strXmlDetail)
+                , dbOutput
                 );
 
+        strKeycode = dbOutput.Value?.ToString() ?? string.Empty;
         m_EditState = EditMode.Default;
         return true;
     }
@@ -69,28 +138,29 @@ private bool CallSaveProcedure()
 }
 ```
 
-- Header panel: Search sets `Default`, protects panel and detail, `InitControl`s the panel, queries `HEADER` and shows its one row with `ui.RowToPanel(dtMaster.Rows[0], pnMaster)`, then queries `DETAIL` into the grid. `ui.PanelToTable` turns the panel back into a one-row table with the queried schema (some projects clone inside, so the original table may be passed); only columns whose control `BindingField` equals the column get a value, so assign the others in code if the SP reads them.
-- Detail grid: its table goes to XML as is; added, modified and deleted rows travel together and the SP splits them by `GBN`. A new row is `NewRow()` → assign → `Rows.Add()`, copying only the header keys the detail needs; `SEQ` stays 0 because the SP numbers it.
-- List screen saving its own rows: `TableName` set, `TableToXml(dt, DataRowState.Deleted)` in delete mode, else `Modified`; empty XML returns `false`.
-- Each `TableName` equals the SP's `OPENXML` path `/ROOT/<TableName>`.
+- `QuerySP(SelectType _selectType, string strKeycode = null)` wraps `db.GetDataSetFromSP("sp_XX000100_SELECT", …)` in `try`/`catch (Exception ee) { MsgError(ee.Message); }` and returns `null` on failure. Every mode it calls (`HEADER` too) needs a branch in the SELECT SP ([sp-select](sp-select.md)).
+- Before `Tables[n]` require a non-null `DataSet` with more than n tables; before `Rows[0]` require a row. Clear `dtMaster` before querying a header, so a failed query never saves against the previous header.
+- Header: `PanelToTable` returns a one-row table with the queried header schema; clone only a loaded header (a new header takes the sibling's empty schema). Some projects clone inside, so the original table may be passed. Columns without a bound control stay empty: assign them in code if the SP reads them.
+- Detail: the grid's table goes to XML as is; added, modified and deleted rows travel together and the SP splits them by `GBN`. Copy only the header keys the detail needs; `SEQ` stays 0 because the SP numbers new rows.
+- List screen saving its own rows: `TableToXml(dt, DataRowState.Deleted)` in delete mode, else `Modified`; empty XML returns `false`.
 
 ## Saving rules
 
-| Case | Write | Not |
-| --- | --- | --- |
-| Save call | `db.SaveTrn`; existing `SaveNoTrn` saves: [sp-save](sp-save.md) | transaction code in the screen; `SaveNoTrn` for a new save |
-| Rows to send | the row-state argument of `TableToXml` | comparing original values column by column |
-| Arguments | `@USERID` = `userInfo.UserId`, `@USERIP` = `ui.GetUserPCData()` (keep `userInfo.UserIP` where used); one `DbParameter` per line, leading commas, SP order, `);` alone | |
-| Dates | `SetToDay(n)` to initialise, `YYYYMMDD()` for SP arguments | `DateTime.Today` into a date control |
-| Queries | `QuerySP(SelectType, string key)`; result tables in SP order | `DataRow` arguments; invented flags or signatures (`isBindingList`) instead of the sibling's (`isFlagRowChanged`) |
-| Saves | `CallSaveProcedure()` returns `bool`; success message and re-query in the caller | |
-| Exceptions | `catch (Exception ee)` → `MsgError(ee.Message)` or the screen's `ShowExcetion(ee)` | empty `catch {}` |
-| Existing screen | keep its save call, edit mode, `TableName`, row states, result-table order | |
+| Case | Write | Not | Enf |
+| --- | --- | --- | --- |
+| Save call | `db.SaveTrn`; existing `SaveNoTrn` saves: [sp-save](sp-save.md) | transaction code in the screen; `SaveNoTrn` for a new save | |
+| Rows to send | the row-state argument of `TableToXml` | comparing original values column by column | |
+| Arguments | `@USERID` = `userInfo.UserId`, `@USERIP` = `ui.GetUserPCData()` (keep `userInfo.UserIP` where used); one `DbParameter` per line, leading commas, SP order, `);` alone | | |
+| Date controls | `SetToDay(n)` | `DateTime.Today` | |
+| Queries | `QuerySP(SelectType, string key)`; result tables in SP order | `DataRow` arguments; invented flags or signatures (`isBindingList`) instead of the sibling's (`isFlagRowChanged`) | |
+| Saves | `CallSaveProcedure()` returns `bool`; success message and re-query only when it returns `true` | success message after a failed save | |
+| Exceptions | `catch (Exception ee)` → `MsgError(ee.Message)` or the screen's `ShowExcetion(ee)` | empty `catch {}` | |
+| Existing screen | keep its save call, edit mode, `TableName`, row states, result-table order | | |
 
 ## Button actions and business checks
 
-- Keep distinct action handlers (approve, finish …) unless asked to combine them. Confirm once, pass the action as `@WORKTYPE` and let its own SP branch set fixed codes, times and amounts, never the new-row branch. Normal saves keep the project's edit mode.
-- Selection and edit-mode checks stay on the screen. Required business rules (status, missing values, valid master codes, counts) live once in the SAVE SP before its writes, `RAISERROR` naming the affected codes. Invent no checks. On a recheck compare every screen warning with the SP; remove duplicates only within the task's scope.
+- Keep distinct action handlers (approve, finish …) unless asked to combine them. Confirm once, pass the action as `@WORKTYPE` and let its own SP branch set fixed codes, times and amounts, never the new-row branch.
+- Selection and edit-mode checks stay on the screen. Required business rules (status, missing values, valid master codes, counts) live once in the SAVE SP before its writes, `RAISERROR` naming the affected codes. On a recheck compare every screen warning with the SP; remove duplicates only within the task's scope.
 
 ## Upload templates
 

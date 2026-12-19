@@ -18,9 +18,9 @@ Framework controls, sizes, prefixes, blocks: erp [controls](../../erp/references
 - Missing template fields: check inputs and columns; explain keys kept for links. Hide and tuck: `Visible = false`, reduced bounds inside the layout. Compare latest saved positions, sizes, visibility before regenerating.
 
 ## Layout
-- Copy the sibling's `Controls.Add` hierarchy; adjacent groups share a parent. Add fill area, splitter, docked area; the splitter docks to the docked side; a higher index docks farther out.
+- Inspect the sibling's `Controls.Add` hierarchy. Add fill area, splitter, docked area; the splitter docks to the docked side; verify the final child indices after docking (a higher index docks farther out).
 - Adjacent buttons consecutive, no spacer, same size. Fixed-row inputs and buttons align by Y and height, not docking. Name wider than code, unrelated controls unmoved.
-- Measure in screenshot pixels unless scaling is known, with the font in effect after `Load`/`Shown`, on the longest value, with indicators, selectors, columns, scrollbar. Bounds and overlaps by coordinates, `TextRenderer.MeasureText` or an offscreen control; never show a form that may open windows or dialogs without permission.
+- Measure in screenshot pixels unless scaling is known, with the font in effect after `Load`/`Shown`, on the longest value, with indicators, selectors, columns, scrollbar. Bounds and overlaps by coordinates, `TextRenderer.MeasureText` or an offscreen control; never instantiate or show a form that may open windows or dialogs without permission.
 - Check room for buttons, `TabIndex`, container order, totals and counts and their positions, group footers, merging, EvenRow, real bindings of `colList_`/`colDetail_`/`col<TABLE>_`. Values rewritten after query or resize: [screen](screen.md).
 
 ## Structure

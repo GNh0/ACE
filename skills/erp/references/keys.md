@@ -1,6 +1,6 @@
 # Composite document keys
 
-When an existing screen depends on another name or form, keep the screen's.
+When an existing screen depends on another name or form (`GridRowIndex`, `Contains` on `PURKEY`/`ORDKEY`/`PORKEY`/`REQKEY`, `@KEYCODE`), keep the screen's.
 
 ## Families
 
@@ -15,17 +15,16 @@ A family can differ per project (`PURNUM` may already be `PURDT-seq`, with detai
 
 ## Build and name
 
-| Case | Write | Not |
-| --- | --- | --- |
-| Joining parts | `A.RECDT + '-' + CONVERT(VARCHAR(10), A.SEQ1) AS PRODNUM` | `CAST`, `FORMAT`, `CONCAT`, spaces, zero padding (numbering only), `CONVERT(VARCHAR, …)` without length |
-| Parts | returned as columns too; a detail key has every detail part, in the parts and order the screen compares (`strPURs.Contains(PURKEY)`) and same-output siblings use | fewer parts than the row's level |
-| Optional referenced number | `(CASE WHEN ISNULL(A.ORDNUM, '') = '' THEN '' ELSE A.ORDNUM + '-' + CONVERT(VARCHAR(10), A.ORDSEQ) END) AS ORDNUMS` | wrapping the row's own key |
-| Non-document grouping key | `A.CUSTCD + '\|' + A.AMTUNIT AS KEYCODE` | parts with no separator |
-| Row's own key | `KEYCODE` (header list: header parts; detail list: all detail parts) | new `<FAMILY>KEY` names |
-| Referenced document number | `<FAMILY>NUMS` (`ORDNUMS`, `PURNUMS`, `REQNUMS`) beside `KEYCODE` | one expression under two names (`PORKEY` and `ORDNUMS`) |
-| Header and detail key in one result | header by family (`PRODNUM` = `RECDT-SEQ1`), detail `KEYCODE` | |
-| Names a screen uses (`GridRowIndex`, `Contains` on `PURKEY`/`ORDKEY`/`PORKEY`/`REQKEY`, `@KEYCODE`) | keep them | |
-| SAVE refocus key | `@OUTPUT` with the same expression | |
+| Case | Write | Not | Enf |
+| --- | --- | --- | --- |
+| Joining document parts | `'-'` only: `A.RECDT + '-' + CONVERT(VARCHAR(10), A.SEQ1) AS PRODNUM` | another separator; `CAST`, `FORMAT`, `CONCAT`, spaces, zero padding (numbering only), `CONVERT(VARCHAR, …)` without length | |
+| Parts | returned as columns too; a detail key has every detail part, in the parts and order the screen compares (`strPURs.Contains(PURKEY)`) and same-output siblings use | fewer parts than the row's level | |
+| Optional referenced number | `(CASE WHEN ISNULL(A.ORDNUM, '') = '' THEN '' ELSE A.ORDNUM + '-' + CONVERT(VARCHAR(10), A.ORDSEQ) END) AS ORDNUMS` | wrapping the row's own key | |
+| Non-document grouping key | `'\|'` only: `A.CUSTCD + '\|' + A.AMTUNIT AS KEYCODE` | `'\|'` in document keys; parts with no separator | |
+| Row's own key | `KEYCODE` (header list: header parts; detail list: all detail parts) | new `<FAMILY>KEY` names | |
+| Referenced document number | `<FAMILY>NUMS` (`ORDNUMS`, `PURNUMS`, `REQNUMS`) beside `KEYCODE` | one expression under two names (`PORKEY` and `ORDNUMS`) | |
+| Header and detail key in one result | header by family (`PRODNUM` = `RECDT-SEQ1`), detail `KEYCODE` | | |
+| SAVE refocus key | `@OUTPUT` with the same expression | | |
 
 ## Split
 
@@ -56,7 +55,7 @@ WHERE A.ORGDIV = @ORGDIV
 
 ## Grid and screen
 
-- The combined key is the visible column with a business caption (입고번호, 발주번호, 수주번호, 관리번호): `Caption`, `FieldName = "KEYCODE"`, `Visible = true`, `VisibleIndex`. Part columns exist in the view with no `Visible`/`VisibleIndex` lines (not `Visible = false`) and `Caption` = `FieldName`. Some grids use the key only as a hidden row id or show a line number: follow the sibling. A detail line number (`SEQ2`, `PURSEQ2`) may show as "순번". Columns are `col<grid>_<FIELD>`.
-- Pass the focused row's `dr["KEYCODE"]` as a `string` to `@KEYCODE` (`QuerySP(SelectType.DETAIL, dr["KEYCODE"].ToString())`, then check the `DataSet` for null and no tables before `Tables[0]`); after a save refocus with `ui.GridRowIndex(grd, "KEYCODE", strFindKey)` from `@OUTPUT`.
+- The combined key is the visible column with a business caption (입고번호, 발주번호, 수주번호, 관리번호): `Caption`, `FieldName = "KEYCODE"`, `Visible = true`, `VisibleIndex`. Part columns exist in the view with no `Visible`/`VisibleIndex` lines (not `Visible = false`) and `Caption` = `FieldName`. Some grids use the key only as a hidden row id or show a line number: follow the sibling. A detail line number (`SEQ2`, `PURSEQ2`) may show as "순번".
+- Pass the focused row's `dr["KEYCODE"]` as a `string` to `@KEYCODE` (`QuerySP(SelectType.DETAIL, dr["KEYCODE"].ToString())`, then check the `DataSet` for null and no tables before `Tables[0]`); after a save refocus from `@OUTPUT` as in [behaviors](behaviors.md) (key after save).
 - A row copied to another grid takes the parts and the combined key.
 - Never split a key in C# (`Split('-')`); the SP splits it.

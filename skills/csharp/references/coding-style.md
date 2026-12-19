@@ -1,9 +1,11 @@
 # C# code-behind
 
 ## Syntax
-- 4 spaces, braces on own lines; a one-statement body braced or on the guard's line (`if (m_EditState != EditMode.Default) return;`). Keep else-if and early-return structure.
+- 4 spaces; multi-statement blocks have braces on their own lines. A single-statement body may be braced or unbraced, on the guard's line or the next (`if (m_EditState != EditMode.Default) return;`). Keep else-if and early-return structure.
 - Explicit `DataTable`/`DataRow`/`DataSet`/primitive types; keep get blocks, explicit assignments, switch branches. Locals `str`/`dt`/`dr`/`ds` + the screen's habits.
 - `TryParse` success and value in separate `if`s; display strings interpolated; SQL/XML/key formats and external identifiers kept; action `Tag`s and `case`s uppercase; leading commas in multi-line arguments and enums; date inputs `ymd` + field.
+
+Bound-table-only getter (when an empty schema is needed, use the framework getter, erp [behaviors](../../erp/references/behaviors.md)):
 
 ```csharp
 DataTable dtList
@@ -16,13 +18,13 @@ DataTable dtList
 ```
 
 ## Dependencies
-- New type: compare the assembly and version a working sibling uses with the target `.csproj`; add the reference with the `using` when in scope, else flag it. A static pass proves no compilation.
+- New type: compare the assembly and version a working sibling uses with the target `.csproj` reference and its resolved HintPath; add the reference with the `using` when in scope, else flag it.
 - Native DLL bitness: compare deployed path, deployment manifest, machine type with the running process (not build output); propose replacing only the mismatched binary where deployment allows; never embed it or change source.
 
 ## Events
 - Subscribe in the constructor after `InitializeComponent()` (erp [screen](../../erp/references/screen.md)); leave Designer subscriptions unless asked. Never twice: Designer and constructor, dynamic removal, repository `ButtonClick` + grid `RowCellClick` on one popup.
-- Form events in the skeleton's order, only needed ones (`Shown`, `PrintCommand` too). Names: `GvwList_FocusedRowChanged` (control, capitalized, `_` event); form `<screen ID>_<event>`.
-- A `FocusedRowChanged` edit guard precedes the `FocusedRowHandle < 0` return (filter row).
+- Form events in the sibling constructor's exact subscription order, only needed ones (`Shown`, `PrintCommand` too when present). Names: `GvwList_FocusedRowChanged` (control, capitalized, `_` event); form `<screen ID>_<event>`.
+- A movement guard (no row change while editing) goes before every early return that could bypass it, including `FocusedRowChanged`'s `FocusedRowHandle < 0` return (filter row).
 - Existing query/save calls: arguments, returns, failure/cancel, init/protect/re-query; shared handlers and helpers as they really behave.
 
 ## Rows and APIs
@@ -51,7 +53,6 @@ dtList.Rows.Add(drNew);
 | Row numbers | the SAVE SP | MAX+1 in the screen | |
 | SP key | `EditValue` or a key control | a `Tag` | |
 | Helpers, save checks | existing boundaries and UI/XML/SP checks; propose limits | a helper for brevity; unasked blocks or confirmations | |
-| Enter NEW/EDIT | loaded header, detail, schema | a re-query | |
 | New detail row | fields XML/SP needs | all header values | |
 
 Checks judge added lines (with `--original`); siblings do not change it. Framework APIs: erp [behaviors](../../erp/references/behaviors.md).

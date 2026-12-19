@@ -1,6 +1,6 @@
 # Controls: choice, size, names, Designer blocks
 
-Names and sizes are the example profile's; real defaults are in `<profile>/designer.json` ([profile](profile.md)). General rules: csharp [designer](../../csharp/references/designer.md); grid, column and repository names and blocks: csharp [grid](../../csharp/references/grid.md).
+General rules: csharp [designer](../../csharp/references/designer.md); grid, column and repository names and blocks: csharp [grid](../../csharp/references/grid.md).
 
 ## Control per role
 
@@ -11,19 +11,20 @@ Role: control `prefix` constructor size. Label: `uxLabel` `lbl` 100×25 · one-l
 | Case | Write | Not | Enf |
 | --- | --- | --- | --- |
 | New control width | width of same-kind controls in the same row or column of that screen (pass it as `--sibling`); the profile default only when none is nearby | a width matching neither | ? |
-| Several new labels and inputs | each kind keeps its own width | one common shrunk width | c |
+| Several new labels and inputs | each kind keeps its own width | one common shrunk width | c when at least three new controls, a label and an input among them, share a width below their default; otherwise judged |
 | Labels | `HAlignment = Far`, `VAlignment = Center`, `AutoSizeMode = None`; existing labels keep their alignment | other values | c |
 | Height of labels and one-line inputs | 25, `MaximumSize`/`MinimumSize` heights 25 where the block has them; other heights only on request | | ? |
 | Font, skin | as the same kind of control on that screen | | |
-| Position | each input right of its label | overlapping controls in one parent | c |
+| Overlap | | overlapping controls in one parent | c (for controls with known bounds) |
+| Position | each input right of its label | | |
 
 ## Names
 
-Prefixes as in the role list, checked from `designer.json` (c). Bound-field names, no default names: csharp [designer](../../csharp/references/designer.md).
+Prefixes as in the role list, checked from `designer.json` (c). Bound-field names: csharp [designer](../../csharp/references/designer.md).
 
 ## Designer blocks
 
-Write every line of the block the target library has and change only `<…>`; add no other property line. The profile's required lines (c) and no event `+=` in `InitializeComponent` (c).
+Write every line of the block the target library has and change only `<…>`. Add no property overriding a constructor default (height, font, alignment, Enter-move) unless a requirement needs it and the target library supports it. Lines listed as required in the active profile's `designer.json` are c; the others, button lines included, verify yourself.
 
 ```csharp
 this.lbl<FIELD>.Appearance.Font = new System.Drawing.Font("Pretendard GOV Variable", 10F);
@@ -63,12 +64,12 @@ this.txt<FIELD>.Size = new System.Drawing.Size(<W>, 25);
 this.txt<FIELD>.TabIndex = <N>;
 ```
 
-`BindingField` = the result column for `RowToPanel`/`PanelToTable`; `_isKey = true` only on key controls (locked in edit mode). Other inputs = the text block plus (combo button = `Properties.Buttons.AddRange(…EditorButton(…ButtonPredefines.Combo)})`):
+`_isKey = true` only on key controls (locked in edit mode). Other inputs = the text block plus (combo button = `Properties.Buttons.AddRange(…EditorButton(…ButtonPredefines.Combo)})`):
 
-- `uxLookUpEdit`: combo button (c); `isUseCode = false`, `MainCode = "<code group>"`, `UseOrgdiv = false` (`true` per site); `Properties.DisplayMember = "NAME"`, `ValueMember = "CODE"`, `NullText = ""`, `PopupWidth = 227`, `TextEditStyle = Standard`. `MainCode` fills the list; other lists bind in code with `code.Bind`/`BindByOrg`.
-- `uxDateEdit`: no `BindingField`; `EditValue = null`; `Margin(2, 3, 2, 3)`, `MaximumSize(57343, 25)`; `Properties.Appearance.Options.UseTextOptions = true` + `HAlignment = Center`; combo button on `Properties` and `Properties.CalendarTimeProperties` (c); `Properties.Mask.MaskType = DateTimeAdvancingCaret`; `Size(105, 25)`; first value in Load by `SetToDay(n)`.
+- `uxLookUpEdit`: combo button; `isUseCode = false`, `MainCode = "<code group>"`, `UseOrgdiv = false` (`true` per site); `Properties.DisplayMember = "NAME"`, `ValueMember = "CODE"`, `NullText = ""`, `PopupWidth = 227`, `TextEditStyle = Standard`. `MainCode` fills the list; other lists bind in code with `code.Bind`/`BindByOrg`.
+- `uxDateEdit`: no `BindingField`; `EditValue = null`; `Margin(2, 3, 2, 3)`, `MaximumSize(57343, 25)`; `Properties.Appearance.Options.UseTextOptions = true` + `HAlignment = Center`; combo button on `Properties` and `Properties.CalendarTimeProperties`; `Properties.Mask.MaskType = DateTimeAdvancingCaret`; `Size(105, 25)`; first value in Load by `SetToDay(n)`.
 - `uxSpinEdit`: `_isAllowBlank = true`, `isEnterBlock = true`, `_isPecentType = false` only if the target library's control has it; `Properties.AllowMouseWheel = false`; combo button; `DisplayFormat.FormatType`/`EditFormat.FormatType = Numeric`; `FormatString` (`N0` …) only on request.
-- `uxButtonEdit`: its button line (c).
+- `uxButtonEdit`: its button line.
 - `uxCheckEdit`: `_isAllowBlank = true`, `Properties.Caption`, `NullStyle = Unchecked`, `ValueChecked = "Y"`, `ValueUnchecked = "N"` (strings, never `true`/`1`); no Location, Margin, Maximum/MinimumSize or AutoHeight lines; `Size(<W>, 20)`.
 
 ## Containers
