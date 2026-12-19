@@ -84,6 +84,16 @@ class DirectDbTests(unittest.TestCase):
             self.cfg.write_text(json.dumps(cfg), encoding='utf-8')
             self.assertEqual(hints.direct_dbs(), [] if protected == ['mssql_'] else ['DEV_SALES'])
 
+    def test_unrelated_missing_server_is_tolerated_only_for_hints(self):
+        import ace_db_guard as guard
+        registry = dict(CONNS, OLD={'database': 'OLD'}, BROKEN=None)
+        (self.hub / 'connections.json').write_text(json.dumps({'connections': registry}), encoding='utf-8')
+        self.cfg.write_text(json.dumps({'protected_db': ['LIVE_SALES'], 'direct_db': list(CONNS)}), encoding='utf-8')
+        self.assertEqual(hints.direct_dbs(), ['DEV_SALES'])
+        with mock.patch.object(guard, 'HUB_DIR', self.hub), mock.patch.object(guard, 'CONFIG', self.cfg):
+            self.assertEqual(guard.decide({'tool_name': 'mcp__mssql_LIVE_SALES__run_sql',
+                                          'tool_input': {'query': 'DELETE FROM SY100T'}}), guard.BAD_CONFIG)
+
     def test_rename_move_and_remove_keep_the_list_true(self):
         self.run_cmd('direct', 'DEV_SALES')
         self.run_cmd('rename', 'DEV_SALES', 'DEV_ORDERS')

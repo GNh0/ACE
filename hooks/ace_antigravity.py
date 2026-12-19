@@ -148,10 +148,6 @@ def remember_whole_write(event, data=None):
         save(event, state)
 
 
-def final_text(event):
-    return replies(event)[0]
-
-
 def replies(event):
     """The final reply excludes tool steps; earlier steps can contain the contract."""
     from ace_hints import tail_records

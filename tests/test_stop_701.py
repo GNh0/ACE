@@ -57,6 +57,19 @@ class TaskTypeTests(Base):
             self.assertTrue(stop.judge(turn))
             self.assertEqual((read.call_count, diff.call_count), (2, 2))
 
+    def test_profile_is_read_once_per_judge(self):
+        def check(turn):
+            stop.is_framework(turn.writes)
+            stop.is_framework(turn.writes)
+            return []
+        turn = self.turn('fixture.cs', 'int x;', skills=())
+        (self.dir / 'profile.json').write_text('{}', encoding='utf-8')
+        with patch.dict('os.environ', ACE_PROFILE_DIR=str(self.dir)), patch.object(stop, 'analyze', check), \
+                patch('json.load', wraps=json.load) as load:
+            for count in (1, 2):
+                stop.judge(turn)
+                self.assertEqual(load.call_count, count)
+
     def test_the_request_never_decides_the_type(self):
         w = self.write()
         turn = hosts.Turn()

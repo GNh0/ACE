@@ -2,8 +2,7 @@
 import sys
 import ace_io
 
-if __name__ == '__main__' and ace_io.disabled():
-    sys.exit(0)
+ace_io.exit_if_off(__name__)
 
 import json
 import re
@@ -26,12 +25,12 @@ def direct_dbs():
         with open(os.environ.get('ACE_CONFIG') or os.path.join(ace, 'config.json'), encoding='utf-8-sig') as f:
             cfg = json.load(f)
         direct = cfg.get('direct_db')
-        if not isinstance(direct, list) or not direct:
+        if not isinstance(direct, (list, dict)) or not direct:
             return []
         import ace_db_guard as guard
         keys = guard.protected_keys(cfg)
-        conns, aliases = guard.registry(os.environ.get('ACE_DBHUB_DIR') or os.path.join(ace, 'dbhub'))
-        return [n for n in direct if isinstance(n, str) and n in conns
+        conns, aliases = guard.registry(os.environ.get('ACE_DBHUB_DIR') or os.path.join(ace, 'dbhub'), strict=False)
+        return [n for n in direct if isinstance(n, str) and n in conns and n.casefold() in aliases
                 and not any(guard.protected_hits(keys, guard.Target(alias=n), (), aliases))]
     except Exception:
         return []
@@ -71,7 +70,8 @@ def tail_records(path, strict=False, cache=None):
             f.seek(0)
         offset = f.tell()
         data = f.read(TAIL_BYTES)
-    rows = ace_io.records(data.split(b'\n'), strict)
+    from io import BytesIO
+    rows = ace_io.records(BytesIO(data), strict, cache, offset)
     if cache is not None:
         # The approval window excludes sidechains. The advisory gates need all session records.
         cache.offset, cache.records = offset, rows
@@ -99,7 +99,7 @@ def agent_wrote_before(data):
     window = recs[begin:end]
     codex = H.detect_host(recs) == 'codex'
     calls = {}
-    for c in H.events(window):
+    for c in H.events(window, hint=not codex):
         if c.codex != codex or not c.id:
             continue
         if isinstance(c, H.Call):
@@ -161,13 +161,12 @@ def tool_hint(data):
     response = json.dumps(data.get('error') or data.get('tool_response') or data.get('tool_output') or '', ensure_ascii=False)
     if not re.search(r'No active database connection|connect_database first', response, re.I):
         return None
-    return '[ACE] SQL: no active connection. Reconnect per dbhub/references/details.md.'
+    return ("[ACE] SQL: no active connection. Call the target MCP server's connect_database, retry once, "
+            "then run dbhub.py diagnose <connection> if it still fails.")
 
 
 def main(argv):
     event = next((a for a in argv if a in ('UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure')), '')
-    if ace_io.disabled():
-        return 0
     try:
         data = ace_io.event(strict=True, empty=True)
         event = event or str(data.get('hook_event_name') or '')

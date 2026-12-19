@@ -38,6 +38,8 @@ def docs_in(text, cwd=None, roots=None):
 
 SKILL_PATH = re.compile(r'[\\/]ace[\\/](?:[^\s\'"`<>|]*?[\\/])?skills[\\/]' + SKILL +
                         r'(?![\\/]+references[\\/]+lessons(?:-checked)?\.md\b)(?=[\\/\'"`\s]|$)', re.I)
+LOCAL_SKILL = re.compile(r'(?<![\w.:\\/])((?:[A-Z]:)?[\\/](?![\\/])[^"`\x27<>|\r\n]{1,1024}?)[\\/]skills[\\/]' + SKILL +
+                         r'[\\/]+(?:SKILL\.md|' + REFERENCE + ')', re.I)
 NOT_USER = re.compile(r'^\s*(<|\[dispatch|\[ACE|# AGENTS\.md instructions|The following is the Codex agent history)', re.I)
 JS_CONST = re.compile(r'\b(?:const|let|var)\s+(\w+)\s*=\s*(["\'`])((?:\\.|(?!\2).)*?)\2', re.S)
 PATCH = re.compile(r'\*\*\* Begin Patch(.*?)\*\*\* End Patch', re.S)
@@ -206,6 +208,12 @@ def skills_in(text, cwd=None, roots=None):
     found = {m.group(1).lower() for m in SKILL_PATH.finditer(text or '')}
     if relative_skill(text, cwd, roots):
         found |= {m.group(1).lower() for m in REL_SKILL.finditer(text or '')}
+    if 'skills' not in (text or '').lower():
+        return found
+    for root, name in LOCAL_SKILL.findall(text):
+        if name.lower() not in found and relative_skill(text, root, roots) and os.path.isfile(
+                os.path.join(root, 'skills', name, 'SKILL.md')):
+            found.add(name.lower())
     return found
 
 
@@ -454,7 +462,7 @@ Call = namedtuple('Call', 'index id name inp text codex')
 Result = namedtuple('Result', 'index id text error raw codex')
 
 
-def events(records, start=0, results=True):
+def events(records, start=0, results=True, hint=False):
     """Ordered calls and results. Keep missing ids distinct from successful results."""
     for i in range(start, len(records)):
         d = records[i]
@@ -475,7 +483,13 @@ def events(records, start=0, results=True):
                 if not isinstance(x, dict):
                     continue
                 inp = x.get('input')
-                if kind == 'assistant' and x.get('type') == 'tool_use' and isinstance(inp, dict):
+                if kind == 'assistant' and x.get('type') == 'tool_use':
+                    if hint and x.get('id'):
+                        inp = inp or {}
+                        if not isinstance(inp, dict):
+                            raise ValueError('invalid tool input')
+                    elif not isinstance(inp, dict):
+                        continue
                     yield Call(i, x.get('id'), x.get('name') or '', inp, ' '.join(strings(inp)), False)
                 elif results and kind == 'user' and x.get('type') == 'tool_result':
                     raw = x.get('content')
@@ -572,11 +586,16 @@ def build_turn(records, event, codex, db_only):
     for c, patches in calls:
         name, inp, text = c.name, c.inp, c.text
         out, error = results.get(c.id, (None, False))
-        ok = result_ok(out, error)
+        queries = []
         if may_query(name):
             from ace_db_guard import sql_calls
             data = {'tool_name': name, 'tool_input': inp, 'cwd': cwd}
-            turn.add_db((q for q, _, _ in sql_calls(data)), ok)
+            queries = [q for q, _, _ in sql_calls(data) if isinstance(q, str)]
+        if db_only and not queries:
+            continue
+        ok = result_ok(out, error)
+        if queries:
+            turn.add_db(queries, ok)
         if db_only:
             continue
         turn.add_tool(name, text, ok)
