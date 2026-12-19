@@ -1,5 +1,6 @@
 import argparse
 import json
+import io
 import os
 import shutil
 import stat
@@ -8,7 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -499,12 +500,90 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
             self.assertEqual(D.U.table([cached]).splitlines()[-1], '| claude | cached 12:00 | 5h | 20 | 13:00 |')
 
     def test_codex_skips_unstartable_candidate(self):
+        D.U._find_codex_auto.cache_clear()
+        self.addCleanup(D.U._find_codex_auto.cache_clear)
         with mock.patch.dict(os.environ, ACE_CODEX=''), mock.patch.object(D.U.glob, 'glob', return_value=['app']), \
                 mock.patch.object(os.path, 'getmtime', return_value=1), \
                 mock.patch.object(D.U.shutil, 'which', return_value='path'), \
                 mock.patch.object(D.U, 'run_tree', side_effect=[PermissionError(5, 'denied'), ('v', '', 0, False)]) as run:
             self.assertEqual(D.U.find_codex(), 'path')
+            self.assertEqual(D.U.find_codex(), 'path')  # no second probe
             self.assertEqual([c.args[0] for c in run.call_args_list], [['app', '--version'], ['path', '--version']])
+
+    def test_codex_all_automatic_candidates_fail(self):
+        D.U._find_codex_auto.cache_clear()
+        self.addCleanup(D.U._find_codex_auto.cache_clear)
+        with mock.patch.dict(os.environ, ACE_CODEX=''), mock.patch.object(D.U.glob, 'glob', return_value=['app']), \
+                mock.patch.object(os.path, 'getmtime', return_value=1), \
+                mock.patch.object(D.U.shutil, 'which', return_value='path'), \
+                mock.patch.object(D.U, 'run_tree', side_effect=[PermissionError(5, 'denied'), ('', 'bad', 1, False)]) as run:
+            self.assertIsNone(D.U.find_codex())
+            self.assertIsNone(D.U.find_codex())
+            self.assertEqual([c.args[0] for c in run.call_args_list], [['app', '--version'], ['path', '--version']])
+
+    def test_dry_run_reuses_single_automatic_probe(self):
+        D.U._find_codex_auto.cache_clear()
+        self.addCleanup(D.U._find_codex_auto.cache_clear)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, ACE_CODEX='', ACE_DISPATCH_CHILD=''), \
+                mock.patch.object(D, 'whoami', return_value='agy'), mock.patch.object(D, 'host_models', fake_host_models), \
+                mock.patch.object(D, 'orchestrator_context', return_value={}), mock.patch.object(D, 'models_notes', return_value=[]), \
+                mock.patch.object(D.U.glob, 'glob', return_value=['app']), mock.patch.object(os.path, 'getmtime', return_value=1), \
+                mock.patch.object(D.U, 'run_tree', return_value=('v', '', 0, False)) as probe, redirect_stdout(io.StringIO()):
+            plan = put(Path(tmp) / 'plan.json', {'pieces': [piece(tmp, name, 'codex', 2, model='gpt-6.2-sol')
+                                                           for name in ('one', 'two')]})
+            for _ in range(2):
+                self.assertEqual(D.main(['run', plan, '--dry-run']), 0)
+            probe.assert_called_once_with(['app', '--version'], timeout=10)
+
+    def test_codex_pinned_path_is_authoritative(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, ACE_CODEX='pinned.exe'), \
+                mock.patch.object(D.U, '_find_codex_auto') as auto, mock.patch.object(D, 'ledger'), \
+                mock.patch.object(D, 'active_scopes', return_value=[]), \
+                mock.patch.object(D.U, 'run_tree', side_effect=PermissionError(5, 'denied')) as run:
+            self.assertEqual(D.U.find_codex(), 'pinned.exe')
+            run.assert_not_called()  # explicit paths are never probed or substituted
+            work = piece(tmp, host='codex', model='gpt-6.2-sol', effort='high')
+            result = D.run_piece(work, os.path.join(tmp, 'out'))
+            self.assertEqual(result['status'], 'error')
+            self.assertIn('pinned.exe', result['error'])
+            self.assertIn('denied', result['error'])
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][0], 'pinned.exe')
+            auto.assert_not_called()
+
+    def test_missing_executable_and_finished_key_order(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(D.U, 'find_codex', return_value=None), \
+                mock.patch.object(D.U, 'codex_settings', return_value={'model': 'default', 'effort': 'medium'}) as settings, \
+                mock.patch.object(D.U, 'run_tree') as run, mock.patch.object(D, 'ledger'), \
+                mock.patch.object(D, 'active_scopes', return_value=[]):
+            work = piece(tmp, host='codex')
+            result = D.run_piece(work, os.path.join(tmp, 'out'))
+            run.assert_not_called()
+            settings.assert_called_once_with()
+            self.assertEqual((result['status'], result['model'], result['effort']), ('error', 'default', 'medium'))
+            self.assertIn('codex CLI not found', result['error'])
+            saved = json.loads((Path(tmp) / 'out' / work['id'] / 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(list(saved), ('id task host tier model effort dir files read_only status returncode '
+                                         'timed_out error duration_s tokens via changed outside_scope outside_worker '
+                                         'out review session_id resume prompt final at kind followup').split())
+
+    def test_codex_usage_json_key_order(self):
+        sample = {'model': 'example', 'effort': 'high'}
+        with mock.patch.object(D.U, 'codex_settings', return_value=sample), \
+                mock.patch.object(D.U.glob, 'iglob', return_value=iter(())), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(D.U.main(['--host', 'codex', '--json']), 0)
+        row = json.loads(output.getvalue())[0]
+        self.assertEqual(list(row), ['host', 'status', 'model', 'effort', 'reason'])
+        self.assertEqual(row['status'], 'unknown')
+
+    def test_codex_defaults_read_only_when_needed(self):
+        with mock.patch.object(D.U, 'codex_settings', return_value={'model': 'default', 'effort': 'medium'}) as settings:
+            self.assertEqual(D.model_effort({'host': 'codex', 'effort': 'high'}, 'actual'), ('actual', 'high'))
+            self.assertEqual(D.model_effort({'host': 'agy', 'model': 'example-low'}, 'actual'), ('actual', 'low'))
+            self.assertEqual(D.model_effort({'host': 'claude'}, None), (None, None))
+            settings.assert_not_called()
+            self.assertEqual(D.model_effort({'host': 'codex', 'model': 'chosen'}, None), ('chosen', 'medium'))
+            settings.assert_called_once_with()
 
     def test_worker_start_failure_preserves_siblings(self):
         def run(cmd, *args, **kwargs):
@@ -521,7 +600,8 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
             plan = put(Path(tmp) / 'plan.json', {'pieces': [piece(tmp, h, h, 2, model=m) for h, m in
                                                            [('codex', 'gpt-6.2-sol'), ('claude', 'opus')]]})
             out = Path(tmp) / 'out'
-            self.assertEqual(D.main(['run', plan, '--out', str(out)]), 1)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(D.main(['run', plan, '--out', str(out)]), 1)
             failed, done = json.loads((out / 'results.json').read_text(encoding='utf-8'))
             self.assertEqual((failed['status'], done['status']), ('error', 'done'))
             self.assertIn('access denied', failed['error'])
@@ -537,6 +617,8 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
         base = Path(SCRIPTS).parent / 'base' / 'worker.md'
         rules = base.read_text(encoding='utf-8').strip()
         self.assertTrue(rules)
+        self.assertNotIn('lessons', rules.lower())
+        self.assertNotIn("Codex's default", rules)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(D.U, 'find_codex', return_value='codex'), \
                 mock.patch.object(D.U, 'find_claude', return_value='claude'):
             for host in ('claude', 'codex', 'agy'):
@@ -546,6 +628,10 @@ class TestDispatchScopeAndAgy(unittest.TestCase):
                     folder.mkdir(parents=True)
                     D.exclude_out(str(folder.parent))
                     D.prepare_orca(work, str(folder), 'task')
+                    saved = json.loads((folder / 'result.json').read_text(encoding='utf-8'))
+                    self.assertEqual(list(saved), ('id task host tier model effort dir files read_only status returncode '
+                                                  'timed_out error duration_s tokens via changed outside_scope out review '
+                                                  'session_id resume prompt final orca at').split())
                     self.assertTrue((folder / 'prompt.md').read_text(encoding='utf-8').startswith(
                         '## Worker rules (ACE)\n\n' + rules + '\n\ntask'))
                     if host == 'agy':

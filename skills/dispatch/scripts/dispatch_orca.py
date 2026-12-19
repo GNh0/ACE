@@ -69,8 +69,6 @@ def _extract_orca_session_id(data):
         return None
     res = _object(data, 'result', data)
     for obj in (res, data):
-        if not isinstance(obj, dict):
-            continue
         for k in ('orcaSessionId', 'sessionId', 'session_id', 'handle'):
             v = obj.get(k)
             if isinstance(v, str) and v.strip():
@@ -130,7 +128,7 @@ def check_orca_done(data, expected_session_id=None):
     if data.get('ok') is False:
         return False, '', 'Orca read failed: %s' % (data.get('error') or 'ok=false')
     res = _object(data, 'result', data)
-    state = res.get('state') if isinstance(res, dict) else None
+    state = res.get('state')
     if not state:
         state = data.get('state')
     if state != 'done':

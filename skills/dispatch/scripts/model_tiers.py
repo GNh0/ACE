@@ -174,9 +174,8 @@ def codex_entries(cache):
     return out
 
 
-def follow_upgrade(entries, model_id):
+def follow_upgrade(by, model_id):
     """Follow the codex `upgrade` successor chain to the current model (cycle-safe)."""
-    by = entries if isinstance(entries, dict) else {e['id']: e for e in entries}
     seen, cur = set(), model_id
     while cur in by and by[cur].get('upgrade') and cur not in seen:
         seen.add(cur)
