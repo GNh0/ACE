@@ -2,6 +2,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -39,6 +40,9 @@ class ComplyTests(unittest.TestCase):
                             patch.object(sys, 'stdout', io.StringIO()):
                         self.assertEqual(comply.main(args + ['--out', str(out)]), 0)
                         self.assertEqual(parser.call_count, 1)
+                        run_dir = out / 'fixture' / 'claude-neutral'
+                        self.assertEqual(json.loads((run_dir / 'run.json').read_text(encoding='utf-8')),
+                                         {'returncode': rc, 'timeout': timeout})
                         report = (out / 'report.md').read_text(encoding='utf-8')
                         self.assertIn(expected, report)
                         self.assertIn('Overall: 0/0' if rc or timeout else 'Overall: 1/1', report)
@@ -49,6 +53,31 @@ class ComplyTests(unittest.TestCase):
                         self.assertEqual(runner.call_count, 1)
                         self.assertEqual((out / 'report.md').read_text(encoding='utf-8').splitlines()[4:],
                                          report.splitlines()[4:])
+
+    def test_grade_only_legacy_run_keeps_trace_verdict_and_timeout_label(self):
+        scenario = {'id': 'fixture', 'task': 'task', 'checks': [
+            {'id': 'reply', 'rule': '', 'type': 'final_regex_present', 'pattern': 'done'},
+        ]}
+        trace = (comply.trace_record('assistant', message={'content': [{'type': 'text', 'text': 'done'}]})
+                 + comply.trace_record('result', subtype='success', result='done'))
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            run_dir = out / 'fixture' / 'claude-neutral'
+            (run_dir / 'work').mkdir(parents=True)
+            (run_dir / 'trace.jsonl').write_text(trace, encoding='utf-8')
+            args = ['--host', 'claude', '--levels', 'neutral', '--grade-only', str(out)]
+            with patch.object(comply, 'load', return_value=[(scenario, str(out))]), \
+                    patch.object(comply, 'find_claude', return_value='fake'), \
+                    patch.object(comply, 'run_claude') as runner, patch.object(sys, 'stdout', io.StringIO()):
+                for timeout in (False, True):
+                    if timeout:
+                        (run_dir / 'TIMEOUT').touch()
+                    self.assertEqual(comply.main(args), 0)
+                    report = (out / 'report.md').read_text(encoding='utf-8')
+                    self.assertIn('1/1 (timeout)' if timeout else '1/1 |', report)
+                    self.assertIn('legacy run: no exit status record', report)
+                    self.assertIn('Overall: 1/1', report)
+                runner.assert_not_called()
 
     def test_orca_chat_poll_is_scoped_to_disposable_fixture(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -216,6 +245,12 @@ class DoctorTests(unittest.TestCase):
                 write(codex_home, 'config.toml', config + '\ntrusted_hash = "duplicate"\n')
                 self.assertFalse(doctor.codex(codex_home)['hooks_registered'])
                 self.assertIn('could not be read or parsed', doctor.codex(codex_home)['detail'])
+                write(codex_home, 'config.toml', config + "\n[plugins.'ace@gnho-labs']\n")
+                self.assertFalse(doctor.codex(codex_home)['hooks_registered'])
+                self.assertIn('could not be read or parsed', doctor.codex(codex_home)['detail'])
+                write(codex_home, 'config.toml', config + '\n[[fixture]]\n[fixture.options]\nflag = true\n'
+                      '[[fixture]]\n[fixture.options]\nflag = false\n')
+                self.assertTrue(doctor.codex(codex_home)['hooks_registered'])
             write(claude_home, 'settings.json', {})
             write(ag_home, 'config.json', {})
             self.assertTrue(doctor.claude(claude_home)['hooks_registered'])
@@ -233,6 +268,18 @@ class DoctorTests(unittest.TestCase):
             self.assertEqual(doctor.codex(codex_home)['version'], '7.10.0')
             write(local, doctor.HOST_MANIFESTS['codex'], {'version': '5.0.0'})
             self.assertEqual(doctor.codex(codex_home)['version'], '5.0.0')
+
+
+class MCPDescriptionTests(unittest.TestCase):
+    def test_contract_match_description_warns_against_runtime_claim(self):
+        request = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}
+        process = subprocess.run([sys.executable, '-B', str(ROOT / 'mcp/ace_mcp.py')],
+                                 input=json.dumps(request) + '\n', capture_output=True,
+                                 encoding='utf-8', check=True)
+        tools = json.loads(process.stdout)['result']['tools']
+        desc = next(tool['description'] for tool in tools if tool['name'] == 'contract_diff')
+        self.assertIn('match: static', desc)
+        self.assertIn('not proof a save works', desc)
 
 
 class RepositoryDocsTests(unittest.TestCase):

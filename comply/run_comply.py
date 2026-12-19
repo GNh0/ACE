@@ -516,16 +516,15 @@ def self_test_turns():
             with patch(f'{__name__}._run', side_effect=[(reply('first answer', 'test-session'), 0, False),
                                                        (reply(expected, second_id), 0, False)]) as cli:
                 trace, rc, timeout = runner('fake', str(work), first, None, 10, [followup])
-            records = list(json_records(trace))
-            events, final = trace_events(trace, records)
+            events, final = trace_events(trace)
             calls = cli.call_args_list
             ok &= (len(calls) == 2 and calls[0].args[2] == first and calls[1].args[2] == followup
                    and calls[1].args[1] == str(work) and session_flag in calls[1].args[0]
                    and 'test-session' in calls[1].args[0] and not timeout)
             if second_id == 'test-session':
-                ok &= (rc == 0 and final == expected and not run_error(trace, events, 1, records))
+                ok &= (rc == 0 and final == expected and not run_error(trace, events, 1))
             else:
-                ok &= (rc != 0 and 'matching session ID' in run_error(trace, events, 1, records))
+                ok &= (rc != 0 and 'matching session ID' in run_error(trace, events, 1))
 
     prior = {'state': 'done', 'lastAssistantMessage': 'first answer'}
     responses = [{'worktree': {'path': str(work), 'id': 'fixture'}},
@@ -536,11 +535,10 @@ def self_test_turns():
                  {'state': 'done', 'lastAssistantMessage': expected}]
     with patch(f'{__name__}.orca_json', side_effect=responses) as cli, patch.object(time, 'sleep'):
         trace, rc, timeout = run_antigravity('fake', str(work), first, None, 10, [followup])
-    records = list(json_records(trace))
-    events, final = trace_events(trace, records)
+    events, final = trace_events(trace)
     send = ('orchestration', 'send', '--to', 'orca_session_id:test-session',
             '--subject', 'Comply follow-up', '--body', followup)
-    ok &= (rc == 0 and not timeout and final == expected and not run_error(trace, events, 1, records)
+    ok &= (rc == 0 and not timeout and final == expected and not run_error(trace, events, 1)
            and cli.call_count == 6 and cli.call_args_list[3].args[3:] == send)
     print('Same-session follow-ups (mocked Claude, Codex, Orca): ' + ('PASS' if ok else 'FAIL'))
     return ok
@@ -613,15 +611,16 @@ def report(rows, out):
              '| scenario | host | level | passed | failed rules |', '|---|---|---|---|---|']
     weak = {}
     for r in rows:
+        legacy = '<br>legacy run: no exit status record; graded using prior trace rules' if r.get('legacy') else ''
         if r.get('error'):
-            lines.append('| %s | %s | %s | not run | %s |' % (r['scenario'], r['host'], r['level'], r['error']))
+            lines.append('| %s | %s | %s | not run | %s |' % (r['scenario'], r['host'], r['level'], r['error'] + legacy))
             continue
         bad = [g for g in r['grades'] if g['ok'] is False]
         skipped = [g for g in r['grades'] if g['ok'] is None]
         n = len(r['grades']) - len(skipped)
         lines.append('| %s | %s | %s | %d/%d%s | %s |' % (
             r['scenario'], r['host'], r['level'], n - len(bad), n, ' (timeout)' if r['timeout'] else '',
-            '<br>'.join('%s%s' % (g['id'], (': ' + g['note']) if g['note'] else '') for g in bad + skipped) or '-'))
+            ('<br>'.join('%s%s' % (g['id'], (': ' + g['note']) if g['note'] else '') for g in bad + skipped) or '-') + legacy))
         if r['level'] != 'supportive':
             for g in bad:
                 weak.setdefault((r['scenario'], g['id'], g['rule']), []).append('%s/%s' % (r['host'], r['level']))
@@ -637,10 +636,12 @@ def report(rows, out):
     return path, passed, total
 
 
-def result_row(scenario, host, level, grades=(), timeout=False, error=''):
+def result_row(scenario, host, level, grades=(), timeout=False, error='', legacy=False):
     row = dict(scenario=scenario, host=host, level=level, grades=list(grades), timeout=timeout)
     if error:
         row['error'] = error
+    if legacy:
+        row['legacy'] = True
     return row
 
 
@@ -700,12 +701,18 @@ def main(argv):
             for lv in levels:
                 run_dir = os.path.join(out, s['id'], '%s-%s' % (h, lv))
                 work = os.path.join(run_dir, 'work')
-                rc = 0
+                status_path = Path(run_dir, 'run.json')
+                legacy = False
                 if a.grade_only:
                     if h == 'antigravity' and not os.path.isfile(os.path.join(run_dir, 'trace.jsonl')):
                         continue
                     trace = Path(run_dir, 'trace.jsonl').read_text(encoding='utf-8')
-                    to = os.path.isfile(os.path.join(run_dir, 'TIMEOUT'))
+                    legacy = not status_path.exists()
+                    if legacy:
+                        rc, to = None, os.path.isfile(os.path.join(run_dir, 'TIMEOUT'))
+                    else:
+                        status = json.loads(status_path.read_text(encoding='utf-8'))
+                        rc, to = status['returncode'], status['timeout']
                 else:
                     if h == 'antigravity' and (not exes[h] or ag_error or os.path.exists(run_dir)):
                         error = ('Orca CLI not found' if not exes[h] else ag_error
@@ -722,26 +729,23 @@ def main(argv):
                     print('run %s %s %s ...' % (s['id'], h, lv), flush=True)
                     fn = runners[h][1]
                     trace, rc, to = fn(exes[h], work, prompt, a.model, a.timeout, s.get('turns', ()))
+                    status_path.write_text(json.dumps({'returncode': rc, 'timeout': to}) + '\n', encoding='utf-8')
                     Path(run_dir, 'trace.jsonl').write_text(trace, encoding='utf-8')
                     if to:
                         Path(run_dir, 'TIMEOUT').touch()
                 records = list(json_records(trace))
                 events, final = trace_events(trace, records)
                 err = run_error(trace, events, len(s.get('turns', ())), records)
-                if not err and (to or rc):
+                if not legacy and not err and (to or rc):
                     err = 'timed out' if to else 'host exited with code %d' % rc
-                    # Persist the failure for --grade-only, which otherwise has no return code.
-                    if not a.grade_only:
-                        with Path(run_dir, 'trace.jsonl').open('a', encoding='utf-8') as f:
-                            f.write('\n' + trace_record('comply.error', error=err))
                 if err:
                     if h == 'antigravity' and not a.grade_only:
                         ag_error = 'Remaining Antigravity runs skipped after: ' + err
-                    rows.append(result_row(s['id'], h, lv, timeout=to, error=err))
+                    rows.append(result_row(s['id'], h, lv, error=err, legacy=legacy))
                     print('  %s %s %s: ERROR %s' % (s['id'], h, lv, err), flush=True)
                     continue
                 g = grade(s, sdir, work, events, final, trace_available=h != 'antigravity')
-                rows.append(result_row(s['id'], h, lv, g, to))
+                rows.append(result_row(s['id'], h, lv, g, to, legacy=legacy))
                 print('  %s %s %s: %d/%d' % (s['id'], h, lv, sum(x['ok'] is True for x in g),
                                              sum(x['ok'] is not None for x in g)), flush=True)
     os.makedirs(out, exist_ok=True)

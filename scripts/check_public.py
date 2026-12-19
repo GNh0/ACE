@@ -30,9 +30,7 @@ def load(path):
         return {}
 
 
-def words(prof=None):
-    if prof is None:
-        prof = load(os.path.join(PROFILE, 'profile.json'))
+def words(prof):
     des = load(os.path.join(PROFILE, 'designer.json'))
     cfg = load(os.path.join(HOME, '.claude', 'ace', 'config.json'))
     w = set()
@@ -56,13 +54,34 @@ def words(prof=None):
 
 
 def git(*args):
-    return subprocess.run(['git', '-C', ROOT, *args], capture_output=True, check=True).stdout
+    cmd = ['git', '-C', ROOT, *args]
+    try:
+        return subprocess.run(cmd, capture_output=True, check=True).stdout
+    except (subprocess.CalledProcessError, OSError) as exc:
+        if isinstance(exc, subprocess.CalledProcessError):
+            message = exc.stderr.decode('utf-8', 'replace')
+            status = ' (%d)' % exc.returncode
+        else:
+            message, status = str(exc), ''
+        command = subprocess.list2cmdline(cmd).replace('\n', '\\n').replace('\r', '\\r')
+        first = message.splitlines()
+        print('check_public: git failed%s: %s: %s' % (status, command, first[0] if first else ''), file=sys.stderr)
+        raise
 
 
 def tracked(staged):
-    args = ('diff', '--cached', '--name-only', '--diff-filter=ACMR') if staged else (
-        'ls-files', '-co', '--exclude-standard')
-    return [path for path in git(*args, '-z').decode('utf-8').split('\0') if path]
+    if not staged:
+        return git('ls-files', '-co', '--exclude-standard', '-z').decode('utf-8').split('\0')[:-1]
+    entries = iter(git('diff', '--cached', '--raw', '--diff-filter=ACMR', '-z').decode('utf-8').split('\0')[:-1])
+    paths = []
+    for header in entries:
+        _, mode, _, _, status = header.split()
+        path = next(entries)
+        if status.startswith(('R', 'C')):
+            path = next(entries)
+        if mode != '160000':  # A gitlink points to a commit, not a readable staged blob.
+            paths.append(path)
+    return paths
 
 
 def main(argv):
@@ -77,12 +96,11 @@ def main(argv):
     staged = '--staged' in argv
     try:
         for rel in tracked(staged):
-            p = os.path.join(ROOT, rel)
-            raw = git('show', ':' + rel) if staged else None
+            raw = git('show', ':0:' + rel) if staged else None
             try:
                 if staged:
                     text = raw.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
-                elif os.path.isfile(p):
+                elif os.path.isfile(p := os.path.join(ROOT, rel)):
                     with io.open(p, encoding='utf-8') as f:
                         text = f.read()
                 else:
@@ -93,12 +111,7 @@ def main(argv):
                 m = rx.search(line)
                 if m:
                     hits.append('%s:%d: %s' % (rel, i, m.group(0)))
-    except subprocess.CalledProcessError as exc:
-        print('check_public: git failed (%d): %s' % (exc.returncode, exc.stderr.decode('utf-8', 'replace').strip()),
-              file=sys.stderr)
-        return 1
-    except OSError as exc:
-        print('check_public: git failed: %s' % exc, file=sys.stderr)
+    except (subprocess.CalledProcessError, OSError):
         return 1
     if hits:
         print('check_public: real names from the local profile in the repository (use the example profile):')

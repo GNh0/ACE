@@ -60,11 +60,40 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('git failed', err)
         self.assertNotIn('OK', out)
+        self.assertIn('diff --cached', err)
+        self.assertEqual(len(err.splitlines()), 1)
+        with patch.object(check_public, 'ROOT', str(self.home)):
+            code, out, err = self.check('--staged')
+        self.assertEqual(code, 1)
+        self.assertIn('diff --cached', err)
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertNotIn('OK', out)
         with patch.object(check_public, 'tracked', return_value=['missing.txt']):
             code, out, err = self.check('--staged')
         self.assertEqual(code, 1)
         self.assertIn('git failed', err)
         self.assertNotIn('OK', out)
+        self.assertIn('show :0:missing.txt', err)
+        self.assertEqual(len(err.splitlines()), 1)
+        with patch.object(check_public.subprocess, 'run', side_effect=OSError('cannot start git\nmore details')):
+            code, out, err = self.check('--staged')
+        self.assertEqual(code, 1)
+        self.assertIn('diff --cached', err)
+        self.assertIn('cannot start git', err)
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertNotIn('OK', out)
+
+    def test_staged_gitlink_does_not_hide_private_file(self):
+        # Stage a submodule pointer without making a commit or fetching a submodule.
+        self.git('update-index', '--add', '--cacheinfo', '160000,' + '1' * 40 + ',aaa-submodule')
+        self.assertEqual(self.check('--staged')[0], 0)
+        path = self.repo / 'zz-fixture.txt'
+        path.write_bytes(b'safe\r\nPRIVATE_FIXTURE_XYZ\r\n')
+        self.git('add', '--', path.name)
+        code, out, err = self.check('--staged')
+        self.assertEqual(code, 1)
+        self.assertIn('zz-fixture.txt:2: PRIVATE_FIXTURE_XYZ', out)
+        self.assertEqual(err, '')
 
 
 if __name__ == '__main__':
