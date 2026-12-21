@@ -307,9 +307,8 @@ def inspect(root=ROOT, home=None):
         data['matches_repo'] = (data['version'] == repo[host]) if data['version'] and repo[host] else None
     local = home / '.claude/ace'
     profile = Path(os.environ.get('ACE_PROFILE_DIR') or local / 'profile')
-    lessons = local / 'lessons'
     return {'repo': repo, 'hosts': hosts, 'profile_present': (profile / 'profile.json').is_file(),
-            'lessons_present': any(lessons.glob('*.md')), 'registration_scope': 'static configuration, not runtime'}
+            'registration_scope': 'static configuration, not runtime'}
 
 
 def main(argv=None):
@@ -328,8 +327,7 @@ def main(argv=None):
             ', '.join(row['hook_events']) or 'no declarations found'))
         if row.get('detail'):
             print('  ' + row['detail'])
-    print('Profile present: %s; lessons present: %s.' % (
-        status[data['profile_present']], status[data['lessons_present']]))
+    print('Profile present: %s.' % status[data['profile_present']])
     print('Registration scope: ' + data['registration_scope'] + '.')
 
 

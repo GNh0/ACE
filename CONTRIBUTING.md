@@ -6,7 +6,7 @@ Follow [AGENTS.md](AGENTS.md). Make a focused change and include regression cove
 
 For a development task the user started in the ACE or LORE repository (LORE: another repository of the same owner), commit, push `main`, fast-forward `release`, and update the plugin on all three hosts without asking at each step. Follow any explicit limit in the task, such as no commit or no publication. Commit customer project sources and `.sql` files only when the user says so. Observe [operation boundaries](skills/work/references/files.md).
 
-A rule change asked for from another project's chat: when the user asked to move recorded corrections into ACE, run the checklist without asking again; after a style rule change (style skill) stop after the tests and release only on explicit approval.
+A rule change asked for from another project's chat: after a style rule change (style skill) stop after the tests and release only on explicit approval.
 
 - [ ] Set the same version in `.claude-plugin/plugin.json`, the ACE entry in `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json` and `.antigravity-plugin/plugin.json` (hosts cache a plugin by version).
 - [ ] Run the first four commands of [AGENTS.md](AGENTS.md) Verify.

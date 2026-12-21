@@ -218,7 +218,6 @@ class DoctorTests(unittest.TestCase):
             write(local_ag, doctor.HOST_MANIFESTS['antigravity'], {'version': '7.0.0'})
             write(local_ag, 'hooks.json', {'ace-synthetic': ag_hooks})
             write(claude_home, 'ace/profile/profile.json', {})
-            write(claude_home, 'ace/lessons/sql.md')
             result = doctor.inspect(repo, home)
             self.assertFalse(result['hosts']['claude']['matches_repo'])
             self.assertTrue(result['hosts']['codex']['hooks_registered'])
@@ -227,7 +226,7 @@ class DoctorTests(unittest.TestCase):
             self.assertEqual(result['registration_scope'], 'static configuration, not runtime')
             self.assertFalse(result['hosts']['antigravity']['hooks_registered'])
             self.assertTrue(result['profile_present'])
-            self.assertTrue(result['lessons_present'])
+            self.assertNotIn('lessons_present', result)
             self.assertTrue(result['hosts']['claude']['hooks_registered'])
             # Force the 3.10 fallback even when the test runs on a newer Python.
             with patch.object(doctor, 'tomllib', None):

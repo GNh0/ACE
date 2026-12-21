@@ -6,7 +6,7 @@ A plugin for Claude Code, Codex and Google Antigravity that makes SQL Server pro
 
 | Skill | For |
 | --- | --- |
-| `work` | Every development task: work contract, task types, DB modes, precedence, evidence per claim, the final report, corrections |
+| `work` | Every development task: work contract, task types, DB modes, precedence, evidence per claim, the final report |
 | `sql` | Queries, SELECT SPs, SAVE SPs: layout, fixed rules, verification on a DB |
 | `csharp` | WinForms/DevExpress screens, Designer, grids, reports, the screen ↔ SP contract table |
 | `pb` | PBL source through the `ace` MCP `pb_*` tools, DataWindow analysis, migration to C# and SQL |
@@ -36,8 +36,8 @@ Turn all hooks off with `ACE_HOOK=off`. See [hook policy](AGENTS.md). Advisory h
 | `ace_db_guard.py` | PreToolUse | Checks `mssql_*` MCP, `sqlcmd`, `osql` and `Invoke-Sqlcmd`. Reads pass; missing config protects nothing. Unreadable settings block non-reads before target matching. Ambiguous writes to potentially protected targets fail closed; see [approval and batch checks](skills/dbhub/references/details.md). Without a transcript Antigravity uses its own permission prompt |
 | `ace_apply_gate.py` | PreToolUse | Blocks once per SP and turn on ALTER, CREATE OR ALTER or DROP without a recognized definition check or batch guard; compare [hashes](skills/sql/references/verify.md) independently |
 | `ace_skill_gate.py` | PreToolUse | Blocks detected SQL, C# or PowerBuilder writes once per missing skill (`work` and language) per session; compaction resets the check |
-| `ace_hints.py` | UserPromptSubmit, PostToolUse | May suggest corrections on a short follow-up after a successful edit or SQL call, including reads; hints at reconnecting a disconnected MSSQL tool |
-| `ace_state.py` | SessionStart, PreCompact | Bootstraps precedence, language, direct DBs and [local corrections](skills/work/references/corrections.md). Points to recent state in `~/.claude/ace/state/`: requests and **attempted** edits and SP changes. Only Claude saves observed hashes when available. Antigravity saves at Stop. Verify outcomes |
+| `ace_hints.py` | UserPromptSubmit, PostToolUse | Points to the correction steps on a short follow-up after a successful edit or SQL call, including reads; hints at reconnecting a disconnected MSSQL tool |
+| `ace_state.py` | SessionStart, PreCompact | Bootstraps precedence, language and direct DBs. Points to recent state in `~/.claude/ace/state/`: requests and **attempted** edits and SP changes. Only Claude saves observed hashes when available. Antigravity saves at Stop. Verify outcomes |
 | `ace_stop_check.py` | Stop, SubagentStop | Checks changed `.sql` and `.cs` by task type. Asks once about missing skills, references, report or execution evidence, or claimed edits without writes. Detects candidate runs, not the requested key, object or result. Notices only: review, `형제 파일:`, `배정:`, `작업 유형:`. Delegation can mask missing review; small logic and large format-only changes can go unnoticed. Minor code-behind edits (`small_change`, excluding shell, Designer, unknown size and caption edits) skip skill, document and report gates and work notices, not checkers |
 | `dbhub.py ensure` | SessionStart | Starts a stopped installed hub or restarts it on a code update; never installs |
 
@@ -52,7 +52,6 @@ Nothing below is in the repository or overwritten by updates.
 | Path | Holds |
 | --- | --- |
 | `~/.claude/ace/config.json` | `protected_db`, `direct_db` (connection names) |
-| `~/.claude/ace/lessons/<skill>.md` | [Local corrections](skills/work/references/corrections.md) |
 | `~/.claude/ace/profile/` | [Project profile](skills/erp/references/profile.md) |
 | `~/.claude/ace/dbhub/` | [DB hub runtime](skills/dbhub/SKILL.md) |
 | `~/.claude/ace/state/`, `models.json`, `model-tiers.json`, `dispatch/` | Work state per folder; model tiers; dispatch logs and `ledger.jsonl` |
@@ -78,7 +77,7 @@ What the checkers prove:
 
 | Evidence | Change |
 | --- | --- |
-| The agent misread a sufficient rule | [Record a correction](skills/work/references/corrections.md); do not rewrite the skill |
+| The agent misread a sufficient rule | Fix the work; do not rewrite the skill |
 | The rule is absent, contradictory or routed wrongly | Change the one file that owns the rule |
 | The output shape is wrong | Add a template with the required fields |
 | A deterministic check missed a case | Add a fixture that fails before the fix, then fix the checker |

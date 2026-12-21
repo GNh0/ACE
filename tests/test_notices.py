@@ -1,5 +1,5 @@
 """Host parity and notices: rule documents read before the first write on Codex, the previous-change condition on
-Antigravity, review/sibling/type notices and the session corrections. Fake payloads only, no database."""
+Antigravity, review/sibling/type notices and the session bootstrap. Fake payloads only, no database."""
 import os
 from pathlib import Path
 import sys
@@ -108,56 +108,6 @@ class NoticeTests(unittest.TestCase):
         turn.answers = ['작업 유형: 지정 수정']
         self.assertEqual(stop.type_notes(turn, stop.doc_files(turn)), [])
 
-    def test_corrections_replace_count_and_keep_newest_whole_rules(self):
-        with patch.object(ace_state, 'LESSONS_DIR', str(self.dir)):
-            old = '### entry (2026-01-01, A)\n- Mistake: private\n- Rule: Keep\n  keys.\n- Scope: all\n- Evidence: private\n'
-            (self.dir / 'sql.md').write_text('# SQL\n' + old * 11, encoding='utf-8-sig')
-            text = ace_state.corrections()
-            self.assertEqual(text.count('- Keep keys. (2026-01-01, all)'), 11)
-            self.assertNotIn('private', text)
-            self.assertNotIn('consolidation', text)
-            (self.dir / 'work.md').write_text('- Keep ' + '가' * 1750 + ' (2026-10-01, all)\n', encoding='utf-8')
-            (self.dir / 'pb.md').write_text('- Keep names. (2026-11-01, A)\n', encoding='utf-8')
-            text = ace_state.corrections()
-            self.assertLessEqual(len(text), 2000)
-            self.assertIn('Keep names.', text.splitlines()[2])
-            self.assertEqual(text.count('가'), 1750)
-            self.assertEqual(text.count('More corrections did not fit'), 1)
-            self.assertNotIn('consolidation', text)
-        with patch.object(ace_state, 'LESSONS_DIR', os.path.join(str(self.dir), 'missing')):
-            self.assertEqual(ace_state.corrections(), '')
-
-    def test_correction_variants_and_legacy_headings(self):
-        with patch.object(ace_state, 'LESSONS_DIR', str(self.dir)):
-            text = ('- Keep dates. (2026-01-01, all)  \r\n- Keep keys.\r\n* Keep names. (2026-01-02, all)\r\n'
-                    '# Earlier (2026-01-03, PROJECT_A)\r\n- **Rule:** Preserve rows.\r\n- **Evidence:** private\r\n'
-                    '#### Next (2026-01-04, PROJECT_A)\r\n* **Rule**: Preserve order.\r\n* Scope: all\r\n'
-                    '# Last (2026-01-05, all)\r\n**Rule:** Preserve\r\n  spacing.\r\n**Mistake:** private\r\n')
-            (self.dir / 'sql.md').write_bytes(text.encode())
-            (self.dir / 'pb.md').write_bytes(b'\xff')
-            output = ace_state.corrections()
-            for line in ('Keep dates. (2026-01-01, all)', 'Keep keys.', 'Keep names. (2026-01-02, all)',
-                         'Preserve rows. (2026-01-03, PROJECT_A)', 'Preserve order. (2026-01-04, all)',
-                         'Preserve spacing. (2026-01-05, all)'):
-                self.assertIn('- ' + line, output.splitlines())
-            self.assertNotIn('private', output)
-
-    def test_legacy_entries_keep_only_rules_and_tool_skills_are_read(self):
-        with patch.object(ace_state, 'LESSONS_DIR', str(self.dir)):
-            (self.dir / 'csharp.md').write_text(
-                '## Field list (2026-12-16, PROJECT_A)\n- Wrong: private wrong\n- Right: Copy the caller source.\n'
-                '- Also: Set fonts in Shown.\n## Undated\n- 상황: private situation\n- 규칙: Use the script.\n',
-                encoding='utf-8')
-            (self.dir / 'dbhub.md').write_text('- Roles come from settings. (2026-12-11, all)\n', encoding='utf-8')
-            (self.dir / 'dispatch.md').write_text('- Triage findings first. (2026-12-18, all)\n', encoding='utf-8')
-            lines = ace_state.corrections().splitlines()
-            self.assertNotIn('private', '\n'.join(lines))
-            self.assertIn('- Copy the caller source. (2026-12-16, PROJECT_A)', lines)
-            self.assertIn('- Also: Set fonts in Shown. (2026-12-16, PROJECT_A)', lines)
-            self.assertIn('- Roles come from settings. (2026-12-11, all)', lines)
-            self.assertIn('- Triage findings first. (2026-12-18, all)', lines)
-            self.assertEqual(lines[-1], '- Use the script.')  # undated entries never outrank dated ones
-
     def test_state_headings_describe_attempts(self):
         text = ace_state.render('PROJECT_A', [], ['x.sql'], ['SP_A'])
         self.assertIn('Attempted file edits', text)
@@ -165,16 +115,11 @@ class NoticeTests(unittest.TestCase):
         self.assertIn('verify outcomes', text)
         self.assertNotIn('created or updated in the database', text)
 
-    def test_all_session_starts_deliver_the_same_corrections(self):
+    def test_all_session_starts_deliver_the_same_bootstrap(self):
         import ace_ag_context
-        with patch.object(ace_state, 'LESSONS_DIR', str(self.dir)), patch.object(ace_state, 'STATE_DIR', str(self.dir)):
-            rule = '- Keep names. (2026-11-01, A)'
-            (self.dir / 'erp.md').write_text(rule, encoding='utf-8')
-            (self.dir / 'other.md').write_text('- Ignore. (2026-12-01, all)', encoding='utf-8')
+        with patch.object(ace_state, 'STATE_DIR', str(self.dir)):
             text = ace_state.bootstrap(str(self.dir))
-            self.assertIn(rule, text)
-            self.assertEqual(text.count('precedence 2'), 1)
-            self.assertNotIn('Ignore.', text)
+            self.assertNotIn('correction', text.lower())
             for host in ('claude', 'codex'):
                 with patch('ace_io.event', return_value={'cwd': str(self.dir)}), patch('ace_io.context') as emit:
                     ace_state.main(['SessionStart', '--host', host])

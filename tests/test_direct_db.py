@@ -58,7 +58,7 @@ class DirectDbTests(unittest.TestCase):
         self.assertIn('hash check before ALTER', text)
         self.assertIn('write checks still roll back', text)  # same as work/references/db-modes.md
         self.assertEqual(hints.BOOTSTRAP.splitlines()[0],
-                         '[ACE] Precedence: user instruction in this conversation > recorded corrections > '
+                         '[ACE] Precedence: user instruction in this conversation > '
                          'SQL layout and fixed SAVE rules (SQL only) > same-role target siblings > other ACE '
                          'rules and examples > general habits.')
         self.assertIn('erp only for framework projects in the local profile', text)

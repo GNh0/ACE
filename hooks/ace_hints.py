@@ -9,7 +9,7 @@ import re
 import os
 
 BOOTSTRAP = (
-    '[ACE] Precedence: user instruction in this conversation > recorded corrections > SQL layout and fixed SAVE rules '
+    '[ACE] Precedence: user instruction in this conversation > SQL layout and fixed SAVE rules '
     '(SQL only) > same-role target siblings > other ACE rules and examples > general habits.\n'
     'Reply to the user in Korean.\n'
     'Use work before any change or data-fix text; sql, csharp or pb by language; erp only for framework projects '
