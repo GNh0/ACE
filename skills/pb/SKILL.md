@@ -17,6 +17,8 @@ Follow [work](../work/SKILL.md). Open every matching reference, one at a time.
 - Read the exact PBL and object, its ancestors, linked DataWindows, real events, SQL and report links first. Speak only about files you exported or read; never claim to have analyzed an unread PBL.
 - Target code follows [csharp](../csharp/SKILL.md), [sql](../sql/SKILL.md), and [erp](../erp/SKILL.md) on framework projects. Behaviour and layout come from PB, writing style from target-project siblings. Prefer the target's UserControls and their init defaults. Do not port PB properties into C#; add DevExpress options only when requested.
 - A simple SELECT extraction needs no migration plan document and no C# generation.
+- Sub-agents: only for read-only analysis of whole PBLs split by library, or for interpreting a `pb_search` result too large to read here. Treat their output as candidates; reread every line you cite.
+- One screen (window, DataWindows, SP, C# screen) stays with one agent. For bulk migration finish the first screen yourself as the pattern, then give one screen per sub-agent with the allowed files; check each returned diff and mapping yourself.
 
 ## Self-check
 1. Source ↔ result mapping per [verify](references/verify.md) for each changed event, DataWindow, SQL and field.
