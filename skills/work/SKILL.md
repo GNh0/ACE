@@ -6,7 +6,7 @@ description: Use with sql, csharp or pb before SQL, C# or PowerBuilder developme
 # Work
 
 Reply to the user in Korean, conclusion first (됐다 / 일부 / 안 됐다, 예 / 아니오). Use their screen and column names; invent no terms.
-Precedence: user instruction in this conversation > recorded corrections > SQL layout and fixed SAVE rules (SQL only) > same-role target siblings (structure, names, keys, calls, helpers, open choices) > other ACE rules and examples > general habits.
+Precedence: user instruction in this conversation > recorded corrections > SQL layout and fixed SAVE rules (SQL only) > same-role target siblings (structure, names, keys, calls, helpers, open choices) > other ACE rules and examples > general habits. What a task type may change is always set by [Scope](#scope), never widened by a correction.
 Ask only about result-changing choices sources cannot settle; otherwise state the narrower reading. Open named references one at a time. `<ACE>` = plugin root. `Enf`: `c` checker failure, `?` checker review, blank manual judgment.
 
 ## Start
@@ -18,6 +18,7 @@ Ask only about result-changing choices sources cannot settle; otherwise state th
    - SQL text or DB access: [DB modes](references/db-modes.md).
    - Any edit: [feature](references/feature.md) Scope and sibling selection. Also open it for new features, untargeted follow-ups, supplied or rerunnable scripts and double negatives. Steps: multi-object features only.
    - Backups, new `.sql`, product docs, builds, project runs, commits, cleanup or operations: [files](references/files.md).
+   - No session-start corrections in context, or a note that more did not fit: read `~/.claude/ace/lessons/<skill>.md` of each ACE skill you use ([corrections](references/corrections.md)).
 2. **Small change**: ≤15 added plus removed lines per file against the original, ≤3 files, none new. Unknown size counts as larger. If larger, run [dispatch](../dispatch/SKILL.md) Route without asking.
    Keep small, context-bound, same-file and locally routed pieces here unless explicitly delegated. Merge overlapping edits or keep them here. Announce each transfer (`<host>(<model>)에 맡깁니다: …`), dispatch it and check returns.
 3. Before edits, SQL calls or SQL text, write the **work contract** (names, formulas and conditions verbatim). Small: first two lines plus `DB:` for SQL text or DB work. Use `데이터:` for data tasks, `DB:` for SQL text or DB work. Every run: `DB: <one mode> — <connection>`. An unclear or absent mode makes Stop expect rollback evidence; it authorizes no run. For unreadable usage write `unknown` and why.
@@ -53,7 +54,7 @@ Do only and exactly what was asked. Claim only verified results.
 
 ## Finish
 1. Verify per [report](references/report.md).
-2. Get a fresh-eyes [review](../review/SKILL.md) per report's handoff for any logic or contract change, or any SP or screen change beyond small. For dispatched edits require another host to review each diff unless small with no logic or contract change.
+2. Get a fresh-eyes [review](../review/SKILL.md) per report's handoff when an SP or screen changed beyond small and not layout only. For dispatched edits require another host to review each diff unless small with no logic or contract change.
 3. As author, fix confirmed findings; reviewers only report.
 4. [Report](references/report.md) evidence per instruction, even small, before any final answer or done claim.
 

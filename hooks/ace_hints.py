@@ -16,7 +16,7 @@ BOOTSTRAP = (
     'in the local profile.'
 )
 DIRECT = ('[ACE] Apply-direct: %s (work/references/db-modes.md). Text-only requests stay text only. '
-          'For requested runs: hash check before ALTER; write checks still roll back.')
+          'For requested runs: no apply question, no search for a test DB; hash check before ALTER; write checks still roll back.')
 
 
 def direct_dbs():

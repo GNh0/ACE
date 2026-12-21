@@ -74,7 +74,10 @@ def render(cwd, users, files, procs, hashes=(), host=''):
 LESSONS_DIR = os.environ.get('ACE_LESSONS_DIR') or os.path.join(os.path.expanduser('~'), '.claude', 'ace', 'lessons')
 CORRECTION_LIMIT = 2000
 HEADING = "\nUser's earlier corrections (precedence 2):"
-OVERFLOW = '\nSome corrections omitted. Propose consolidation at the end of the answer (work/references/corrections.md).'
+OVERFLOW = ('\nMore corrections did not fit. Before editing, read ~/.claude/ace/lessons/<skill>.md '
+            'for each ACE skill you use (work/references/corrections.md).')
+LESSON_SKILLS = ace_io.SKILLS + ('dbhub', 'dispatch')
+NOT_RULE = r'Mistake|Wrong|Scope|Evidence|Situation|상황|실수|근거|범위'
 
 
 def entries(text):
@@ -92,9 +95,9 @@ def entries(text):
             elif not re.match(r'\**Rule\**:', line, re.I):
                 continue
             rule = ' '.join(part.strip() for part in line.splitlines()).strip()
-            field = re.match(r'\**(Rule|Mistake|Scope|Evidence)\**:\**\s*', rule, re.I)
+            field = re.match(r'\**(Rule|Right|규칙|%s)\**:\**\s*' % NOT_RULE, rule, re.I)
             if field:
-                if field[1].lower() != 'rule':
+                if re.fullmatch(NOT_RULE, field[1], re.I):
                     continue
                 rule = rule[field.end():]
             if not rule:
@@ -102,20 +105,19 @@ def entries(text):
             if match := re.search(stamp, rule):
                 yield match[1], '- ' + rule
             else:
-                date, project = heading.groups() if field and heading else ('', '')
+                date, project = heading.groups() if heading else ('', '')
                 tag = ', '.join(x for x in (date, scope[1].strip() if field and scope else project) if x)
                 yield date, '- ' + rule + (' (%s)' % tag if tag else '')
 
 
 def corrections():
     rows = []
-    for skill in ace_io.SKILLS:
+    for skill in LESSON_SKILLS:
         try:
             with open(os.path.join(LESSONS_DIR, skill + '.md'), encoding='utf-8-sig') as f:
                 modified = os.fstat(f.fileno()).st_mtime
-                fallback = datetime.date.fromtimestamp(modified).isoformat()
                 for i, (date, rule) in enumerate(entries(f.read())):
-                    rows.append((date or fallback, modified, i, '\n' + rule))
+                    rows.append((date, modified, i, '\n' + rule))  # undated entries go last, never ahead of dated ones
         except (OSError, UnicodeError):
             continue
     if not rows:

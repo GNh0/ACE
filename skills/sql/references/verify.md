@@ -58,6 +58,8 @@ WHERE A.NAME = 'sp_XX000100_SAVE'
 ```powershell
 $t = [System.IO.File]::ReadAllText('<path>\sp_XX000100_SAVE.sql').Replace("`r", "")
 $t = $t.Trim(" `t`n".ToCharArray())
+# stored header says CREATE while the file says ALTER (or CREATE OR ALTER): compare as CREATE
+$t = [regex]::Replace($t, '^((?:\s*--[^\n]*\n)*\s*)(?:CREATE\s+OR\s+)?ALTER(\s+PROC)', '${1}CREATE${2}', 'IgnoreCase')
 $sha = [System.Security.Cryptography.SHA256]::Create()
 ($sha.ComputeHash([System.Text.Encoding]::Unicode.GetBytes($t)) | ForEach-Object { $_.ToString('X2') }) -join ''
 ```

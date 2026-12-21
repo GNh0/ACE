@@ -6,7 +6,7 @@ The common objects (`SP_LOG_XML`, `SP_NEW_KEY`, `F_IS_CLOSED`, `F_SPLIT_KEY`, na
 
 ## Skeleton: header + detail
 
-For a single-table save keep one side. This SaveTrn excerpt assumes one header, shows normal XML cleanup only and omits the marked business writes and checks. Resolve [error cleanup](../../sql/references/save.md) before use.
+For a single-table save keep one side. This SaveTrn excerpt assumes one header, shows normal XML cleanup only and omits the marked business writes and checks. Release the handle as in [save](../../sql/references/save.md).
 
 ```sql
 CREATE PROCEDURE [dbo].[sp_XX000100_SAVE]

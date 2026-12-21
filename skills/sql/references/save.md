@@ -77,7 +77,7 @@ Work only NEW (or a rename) needs: in that branch, in execution order. Same resu
 - Numbering `EXEC` only in NEW or with `NEW` rows; keep the range (real parent key) and order; an XML row index is never a permanent key.
 - Stock moves: build receipts from the written issues. Other paired inserts: verify a unique common staging key (XML SEQ or staging IDENTITY) first; use the same ordering for both sequences per [fixed rules](#fixed-rules).
 - A saved detail row and a DETAIL query row are one unit; a merge keeping one of several values (`MAX(unit price)`) means a wrong unit.
-- Parse the XML once, in its scope, only needed columns; use parsed rows directly. Release the handle on normal and error paths; after each successful release `SET @DOC_ID = NULL` so a later error cannot release it twice. For `SaveTrn`, verify the supported error-cleanup path before using the skeleton. If none is known, ask who releases the handle on failure; do not add SP transaction handling.
+- Parse the XML once, in its scope, only needed columns; use parsed rows directly. Release the handle on normal and error paths; after each successful release `SET @DOC_ID = NULL` so a later error cannot release it twice. For `SaveTrn`, release where the target sibling SAVE SP does (normally right after the staging INSERTs, before business checks); do not add SP transaction handling.
 - Deleting several documents: check deletion is allowed, details first, then headers by the same full selected key set. Test 2 selected, 1 unselected, the same number in another company.
 
 `NEW` rows: `INSERT … SELECT … FROM @TMP_CONTACT A WHERE A.CHANGE_STATE = 'NEW'`; `DEL` rows: `DELETE A` joined like the UPDATE, `B.CHANGE_STATE = 'DEL'`. Company, customer and contact form the full key.

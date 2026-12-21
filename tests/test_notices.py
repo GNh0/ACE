@@ -122,7 +122,8 @@ class NoticeTests(unittest.TestCase):
             self.assertLessEqual(len(text), 2000)
             self.assertIn('Keep names.', text.splitlines()[2])
             self.assertEqual(text.count('가'), 1750)
-            self.assertEqual(text.count('Propose consolidation'), 1)
+            self.assertEqual(text.count('More corrections did not fit'), 1)
+            self.assertNotIn('consolidation', text)
         with patch.object(ace_state, 'LESSONS_DIR', os.path.join(str(self.dir), 'missing')):
             self.assertEqual(ace_state.corrections(), '')
 
@@ -140,6 +141,22 @@ class NoticeTests(unittest.TestCase):
                          'Preserve spacing. (2026-01-05, all)'):
                 self.assertIn('- ' + line, output.splitlines())
             self.assertNotIn('private', output)
+
+    def test_legacy_entries_keep_only_rules_and_tool_skills_are_read(self):
+        with patch.object(ace_state, 'LESSONS_DIR', str(self.dir)):
+            (self.dir / 'csharp.md').write_text(
+                '## Field list (2026-12-16, PROJECT_A)\n- Wrong: private wrong\n- Right: Copy the caller source.\n'
+                '- Also: Set fonts in Shown.\n## Undated\n- 상황: private situation\n- 규칙: Use the script.\n',
+                encoding='utf-8')
+            (self.dir / 'dbhub.md').write_text('- Roles come from settings. (2026-12-11, all)\n', encoding='utf-8')
+            (self.dir / 'dispatch.md').write_text('- Triage findings first. (2026-12-18, all)\n', encoding='utf-8')
+            lines = ace_state.corrections().splitlines()
+            self.assertNotIn('private', '\n'.join(lines))
+            self.assertIn('- Copy the caller source. (2026-12-16, PROJECT_A)', lines)
+            self.assertIn('- Also: Set fonts in Shown. (2026-12-16, PROJECT_A)', lines)
+            self.assertIn('- Roles come from settings. (2026-12-11, all)', lines)
+            self.assertIn('- Triage findings first. (2026-12-18, all)', lines)
+            self.assertEqual(lines[-1], '- Use the script.')  # undated entries never outrank dated ones
 
     def test_state_headings_describe_attempts(self):
         text = ace_state.render('PROJECT_A', [], ['x.sql'], ['SP_A'])

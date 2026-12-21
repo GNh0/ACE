@@ -22,7 +22,7 @@ Rules for every SQL line you write; which existing lines change: [task types](..
 | Clauses | FROM, WHERE, GROUP BY, ORDER BY in SELECT's column; AND/OR two in; ≤ 100 wide if possible, ≤ 120; spaces | `  FROM`; tabs | c |
 | Blocks | matching BEGIN/END aligned, contents indented consistently | loose block indentation | |
 | Lists | one SELECT column per line, leading comma; short GROUP/ORDER BY on one line; SET one per line; SELECT, SET, arguments, defaults in one order | trailing comma | c (SAVE: commas only) |
-| Joins | JOIN 8 in from FROM; ON on the next line; plain JOIN: ON and its ANDs as in the layout example; derived JOIN: in the opening-parenthesis column | ON on the JOIN line | c |
+| Joins | JOIN 8 in from FROM; ON on the next line; plain JOIN: ON and its ANDs align with the I of JOIN; derived JOIN: in the opening-parenthesis column | ON on the JOIN line | c |
 | Outer joins | `LEFT OUTER JOIN`, `RIGHT OUTER JOIN`, `FULL OUTER JOIN` | without `OUTER` | c |
 | AS | distinguish table aliases from output `AS` names; where unconstrained, the target's convention | | |
 | Derived | parentheses in one column, inner lines one in; nesting, UNION follow each parenthesis; first table of `JOIN (SELECT` is `T`/`T1`/`TT` | `E`/`F` by name | c |

@@ -10,5 +10,5 @@ Use the [work contract](../SKILL.md#start). `<connection>` names the connection 
 | apply (`반영`) | the change executed on that DB (not a check only, not a question about past work) | Execute exactly the named objects and rows. |
 
 - Protected DB (`protected_db` in `~/.claude/ace/config.json`): allow reads and [explicitly approved apply](../../dbhub/references/details.md) only. Never run verification writes there.
-- Direct DB (`direct_db` in that file, set by `dbhub.py direct`, named at session start): a dev DB with no test copy. Apply requested deployments there without the apply question, never convert verification into deployment. Text-only requests stay text only, write checks still roll back, and ALTER still requires a definition hash. Never mark a protected DB direct.
+- Direct DB (`direct_db` in that file, set by `dbhub.py direct`, named at session start): a dev DB with no test copy. Apply requested deployments there without the apply question and without looking for a test DB; never convert verification into deployment. Text-only requests stay text only, write checks still roll back, and ALTER still requires a definition hash. Never mark a protected DB direct.
 - How each mode runs a check (rollback batch, temp procedure, hash after apply): sql [verify](../../sql/references/verify.md).
